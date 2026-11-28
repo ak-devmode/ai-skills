@@ -27,11 +27,22 @@ first-parent line is the commit that brought it. Majority, not all: in scope 149
 lane kept 96–99% of its edits (later lane commits and trunk work reworked the rest) and a fix
 42–99%, while an unmerged commit keeps ~0% in every trunk commit. With no informative edit
 nothing is proved, and a git failure is never a landing.
+
+Cost. Large git output (`log -p`, diffs) is streamed line by line through `_run_pipe`, never
+held whole, and a range's patch-ids come from `git log -p | git patch-id` piped inside git.
+A `landed` answer is fixed once the target tips are fixed, so answers are kept on disk in the
+repo's git dir (`<git-common-dir>/ai-skills/landed-cache.json`, shared by its worktrees), keyed
+by the commit, the known SHAs and the resolved tips: a re-run of /verify against an unmoved
+trunk skips the search. A capped answer depends on the budget and is never kept.
+VERIFY_LANDED_CACHE=0 turns the disk cache off.
 """
 
+import hashlib
+import json
 import os
 import re
 import subprocess
+import threading
 import time
 
 
@@ -69,12 +80,7 @@ def _git(path, *args, inp=None, memo=True):
     key = ("git", path, args, inp)
     if memo and key in _CACHE:
         return _CACHE[key]
-    limit = None
-    if _SPEND["left"] is not None:
-        limit = _SPEND["until"] - time.monotonic()
-        if _SPEND["left"] <= 0 or limit <= 0:
-            raise _Spent()
-        _SPEND["left"] -= 1
+    limit = _budget()
     try:
         # a slow call is cut at the deadline, not after it (review adhoc-02)
         p = subprocess.run(["git", "-C", path, "-c", "core.quotePath=false", *args], input=inp,
@@ -84,6 +90,65 @@ def _git(path, *args, inp=None, memo=True):
     if memo:
         _CACHE[key] = (p.returncode, p.stdout)
     return p.returncode, p.stdout
+
+
+def _budget(n=1):
+    """Charge n git calls to the current `landed` question; the seconds it has left, or None
+    when no question is bounded. Raises _Spent when either budget is gone."""
+    if _SPEND["left"] is None:
+        return None
+    limit = _SPEND["until"] - time.monotonic()
+    if _SPEND["left"] < n or limit <= 0:
+        raise _Spent()
+    _SPEND["left"] -= n
+    return limit
+
+
+def _run_pipe(path, argvs, consume, calls=None):
+    """Run git commands as a pipeline (each one's stdout feeds the next) and hand the last
+    one's stdout to `consume` a line at a time, newline stripped. Nothing is held whole, so a
+    `log -p` over a long trunk range costs one line of memory, not its full text. Charges one
+    budget unit per command (or `calls`) and kills the pipeline at the deadline (raises
+    _Spent). Returns 0, or 1 when any command failed."""
+    limit = _budget(calls or len(argvs))
+    procs, stdin = [], None
+    try:
+        for i, a in enumerate(argvs):
+            last = i == len(argvs) - 1
+            p = subprocess.Popen(["git", "-C", path, "-c", "core.quotePath=false", *a], stdin=stdin,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 **({"text": True, "errors": "replace"} if last else {}))
+            if stdin is not None:
+                stdin.close()  # the parent's copy: the reader owns it now
+            stdin = p.stdout
+            procs.append(p)
+    except OSError:
+        for p in procs:
+            p.kill()
+            p.wait()
+        return 1
+    killed = threading.Event()
+    timer = None
+    if limit is not None:
+        def stop():
+            killed.set()
+            for p in procs:
+                p.kill()
+        timer = threading.Timer(limit, stop)
+        timer.daemon = True
+        timer.start()
+    try:
+        for line in procs[-1].stdout:
+            consume(line[:-1] if line.endswith("\n") else line)
+    finally:
+        if timer:
+            timer.cancel()
+        procs[-1].stdout.close()
+        for p in procs:
+            p.wait()
+    if killed.is_set():
+        raise _Spent()
+    return 0 if all(p.returncode == 0 for p in procs) else 1
 
 
 def _ok(path, *args):
@@ -112,32 +177,33 @@ def hunks(path, a, b, files=(), memo=True):
 
 
 def _hunks(path, a, b, files):
-    rc, out = _git(path, "diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", a, b,
-                   *(["--", *files] if files else []), memo=False)
-    if rc:
-        return None
-    res, binary, old, cur, h = {}, set(), None, None, None
-    for line in out.split("\n"):
+    res, binary, st = {}, set(), {"old": None, "cur": None, "h": None}
+
+    def eat(line):
+        h = st["h"]
         if line.startswith("diff --git "):
-            old = cur = h = None
+            st.update(old=None, cur=None, h=None)
         elif line.startswith("--- ") and h is None:
-            old = None if line == "--- /dev/null" else _name(line[4:])
+            st["old"] = None if line == "--- /dev/null" else _name(line[4:])
         elif line.startswith("+++ ") and h is None:
-            cur = old if line == "+++ /dev/null" else _name(line[4:])
+            st["cur"] = st["old"] if line == "+++ /dev/null" else _name(line[4:])
         elif line.startswith("Binary files "):
             m = re.match(r"Binary files (.*) and (.*) differ$", line)
             if m:
                 binary.add(_name(m.group(2)) if m.group(2) != "/dev/null" else _name(m.group(1)))
         elif HUNK.match(line):
             m = HUNK.match(line)
-            h = (int(m[1]), int(m[2] if m[2] is not None else 1), int(m[3]),
-                 int(m[4] if m[4] is not None else 1), [], [])
-            res.setdefault(cur, []).append(h)
+            st["h"] = (int(m[1]), int(m[2] if m[2] is not None else 1), int(m[3]),
+                       int(m[4] if m[4] is not None else 1), [], [])
+            res.setdefault(st["cur"], []).append(st["h"])
         elif h is not None and line[:1] == "-":
             h[4].append(line[1:])
         elif h is not None and line[:1] == "+":
             h[5].append(line[1:])
-    return res, binary
+
+    rc = _run_pipe(path, [["diff", "-U0", "--no-renames", "--no-color", "--no-ext-diff", a, b,
+                           *(["--", *files] if files else [])]], eat)
+    return None if rc else (res, binary)
 
 
 def _undone(path, after, x, change, files):
@@ -215,40 +281,46 @@ def _trunk_lines(path, mb, target):
     commit against its first parent (a merge's own diff included)."""
     key = ("lines", path, mb, target)
     if key not in _CACHE:
-        rc, out = _git(path, "log", "--first-parent", "--diff-merges=first-parent", "-p", "-U0", "--no-color",
-                       "--no-ext-diff", "--format=commit %H", f"{mb}..{target}", memo=False)
-        res, cur = {}, None
-        for line in out.split("\n") if rc == 0 else []:
+        res, cur = {}, [None]
+
+        def eat(line):
             if line.startswith("commit ") and len(line) == 47:
-                cur = res.setdefault(line[7:], (set(), set()))
-            elif cur is not None and line[:1] in "+-" and line[:4] not in ("+++ ", "--- ") and SIG.search(line):
-                cur[0 if line[0] == "+" else 1].add(line[1:])
-        _CACHE[key] = res
+                cur[0] = res.setdefault(line[7:], (set(), set()))
+            elif cur[0] is not None and line[:1] in "+-" and line[:4] not in ("+++ ", "--- ") \
+                    and SIG.search(line):
+                cur[0][0 if line[0] == "+" else 1].add(line[1:])
+
+        rc = _run_pipe(path, [["log", "--first-parent", "--diff-merges=first-parent", "-p", "-U0", "--no-color",
+                               "--no-ext-diff", "--format=commit %H", f"{mb}..{target}"]], eat)
+        _CACHE[key] = res if rc == 0 else {}
     return _CACHE[key]
 
 
-def _patch_id(path, rev_or_text, stdin=False):
-    """{patch_id: commit} for `git patch-id --stable` over a `git log -p` text, or one commit's."""
-    if not stdin:
-        rc, rev_or_text = _git(path, "show", "--no-color", "--no-ext-diff", "--format=commit %H", rev_or_text,
-                               memo=False)
-        if rc:
-            return {}
-    rc, out = _git(path, "patch-id", "--stable", inp=rev_or_text, memo=False)
-    return {ln.split()[0]: ln.split()[1] for ln in out.splitlines() if len(ln.split()) == 2} if rc == 0 else {}
+def _patch_ids(path, *log_args):
+    """{patch_id: commit} for `git log -p <log_args> | git patch-id --stable`, piped inside git
+    (the patch text never reaches Python); {} when git fails."""
+    out = {}
+
+    def eat(line):
+        parts = line.split()
+        if len(parts) == 2:
+            out[parts[0]] = parts[1]
+
+    rc = _run_pipe(path, [["log", "-p", "--no-color", "--no-ext-diff", "--format=commit %H", *log_args],
+                          ["patch-id", "--stable"]], eat)
+    return out if rc == 0 else {}
 
 
 def patch_match(path, sha, target="HEAD"):
     """A commit in merge-base(sha, target)..target with sha's patch-id, or None."""
-    mine = _patch_id(path, sha)
+    # never --no-merges here: with -1 it would walk past a merge to another commit's patch
+    mine = _patch_ids(path, "-1", sha)
     mb = _mb(path, sha, target)
     if not mine or not mb:
         return None
     key = ("pids", path, mb, target)
     if key not in _CACHE:
-        rc, log = _git(path, "log", "-p", "--no-merges", "--no-color", "--no-ext-diff", "--format=commit %H",
-                       f"{mb}..{target}", memo=False)
-        _CACHE[key] = _patch_id(path, log, stdin=True) if rc == 0 else {}
+        _CACHE[key] = _patch_ids(path, "--no-merges", f"{mb}..{target}")
     pid = next(iter(mine))
     hit = _CACHE[key].get(pid)
     return hit if hit and hit != sha else None
@@ -297,7 +369,14 @@ def landed(path, sha, known=(), target=None):
     if target is None:
         key = ("landed", path, sha, tuple(sorted(set(known))))
         if key not in _CACHE:
-            _CACHE[key] = _landed_bounded(path, sha, known)
+            dkey = _disk_key(path, sha, key[3])
+            hit = _disk_get(path, dkey)
+            if hit is not _MISS:
+                _CACHE[key] = hit
+            else:
+                _CACHE[key] = _landed_bounded(path, sha, known)
+                if not capped(path, sha):
+                    _disk_put(path, dkey, _CACHE[key])
         return _CACHE[key]
     if _ok(path, "merge-base", "--is-ancestor", sha, target):
         return ("ancestor", None)
@@ -314,6 +393,93 @@ def landed(path, sha, known=(), target=None):
         if s:
             return ("squash", s, L)
     return None
+
+
+_MISS = object()
+DISK_VERSION = 1   # bump when what `landed` answers changes, so old answers are not reused
+DISK_MAX = 20000   # entries kept per repo; the oldest go first
+
+
+def _disk_on():
+    return os.environ.get("VERIFY_LANDED_CACHE", "1") != "0"
+
+
+def _disk_file(path):
+    rc, out = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return os.path.join(out.strip(), "ai-skills", "landed-cache.json") if rc == 0 and out.strip() else None
+
+
+def _disk_key(path, sha, known):
+    """The answer's identity: the commit, the known SHAs this repo holds, and every target
+    resolved to its commit — a moved trunk or HEAD, or a fetch that brings in a known SHA, is a
+    different question. None (never kept) when sha is absent or a target won't resolve: a
+    commit fetched later could still prove a landing."""
+    rc, out = _git(path, "cat-file", "--batch-check", inp="".join(f"{s}\n" for s in (sha, *known)))
+    if rc:
+        return None
+    lines = out.splitlines()
+    if not lines or lines[0].split()[1:2] != ["commit"]:
+        return None
+    known = sorted(ln.split()[0] for ln in lines[1:] if ln.split()[1:2] == ["commit"])
+    tips = []
+    for t in targets(path):
+        rc, out = _git(path, "rev-parse", "-q", "--verify", f"{t}^{{commit}}")
+        if rc or not out.strip():
+            return None
+        tips.append(out.strip())
+    k = hashlib.sha1("\n".join(known).encode()).hexdigest()[:16]
+    return f"v{DISK_VERSION}|{sha}|{k}|{','.join(tips)}"
+
+
+def _disk_load(path):
+    ck = ("disk", path)
+    if ck not in _CACHE:
+        data = {}
+        f = _disk_file(path) if _disk_on() else None
+        if f:
+            try:
+                with open(f) as fh:
+                    data = json.load(fh)
+                if not isinstance(data, dict):
+                    data = {}
+            except (OSError, ValueError):
+                data = {}
+        _CACHE[ck] = data
+    return _CACHE[ck]
+
+
+def _disk_get(path, dkey):
+    if dkey is None or not _disk_on():
+        return _MISS
+    v = _disk_load(path).get(dkey, _MISS)
+    return tuple(v) if isinstance(v, list) else v
+
+
+def _disk_put(path, dkey, answer):
+    """Merge one answer into the file: re-read, add, trim, write to a temp file, rename. Two
+    lanes writing at once can lose an entry, never corrupt the file; losing one costs a search."""
+    f = _disk_file(path) if dkey is not None and _disk_on() else None
+    if not f:
+        return
+    data = _disk_load(path)
+    try:
+        with open(f) as fh:
+            disk = json.load(fh)
+        if isinstance(disk, dict):
+            data.update({k: v for k, v in disk.items() if k not in data})
+    except (OSError, ValueError):
+        pass
+    data[dkey] = answer
+    while len(data) > DISK_MAX:
+        del data[next(iter(data))]
+    try:
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        tmp = f"{f}.{os.getpid()}.tmp"
+        with open(tmp, "w") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, f)
+    except OSError:
+        pass  # a cache that cannot be written only costs the next run a search
 
 
 def _landed_bounded(path, sha, known):

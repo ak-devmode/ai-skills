@@ -131,6 +131,12 @@ landed — a block, never a pass. An unmerged-fix block says so and names the re
 checkout that holds the fix); an evidence or review-coverage block it causes reads as its usual
 "outside the unit's range" or "never reviewed".
 
+A finished `landed` answer is kept on disk in the repo's git dir
+(`<git-common-dir>/ai-skills/landed-cache.json`, shared by its worktrees), keyed by the commit,
+the known SHAs the repo holds and every target resolved to its commit, so a re-run against
+unmoved tips skips the search. A capped answer, and one for a commit the repo lacks, is never
+kept: either could change without the tips moving. `VERIFY_LANDED_CACHE=0` turns it off.
+
 3.3 **Cell rules.** A literal `|` inside a cell is written `\|`. Commands may be wrapped in
 backticks; the parser strips one pair. An empty cell is an error, not a default — use `-`
 where a column allows it (`env`, `timeout`).

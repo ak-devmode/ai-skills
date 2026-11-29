@@ -54,6 +54,24 @@ class Prereqs(unittest.TestCase):
         self.assertIn("fix: npm i -g @openai/codex && codex login", p.stdout)
         self.assertIn("⚠ judge: claude-fallback", p.stdout)
 
+    def test_unregistered_active_repo_warns_until_registered(self):
+        for tool in ("git", "find"):
+            src = subprocess.run(["which", tool], capture_output=True, text=True).stdout.strip()
+            os.symlink(src, os.path.join(self.bin, tool))
+        repo = os.path.join(self.tmp.name, "Projects", "app")
+        os.makedirs(repo)
+        g = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*g, "init", "-q"], check=True)
+        subprocess.run([*g, "commit", "-q", "--allow-empty", "-m", "a"], check=True)
+        p = self.prereqs()
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("1 active repo(s) not registered for git maintenance", p.stdout)
+        self.assertIn("fix: git -C <repo> maintenance start", p.stdout)
+        env = {"PATH": self.bin, "HOME": self.tmp.name}
+        subprocess.run(["git", "config", "--global", "--add", "maintenance.repo", repo], env=env, check=True)
+        p = self.prereqs()
+        self.assertIn("ok git maintenance", p.stdout)
+
     def test_logged_out_codex_warns(self):
         fake(os.path.join(self.bin, "codex"),
              'case "$1" in --version) echo "codex-cli 9.9";; login) echo "Not logged in"; exit 1;; esac\n')

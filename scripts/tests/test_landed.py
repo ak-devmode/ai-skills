@@ -197,6 +197,27 @@ def case_pure_deletion_unmerged(r):
     return (_deletion_lane(r),), {}
 
 
+class GitCalls(list):
+    """Every git argv landed_lib starts, through subprocess.run (one-shot calls) or Popen (the
+    streamed ones), while the block runs."""
+
+    def __enter__(self):
+        self.run, self.popen = ll.subprocess.run, ll.subprocess.Popen
+        run, popen = self.run, self.popen
+
+        class Rec(popen):
+            def __init__(rec, args, *a, **k):
+                self.append(args)
+                super().__init__(args, *a, **k)
+
+        ll.subprocess.run = lambda *a, **k: self.append(a[0]) or run(*a, **k)
+        ll.subprocess.Popen = Rec
+        return self
+
+    def __exit__(self, *exc):
+        ll.subprocess.run, ll.subprocess.Popen = self.run, self.popen
+
+
 A, P, S, N = "ancestor", "patch-id", "squash", None
 # (name, build, known extras, expected kind per lane commit [L1, F1, F2, …])
 CASES = [
@@ -276,12 +297,8 @@ class TestLanded(unittest.TestCase):
                 ll.CALL_BUDGET, ll.CAPPED_LIMIT = 1, 1
                 self.assertIsNone(ll.landed(r.p, shas[0]))
                 ll.CALL_BUDGET = 10 ** 6  # a skipped search spends nothing, whatever the budget
-                calls, real = [], ll.subprocess.run
-                ll.subprocess.run = lambda *a, **k: calls.append(a[0]) or real(*a, **k)
-                try:
+                with GitCalls() as calls:
                     self.assertIsNone(ll.landed(r.p, shas[1]))
-                finally:
-                    ll.subprocess.run = real
                 self.assertTrue(ll.capped(r.p, shas[1]))
                 self.assertFalse([c for c in calls if "diff" in c or "-p" in c], calls)
         finally:
@@ -366,6 +383,97 @@ class TestLanded(unittest.TestCase):
             git(r.p, "checkout", "-q", "main")
             r.main_moves()
             self.assertIsNone(ll.landed(r.p, e))
+
+
+def searched(calls):
+    return [c for c in calls if {"diff", "-p", "patch-id"} & set(c)]
+
+
+class TestDiskCache(unittest.TestCase):
+    """A `landed` answer is kept on disk per (commit, known SHAs present, resolved tips)."""
+
+    def cache_file(self, r):
+        return os.path.join(r.p, ".git", "ai-skills", "landed-cache.json")
+
+    def test_a_rerun_against_unmoved_tips_skips_the_search(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ll.reset()
+            r = Repo(tmp)
+            shas, _ = case_unmerged(r)  # the expensive answer: every candidate walked
+            first = [ll.landed(r.p, s) for s in shas]
+            self.assertTrue(os.path.exists(self.cache_file(r)))
+            ll.reset()  # a new /verify run: only the disk remembers
+            with GitCalls() as calls:
+                self.assertEqual([ll.landed(r.p, s) for s in shas], first)
+            self.assertEqual(searched(calls), [])
+
+    def test_a_squash_answer_round_trips_as_a_tuple(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ll.reset()
+            r = Repo(tmp)
+            shas, _ = case_squash(r)
+            first = [ll.landed(r.p, s) for s in shas]
+            ll.reset()
+            again = [ll.landed(r.p, s) for s in shas]
+            self.assertEqual(again, first)
+            self.assertTrue(all(isinstance(h, tuple) for h in again))
+
+    def test_a_moved_trunk_is_a_new_question(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ll.reset()
+            r = Repo(tmp)
+            shas, _ = case_unmerged(r)
+            self.assertIsNone(ll.landed(r.p, shas[1]))
+            git(r.p, "checkout", "-q", "main")
+            git(r.p, "merge", "-q", "--squash", "lane")
+            r.commit("lane (#1)")  # trunk moves: the old "not landed" must not be reused
+            ll.reset()
+            self.assertEqual(ll.landed(r.p, shas[1])[0], S)
+
+    def test_a_capped_answer_is_never_kept(self):
+        saved = ll.CALL_BUDGET, ll.CAPPED_LIMIT
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                ll.reset()
+                r = Repo(tmp)
+                shas, _ = case_squash(r)
+                ll.CALL_BUDGET, ll.CAPPED_LIMIT = 1, 10
+                self.assertIsNone(ll.landed(r.p, shas[1]))
+                self.assertTrue(ll.capped(r.p, shas[1]))
+                ll.reset()
+                ll.CALL_BUDGET = saved[0]
+                self.assertEqual(ll.landed(r.p, shas[1])[0], S)
+        finally:
+            ll.CALL_BUDGET, ll.CAPPED_LIMIT = saved
+
+    def test_an_absent_commit_is_never_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ll.reset()
+            r = Repo(tmp)
+            self.assertIsNone(ll.landed(r.p, "0123456789abcdef0123456789abcdef01234567"))
+            self.assertFalse(os.path.exists(self.cache_file(r)))
+
+    def test_off_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ll.reset()
+            r = Repo(tmp)
+            shas, _ = case_squash(r)
+            os.environ["VERIFY_LANDED_CACHE"] = "0"
+            try:
+                ll.landed(r.p, shas[0])
+            finally:
+                del os.environ["VERIFY_LANDED_CACHE"]
+            self.assertFalse(os.path.exists(self.cache_file(r)))
+
+    def test_a_corrupt_file_is_a_miss_not_a_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ll.reset()
+            r = Repo(tmp)
+            shas, _ = case_squash(r)
+            os.makedirs(os.path.dirname(self.cache_file(r)))
+            with open(self.cache_file(r), "w") as fh:
+                fh.write("{not json")
+            self.assertEqual(ll.landed(r.p, shas[0])[0], S)
 
 
 if __name__ == "__main__":

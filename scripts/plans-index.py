@@ -1247,6 +1247,23 @@ def run_gate(index: str, folder_cell: str, num: str, extra: list[str] | None = N
     return p.returncode, doc, p.stderr
 
 
+def standalone_unit(index: str, folder_cell: str, num: str) -> bool:
+    """A whole-number row is a gated unit when its folder's finish table owns rows under that
+    bare number — a standalone plan (/plan §2.3). A scope row whose phases own `N.P` rows is
+    not. An unreadable table counts as owning, so the gate runs and reports it."""
+    if sub_num(num):
+        return False
+    table = os.path.join(os.path.dirname(os.path.abspath(index)),
+                         folder_cell.strip().strip("`").rstrip("/"), "finish-conditions.md")
+    if not os.path.isfile(table):
+        return False
+    try:
+        rows = vl.parse_table(table)["rows"]
+    except vl.ContractError:
+        return True
+    return bool(vl.select(rows, num))
+
+
 def cmd_status(args) -> int:
     plans = plans_of(args.index)
     mode = render_mode(plans)
@@ -1269,7 +1286,7 @@ def cmd_status(args) -> int:
     ln, cells = found
     cells = (cells + [""] * len(CANONICAL))[: len(CANONICAL)]
     new = MARKER.sub("", args.status).strip()
-    if DONE.search(new) and sub_num(args.num):
+    if DONE.search(new) and (sub_num(args.num) or standalone_unit(args.index, cells[2], args.num)):
         extra = (["--skip-verify", args.skip_verify] if args.skip_verify is not None else []) + \
             ([f"--{args.mode}"] if args.mode else [])
         g = run_gate(args.index, cells[2], args.num, extra)

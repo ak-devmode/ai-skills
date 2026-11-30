@@ -76,7 +76,7 @@ grep -qF "$header" "$ledger" || { echo "ledger-init: phase header did not land i
 echo "phase header: $header"
 
 # ---- base SHAs (verify-contracts.md §5.2) ----
-unit="$(basename "$plan" | sed -nE 's/^([0-9]+\.[0-9]+)-.*/\1/p')"
+unit="$(basename "$plan" | sed -nE 's/^([0-9]+(\.[0-9]+)?)-.*/\1/p')"  # N.P, or N for a standalone plan
 [ -n "$unit" ] || unit="$(basename "$plan" .md)"
 new=()
 if [ ${#repos[@]} -gt 0 ]; then

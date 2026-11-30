@@ -336,8 +336,8 @@ def parse_table_text(text, path):
     if not (rev or "").isdigit():
         errors.append(("header", "**Revision:** <integer>", rev or "missing"))
     for u in predates:
-        if not re.match(r"^\d+\.\d+$", u):
-            errors.append(("header", "**Predates gate:** plan numbers `N.P`, comma-separated", u))
+        if not re.match(r"^\d+(\.\d+)?$", u):
+            errors.append(("header", "**Predates gate:** plan numbers `N.P` (`N` standalone), comma-separated", u))
 
     rows, header_at = [], None
     for i, line in enumerate(lines):
@@ -399,8 +399,8 @@ def _validate_row(r, where):
         return errs
     if not re.match(r"^[a-z0-9]+(-[a-z0-9]+)*$", r["check_id"]):
         bad("check_id", "kebab-case")
-    if not re.match(r"^\d+\.\d+(/[\w.-]+)?$", r["owner"]):
-        bad("owner", "a plan number `5.1` or unit `5.1/1.3`")
+    if not re.match(r"^\d+(\.\d+)?(/[\w.-]+)?$", r["owner"]):
+        bad("owner", "a plan number `5.1` (`15` for a standalone plan) or unit `5.1/1.3`")
     if r["class"] not in ("A", "B"):
         bad("class", "`A` or `B`")
     if r["timeout"] != "-" and not r["timeout"].isdigit():

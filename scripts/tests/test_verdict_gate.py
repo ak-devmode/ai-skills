@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import unittest
 
-from _helpers import run, script
+from _helpers import load, run, script
 
 HEADER = ("| check_id | deliverable | owner | class | check | repo | dir | env | timeout | rung "
           "| unreachable_ok | evidence |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n")
@@ -1186,6 +1186,65 @@ class TestPredatesAndCloseout(Fixture):
         # --discover finds the index under VERIFY_PROJECTS by itself
         p = run("plans-index.py", "gate-count", "--discover", env=self.env)
         self.assertIn("clean gated scopes: 4/5", p.stdout)
+
+
+class TestStandalonePlan(Fixture):
+    """A standalone plan has a bare number (`7`, /plan §2.3): its rows are owned by `7`, its
+    ledger base is recorded under `7`, and marking its index row Done runs the gate — a
+    whole-number row was never gated, so a standalone plan's Done went unchecked."""
+
+    def setUp(self):
+        super().setUp()
+        self.scope = os.path.join(self.plans, "7-solo")
+        os.makedirs(os.path.join(self.scope, "artifacts"))
+        self.plan = os.path.join(self.scope, "7-solo-PLAN.md")
+        open(self.plan, "w").close()
+        self.log = os.path.join(self.scope, "artifacts", "verify-7.jsonl")
+        with open(self.index, "w") as fh:
+            fh.write(INDEX.replace("| 5.1 | 🔄 In progress | `5-x/` | phase one | t |\n",
+                                   "| 7 | 🔄 In progress | `7-solo/` | standalone | t |\n"))
+
+    def row7(self):
+        with open(self.index) as fh:
+            return next(line for line in fh if line.startswith("| 7 "))
+
+    def done(self, *extra):
+        return run("plans-index.py", "status", self.index, "--num", "7", "--status", "✅ Done (2026-11-30)",
+                   *extra, env=self.env)
+
+    def run_owner_7(self):
+        p = run("verify-run.py", "run", "--table", self.table, "--log", self.log, "--owner", "7", env=self.env)
+        self.assertIn("run_id: ", p.stdout, p.stderr)
+        rid = p.stdout.split("run_id: ")[1].split()[0]
+        run("verify-run.py", "finalize", "--log", self.log, "--run-id", rid, "--judge", "none not configured",
+            env=self.env)
+
+    def test_bare_owner_parses_and_ledger_records_unit(self):
+        self.set_table([row("ok", "true", owner="7")])
+        self.assertEqual([r["owner"] for r in load("verify_lib.py").parse_table(self.table)["rows"]], ["7"])
+        self.ledger()
+        with open(os.path.join(self.scope, "closeout-prep.md")) as fh:
+            self.assertRegex(fh.read(), r"- base: 7 svc [0-9a-f]{7,40}")
+
+    def test_done_is_gated_and_passes_once_verified(self):
+        self.set_table([row("bad", "exit 1", owner="7")])
+        self.ledger()
+        self.run_owner_7()
+        before = self.row7()
+        p = self.done("--blocking")
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("refusing Done for 7", p.stderr)
+        self.assertEqual(self.row7(), before)
+        self.set_table([row("ok", "true", owner="7")])
+        self.run_owner_7()
+        p = self.done("--blocking")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("✅ Done (2026-11-30)", self.row7())
+
+    def test_scope_row_with_phase_rows_stays_ungated(self):
+        self.set_table([row("bad", "exit 1", owner="7.1")])
+        p = self.done("--blocking")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
 
 if __name__ == "__main__":

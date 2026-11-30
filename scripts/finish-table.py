@@ -46,7 +46,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(HERE, "..", "templates", "finish-conditions.md.template")
 RESOLVER = "python3 ~/Projects/ai-skills/scripts/resolve-identifiers.py --repo . --range $VERIFY_BASE..HEAD"
 DOCS = f"{vl.CONTRACT} §3"
-UNIT = re.compile(r"^\d+\.\d+$")
+UNIT = re.compile(r"^\d+(\.\d+)?$")  # `N` is a standalone plan (/plan §2.3)
 
 
 def fail(what, expected, found, where, nxt, cause="code", code=vl.EXIT_EVAL):
@@ -76,8 +76,8 @@ def slug(repo):
 
 def standard_rows(unit, repos, home):
     """verify/SKILL.md §4 for one phase. check_ids are `p<P>-…` so every phase of a scope
-    can share one table."""
-    p = f"p{unit.split('.')[1]}"
+    can share one table; a standalone plan `N` has one phase, `p1`."""
+    p = f"p{unit.split('.')[1]}" if "." in unit else "p1"
     rows = []
     for r in repos:
         suffix = f"-{slug(r)}" if len(repos) > 1 else ""
@@ -174,7 +174,7 @@ def cmd_init(a):
     for spec in a.phase:
         unit, _, repos = spec.partition("=")
         if not UNIT.match(unit):
-            return fail("bad --phase", "`N.P` or `N.P=repo[,repo]`", spec, "--phase", "fix the argument",
+            return fail("bad --phase", "`N.P` or `N.P=repo[,repo]` (`N` for a standalone plan)", spec, "--phase", "fix the argument",
                         code=vl.EXIT_USAGE)
         repos = [r for r in repos.split(",") if r]
         if not repos and home is None:

@@ -91,7 +91,7 @@ resets it to `pending`, because a changed table is a new promise. The gate block
 |---|---|
 | `check_id` | stable, unique, kebab-case; never reused for a different check |
 | `deliverable` | the scope deliverable this proves, in words |
-| `owner` | the plan that must pass it (`5.1`), or a unit within it (`5.1/1.3`) |
+| `owner` | the plan that must pass it (`5.1`; a standalone plan's bare `15`), or a unit within it (`5.1/1.3`) |
 | `class` | `A` behavior (runs against a product env) · `B` conformance (repo content) |
 | `check` | a shell command, or the literal `judge` |
 | `repo` | repo path under `~/Projects/` (`ai-skills`, `wellmed/kalpa-testsuite`) |
@@ -142,7 +142,8 @@ backticks; the parser strips one pair. An empty cell is an error, not a default 
 where a column allows it (`env`, `timeout`).
 
 3.4 **Ownership.** A checkpoint runs exactly the rows its unit owns: `--owner 5.1` selects
-`5.1` and every `5.1/…` row. `/closeout` runs every row.
+`5.1` and every `5.1/…` row. A standalone plan's whole-number index row is gated at Done
+when its table owns rows under that number. `/closeout` runs every row.
 
 ---
 

@@ -212,6 +212,13 @@ produce → read the result back *from the destination* → diff per unit → do
 empty diff or differences all on a pre-approved exceptions list. A port verified any
 other way is at most rung 1, whatever it claims.
 
+For a printed report, form or any PDF, the diff command is
+`uv run ~/Projects/ai-skills/verify/scripts/pdf-layout-diff.py diff REF OUT --exceptions FILE.json`. It
+compares every text run's face, weight, size, colour, position and width, and every box and rule. The
+exceptions file is the approved list. Render REF from the source with the same data as OUT: a reference
+built by hand, or one holding other data, measures nothing. IRIS plan 17 is the worked example
+(`infra/verify/report-format/`).
+
 ---
 
 ## 5. Reporting

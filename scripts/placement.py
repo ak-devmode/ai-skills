@@ -157,6 +157,11 @@ def recommend(a):
         for seat in seats:
             prov = ((merged.get("accounts") or {}).get(r["key"]) or {}).get(SEATS[seat][0]) or {}
             left, u5, u7, notes = headroom(prov.get("windows"), now, a.max_age)
+            if prov.get("duplicate_of"):
+                # herdr-usage saw this account's numbers on another account too: one login
+                # under two names, so these numbers may be the other account's.
+                notes = notes + [f"same login as {', '.join(prov['duplicate_of'])} per herdr-usage"]
+                left = None
             if why:
                 notes = [why]
             ok_up, up_note = up[r["host"]]

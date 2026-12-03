@@ -139,6 +139,18 @@ class Recommend(unittest.TestCase):
                 if check:
                     check(out)
 
+    def test_duplicate_login_is_unknown_headroom(self):
+        # herdr-usage marks two accounts reporting the same Claude windows: neither row's
+        # numbers can be trusted as that account's headroom.
+        data = merged()
+        data["accounts"]["int"]["claude"]["duplicate_of"] = ["alex"]
+        data["accounts"]["alex"]["claude"]["duplicate_of"] = ["int"]
+        out = self.rec(data, "--seat", "opus")
+        for host, key in (("box", "int"), ("mba", "alex")):
+            c = self.cand(out, host, key)
+            self.assertIsNone(c["headroom"])
+            self.assertIn("same login", " ".join(c["notes"]))
+
     def test_missing_merged_still_lists_machines(self):
         out = self.rec(None)
         self.assertTrue(out["candidates"])

@@ -40,10 +40,12 @@ import hashlib
 import json
 import re
 import sys
+import unicodedata
 
 import pymupdf
 
 PT_MM = 25.4 / 72
+STROKE_TOL_MM = 0.05  # a stroke's width: a hairline is 0.26 mm, so this tells 1 px from 1.5 px
 
 
 def family_weight(name):
@@ -71,10 +73,31 @@ def hexcolor(c):
     return "#" + "".join("%02x" % round(v * 255) for v in c[:3])
 
 
-def runs(doc):
-    """Every text run, in reading order: dicts with page, text, family, weight, size, color, x0, x1, y."""
+def type3_face(page):
+    """The family a page's one Type 3 font names, or None. Chromium writes a variable font's instance (Source
+    Serif 4 at 700) as Type 3 glyph procedures under the font's default name, so the name carries the family
+    but not the weight; a run in it reads weight "?" and its width, which bold changes by several per cent,
+    is what tells the weight."""
+    t3 = [f for f in page.get_fonts() if f[2] == "Type3"]
+    if len(t3) != 1:
+        return None
+    # A Type 3 font has no BaseFont: its name is the FontDescriptor's FontName.
+    doc = page.parent
+    kind, ref = doc.xref_get_key(t3[0][0], "FontDescriptor")
+    if kind != "xref":
+        return None
+    kind, name = doc.xref_get_key(int(ref.split()[0]), "FontName")
+    return family_weight(name.lstrip("/"))[0] if kind == "name" else None
+
+
+def runs(doc, shapes_by_page=None):
+    """Every text run, in reading order: dicts with page, text, family, weight, size, color, x0, x1, y.
+
+    A Type 3 run takes its family from the page's Type 3 font and its colour from its glyph paths, the fills
+    inside its box, which are then taken out of shapes_by_page: they are the text, not drawing."""
     out = []
     for pno, page in enumerate(doc):
+        t3 = type3_face(page)
         spans = []
         for b in page.get_text("rawdict")["blocks"]:
             for line in b.get("lines", []):
@@ -85,9 +108,22 @@ def runs(doc):
                     if not ink:
                         continue
                     fam, w = family_weight(s["font"])
+                    color = hexcolor(s["color"])
+                    box = [min(c["bbox"][1] for c in ink) * PT_MM, max(c["bbox"][3] for c in ink) * PT_MM]
+                    x0, x1 = ink[0]["bbox"][0] * PT_MM, ink[-1]["bbox"][2] * PT_MM
+                    if fam.startswith("unnamed") and t3:
+                        fam, w = t3, "?"
+                        if shapes_by_page is not None:
+                            inside = [sh for sh in shapes_by_page.get(pno + 1, []) if sh["kind"] == "fill" and
+                                      sh["x0"] >= x0 - 0.5 and sh["x1"] <= x1 + 0.5 and sh["y0"] >= box[0] - 1.5 and
+                                      sh["y1"] <= box[1] + 1.5]
+                            if inside:
+                                cols = [sh["color"] for sh in inside]
+                                color = max(set(cols), key=cols.count)
+                                for sh in inside:
+                                    shapes_by_page[pno + 1].remove(sh)
                     spans.append(dict(page=pno + 1, text="".join(c["c"] for c in s["chars"]), family=fam, weight=w,
-                                      size=round(s["size"], 2), color=hexcolor(s["color"]),
-                                      x0=ink[0]["bbox"][0] * PT_MM, x1=ink[-1]["bbox"][2] * PT_MM,
+                                      size=round(s["size"], 2), color=color, x0=x0, x1=x1,
                                       y=ink[0]["origin"][1] * PT_MM))
         spans.sort(key=lambda s: (round(s["y"], 1), s["x0"]))
         merged = []
@@ -102,7 +138,8 @@ def runs(doc):
             else:
                 merged.append(dict(s))
         for r in merged:
-            r["text"] = re.sub(r"\s+", " ", r["text"]).strip()
+            # NFKC: a ligature glyph (fi as U+FB01) reads as its letters, as Chromium's ToUnicode writes it.
+            r["text"] = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", r["text"])).strip()
         out.extend(merged)
     return out
 
@@ -175,7 +212,8 @@ def compare_runs(a, b, rules):
     d = []
     if a["family"] != b["family"]:
         d.append(("family", a["family"], b["family"]))
-    if a["weight"] != b["weight"]:
+    # "?" is a weight the PDF does not name (a Type 3 run): the width below is what tells it.
+    if a["weight"] != b["weight"] and "?" not in (a["weight"], b["weight"]):
         d.append(("weight", a["weight"], b["weight"]))
     if abs(a["size"] - b["size"]) > rules.size:
         d.append(("size", "%.2fpt" % a["size"], "%.2fpt" % b["size"]))
@@ -193,9 +231,17 @@ def compare_runs(a, b, rules):
     return [x for x in d if not rules.attr_excused(a["text"], x[0])]
 
 
+def by_page(shs):
+    out = {}
+    for sh in shs:
+        out.setdefault(sh["page"], []).append(sh)
+    return out
+
+
 def diff(ref, out, rules, redact):
     lines, bad = [], 0
-    ra, rb = rules.rewrite(runs(ref), "ref"), rules.rewrite(runs(out), "out")
+    pa, pb = by_page(shapes(ref)), by_page(shapes(out))
+    ra, rb = rules.rewrite(runs(ref, pa), "ref"), rules.rewrite(runs(out, pb), "out")
     sm = difflib.SequenceMatcher(a=[r["text"] for r in ra], b=[r["text"] for r in rb], autojunk=False)
     for op, i1, i2, j1, j2 in sm.get_opcodes():
         if op == "equal":
@@ -220,7 +266,7 @@ def diff(ref, out, rules, redact):
                     bad += 1
                     lines.append("ONLY  p%d y%6.2f  only in %s: %s  (%s %s %.2fpt x %.2f)" % (
                         r["page"], r["y"], side, t, r["family"], r["weight"], r["size"], r["x0"]))
-    sa, sb = shapes(ref), shapes(out)
+    sa, sb = [x for v in pa.values() for x in v], [x for v in pb.values() for x in v]
     left = list(sb)
     for a in sa:
         cands = [b for b in left if b["kind"] == a["kind"] and b["color"] == a["color"] and b["page"] == a["page"]]
@@ -237,7 +283,10 @@ def diff(ref, out, rules, redact):
             continue
         left.remove(best)
         off = max(abs(best[k] - a[k]) for k in ("x0", "y0", "x1", "y1"))
-        if off > rules.pos:
+        if a["kind"] == "stroke" and abs(best["width"] - a["width"]) > STROKE_TOL_MM:
+            bad += 1
+            lines.append("DIFF  shape %s stroke width %.2fmm -> %.2fmm" % (tag, a["width"], best["width"]))
+        elif off > rules.pos:
             bad += 1
             lines.append("DIFF  shape %s -> [%.1f,%.1f %.1f,%.1f] (off %.2fmm)" % (
                 tag, best["x0"], best["y0"], best["x1"], best["y1"], off))

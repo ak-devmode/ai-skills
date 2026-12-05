@@ -270,12 +270,16 @@ point — `herdr` skill §6.1 has the mechanics:
   it there when this skill changes;
 - **temp files go to disk, never `/tmp`.** The box's `/tmp` is a 7.7 GB RAM tmpfs with a
   per-user quota, separate from its 475 GB disk. Prefix every box launch with
-  `mkdir -p ~/.cache/lane-tmp/<task> && TMPDIR=$HOME/.cache/lane-tmp/<task>
-  GOTMPDIR=$HOME/.cache/lane-tmp/<task>`, and never point a `GOCACHE` at `/tmp`. Why:
+  `mkdir -p ~/.cache/lane-tmp/<scope>-<task> && TMPDIR=$HOME/.cache/lane-tmp/<scope>-<task>
+  GOTMPDIR=$HOME/.cache/lane-tmp/<scope>-<task>`, and never point a `GOCACHE` at `/tmp`. Why:
   on 2026-12-05 (WellMed 216.2) caches left in `/tmp` by finished 226 lanes filled the
   quota, and every lane's Go build and pytest run failed with "disk quota exceeded"
   while `df /` read 33%. When a box lane reports a quota or space error, read
-  `df -h /tmp` first.
+  `df -h /tmp` first;
+- **a lane names everything it creates outside its worktree `<scope>-<task>-…`** — containers
+  (`216-backbone-pg`), lane DBs, the temp folder above — and the brief says so. That prefix is
+  what lets `scripts/lane-teardown.py --scope <scope>` remove them at teardown (§8) without an
+  inventory. `scripts/homelab-sweep.py` (monthly timer on the box) is the backstop, not the plan.
 
 ## 7. Supervision & coordination
 
@@ -523,7 +527,8 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   over in that same reply) the teardown script below. Live and unmerged lanes stay.
 - **Wave teardown = one script for Alex**, from `templates/teardown.sh.template` (`/closeout`
   §13.6a): slot releases and fallback worktrees, merged lane branches (local + origin), lane
-  DBs/containers. Slot trust entries stay — they are what makes the next run prompt-free. Run it from outside the lane worktrees; never close panes from it.
+  DBs/containers and temp folders via `scripts/lane-teardown.py --scope <scope> --apply` (run on
+  each machine the lanes used; `ssh homelab2026 …` for box lanes). Slot trust entries stay — they are what makes the next run prompt-free. Run it from outside the lane worktrees; never close panes from it.
 - Progress log is the DRIVER's job, ALWAYS (Alex, 2026-08-24): the orchestrator
   updates the scope's `progress.md` — landed shas, review-artifact paths, what
   remains — never a spawned agent. A worker or review pane sees only its own

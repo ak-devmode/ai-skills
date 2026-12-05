@@ -28,6 +28,8 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `resolve-identifiers.py` | grepping for a name and calling it declared — comment, fixture and sibling-service hits read as real; shell `$NAME` reads fail closed | `/verify` + `/review` local-maxima lens (scope 5 Phase 2) |
 | `verify-run.py` | "it passed" as a claim — runs each finish-table row in its declared context and is the only writer of the verdict log | `/verify`, `/plan` checkpoints, `/closeout` (scope 5) |
 | `verdict-gate.py` | "verify ran, so it's done" — applies §5 to the latest final verdict per owned check (range, rung, revision, disposition coverage); `--all` is /closeout's whole-scope view; `**Predates gate:**` phases exempt; advisory until 5 clean scopes | `plans-index.py status`/`validate`, `/plan`, `/closeout` |
+| `lane-teardown.py` | "remove the lane DBs/containers" as a hand-filled list — **two months of 226/231/radiology lane containers left on the box** | /concurrency §8 wave teardown, `templates/teardown.sh.template` step 4 |
+| `homelab-sweep.py` | nothing — **the box's 7.7 GB RAM `/tmp` filled with finished lanes' Go caches and every 216.2 lane failed "disk quota exceeded" (2026-12-05)** | monthly systemd user timer on homelab2026 (`systemd/`) |
 | `finish-table.py` | a finish table typed by hand — standard rows per phase, Revision + Changelog on every change, read back through the runner's parser | /scope Step 5.10, /plan §5.6.2a self-heal |
 | `review-mode.py` | each skill deciding lean vs full on its own — flag > `AI_SKILLS_REVIEW_MODE` > default `lean`; a bad env value is an error, never a silent lean | `/review`, `/verify` (plan 7) |
 | `plans-publish.sh` | commit per task, push per phase — on a trunk every machine writes; **kalpa-docs sat 11 ahead / 21 behind** | /plan §8.5b |
@@ -290,3 +292,23 @@ disagrees with where its folder sits on disk. Everything else — un-numbered
 program rows (`catalog-program`, `roadmap`), per-plan rows, long descriptions — is
 a NOTE. A validator that cries wolf is a validator that gets ignored, which is the
 same failure as a rule nobody obeys.
+
+## homelab-sweep
+
+Monthly backstop for the agent box (homelab2026); lanes still clean up after themselves with
+`lane-teardown.py`. Removes only what rebuilds itself or is provably abandoned — Go caches (`go clean
+-cache`; the home cache is skipped while a Go build runs), this user's `/tmp` entries untouched for 2+
+days (live-session names kept), Docker build cache / stopped containers / dangling images older than 7
+days and unused **anonymous** volumes (named volumes never). Long-running lane-style containers and lane
+slots parked on merged branches are **reported, never acted on**. Dry run by default; report in
+`~/.cache/homelab-sweep/<date>[-dry].md`.
+
+Install on the box (user units, no sudo; `loginctl enable-linger alexk` once so it runs logged out):
+
+```
+mkdir -p ~/.config/systemd/user
+cp ~/Projects/ai-skills/scripts/systemd/homelab-sweep.{service,timer} ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now homelab-sweep.timer
+systemctl --user list-timers homelab-sweep.timer
+```

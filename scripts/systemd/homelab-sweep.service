@@ -1,0 +1,11 @@
+# homelab-sweep — monthly housekeeping for the agent box (scripts/homelab-sweep.py).
+# Install (user unit, no sudo): see scripts/README.md "homelab-sweep".
+[Unit]
+Description=homelab sweep: Go caches, stale /tmp, old Docker build cache / stopped containers / anonymous volumes
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+Environment=PATH=/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/Projects/ai-skills/scripts/homelab-sweep.py --apply

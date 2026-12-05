@@ -57,7 +57,10 @@ for r in $REPOS; do
 done
 
 echo "== 4. docker + databases"
-for c in <container names>; do docker rm -f $c >/dev/null 2>&1 && echo "  removed container $c"; done
+# Containers and temp folders named <SCOPE>-<task>-… (concurrency §6) go by prefix, on every machine used:
+~/Projects/ai-skills/scripts/lane-teardown.py --scope <SCOPE> --apply | sed 's/^/  /'
+ssh homelab2026 ~/Projects/ai-skills/scripts/lane-teardown.py --scope <SCOPE> --apply | sed 's/^/  /'   # box lanes only
+for c in <container names not under the <SCOPE>- prefix>; do docker rm -f $c >/dev/null 2>&1 && echo "  removed container $c"; done
 for db in $(psql -h localhost -U postgres -tAc "select datname from pg_database where datname like '<lane db pattern>'"); do
   psql -h localhost -U postgres -qc "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)" && echo "  dropped $db"
 done

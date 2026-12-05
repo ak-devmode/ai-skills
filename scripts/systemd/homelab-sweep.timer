@@ -1,0 +1,11 @@
+# Monthly: the 1st of the month at 04:00 local; a missed run fires at next boot.
+[Unit]
+Description=Run homelab-sweep monthly
+
+[Timer]
+OnCalendar=*-*-01 04:00:00
+Persistent=true
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target

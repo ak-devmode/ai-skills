@@ -23,6 +23,7 @@ import datetime as dt
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -98,6 +99,8 @@ def tmp_candidates(tmp: str, uid: int, older_than: float) -> list[str]:
             continue
         if st.st_uid != uid or KEEP_TMP.match(n) or os.path.islink(p):
             continue
+        if stat.S_ISSOCK(st.st_mode) or stat.S_ISFIFO(st.st_mode):
+            continue  # a live socket or pipe (SSM, agents) is never swept
         if newest_mtime(p) < older_than:
             out.append(p)
     return out
@@ -166,10 +169,10 @@ def main() -> int:
 
     # 2. stale /tmp entries
     note(f"\n## 2. /tmp entries untouched for {a.tmp_days:g}+ days")
-    for p in tmp_candidates(a.tmp, os.getuid(), tmp_old):
-        if p in tmp_caches:
-            continue  # handled in step 1
-        sz = size_of(p)
+    stale = [(size_of(p), p) for p in tmp_candidates(a.tmp, os.getuid(), tmp_old) if p not in tmp_caches]
+    stale.sort(reverse=True)
+    done_bytes = 0
+    for sz, p in stale:
         if a.apply:
             try:
                 shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
@@ -177,7 +180,10 @@ def main() -> int:
                 failed += 1
                 note(f"- FAILED `{p}`: {e}")
                 continue
-        note(f"- {verb} `{p}` ({human(sz)})")
+        done_bytes += sz
+    note(f"- {verb} {len(stale)} entries, {human(done_bytes)} in all; largest:")
+    for sz, p in stale[:15]:
+        note(f"  - `{p}` ({human(sz)})")
 
     # 3. Docker
     note(f"\n## 3. Docker (older than {a.docker_hours} h; named volumes never touched)")

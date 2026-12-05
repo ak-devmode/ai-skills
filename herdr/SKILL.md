@@ -342,6 +342,11 @@ curl both endpoint styles before touching account settings.
   worker trees instead of killing them, because their later builds inherit the
   priority. Walk the descendants of every `claude --dangerously-skip-permissions` pid
   and `setpriority(+10)`. Do it in Python: a zsh loop over an unsplit pid list spins.
+- **homelab2026's `/tmp` is RAM, with a quota.** It is a 7.7 GB tmpfs (`usrquota`),
+  not the 475 GB disk, so caches left there fill it and cost memory. Box lanes keep
+  `TMPDIR` / `GOTMPDIR` on disk (`/concurrency` §6, "Placed on the box"). A "disk quota
+  exceeded" while `df /` shows room means `/tmp` (2026-12-05). Clear a stale Go cache
+  with `GOCACHE=<dir> go clean -cache`.
 
 ## 8. Supervision primitives (for reference; owned by the dispatching skill)
 

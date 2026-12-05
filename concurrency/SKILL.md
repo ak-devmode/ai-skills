@@ -267,7 +267,15 @@ point — `herdr` skill §6.1 has the mechanics:
   unless a driver registered it on the box;
 - the box runs its own clones at the same `$HOME`-relative paths, ai-skills included
   (`~/Projects/ai-skills`, which the brief's `herdr-pane.sh helper` line calls) — pull
-  it there when this skill changes.
+  it there when this skill changes;
+- **temp files go to disk, never `/tmp`.** The box's `/tmp` is a 7.7 GB RAM tmpfs with a
+  per-user quota, separate from its 475 GB disk. Prefix every box launch with
+  `mkdir -p ~/.cache/lane-tmp/<task> && TMPDIR=$HOME/.cache/lane-tmp/<task>
+  GOTMPDIR=$HOME/.cache/lane-tmp/<task>`, and never point a `GOCACHE` at `/tmp`. Why:
+  on 2026-12-05 (WellMed 216.2) caches left in `/tmp` by finished 226 lanes filled the
+  quota, and every lane's Go build and pytest run failed with "disk quota exceeded"
+  while `df /` read 33%. When a box lane reports a quota or space error, read
+  `df -h /tmp` first.
 
 ## 7. Supervision & coordination
 

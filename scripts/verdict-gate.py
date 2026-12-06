@@ -435,11 +435,21 @@ def review_presence_blocks(review_log, base, projects, scope=None, unit=None, ch
         later = [r for r in reviews if round_no(r.get("review_id")) > round_no(f.get("review_id")) >= 0]
         for repo in ([d["repo"]] if d.get("repo") else (f.get("range") or {})):
             path = root(repo)
-            try:
-                seen = any(inside(path, r, d["sha"]) for r in later if names(r, repo))
-            except HistoryError as e:
+            # each later review is read on its own: one git cannot read (a head lost to a history
+            # rewrite) never hides another that covers the fix; it blocks only when none does
+            seen, unread = False, None
+            for r in later:
+                if not names(r, repo):
+                    continue
+                try:
+                    if inside(path, r, d["sha"]):
+                        seen = True
+                        break
+                except HistoryError as e:
+                    unread = unread or e
+            if not seen and unread:
                 blocks.append((f"rereview:{f['finding_id']}", "cannot read the fix's history",
-                               f"{e} in {repo}", "git failed", f"{path}", "environment"))
+                               f"{unread} in {repo}", "git failed", f"{path}", "environment"))
                 continue
             if not seen and (reframed or not stopped(f["finding_id"], f.get("review_id"))):
                 blocks.append((f"rereview:{f['finding_id']}", f"{why} was never reviewed",

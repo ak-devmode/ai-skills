@@ -461,6 +461,19 @@ class TestReviewRequired(Fixture):
         code, doc = self.gate_json("--blocking")
         self.assertEqual((code, doc["verdict"]), (0, "pass"), doc)
 
+    def test_an_unreadable_later_review_does_not_hide_one_that_covers_the_fix(self):
+        # kalpa-iris 16: a history rewrite lost r2's head; r3 covers the fix. The unreadable
+        # review alone blocks, and stops blocking once a readable one covers the fix.
+        fix = self.blocking_finding_fixed()
+        self.review_record(self.h, "0123456789abcdef0123456789abcdef01234567", "5.1-r2")
+        self.verify("codex gpt-test", [self.v("ok", "pass")])
+        code, doc = self.gate_json("--blocking")
+        found = [b for b in doc["blocks"] if b["id"] == "rereview:5.1-r1-01"]
+        self.assertTrue(found and "cannot read" in json.dumps(found), doc["blocks"])
+        self.review_record(self.h, fix, "5.1-r3")
+        code, doc = self.gate_json("--blocking")
+        self.assertNotIn("rereview:5.1-r1-01", [b["id"] for b in doc["blocks"]], doc["blocks"])
+
     def test_unreadable_repo_blocks_instead_of_counting_zero(self):
         # 5.3-r2-02: a git failure is never "no commits"
         with open(os.path.join(self.scope, "closeout-prep.md"), "a") as fh:

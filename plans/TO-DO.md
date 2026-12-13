@@ -316,11 +316,11 @@ Touches: research/SKILL.md · research/scripts/lanes.py · templates/closeout-pr
       so every new ledger opens with invented §3/§4/§5/§8/§10/§11 entries a /closeout could read as
       real. Scope 6's ledger had them (only its phase blocks were real). Fix: move examples into
       comments or `_(none)_` placeholders; have ledger-init fail if an example marker survives.
-- [ ] **X pages yield nothing to research lanes** (first sighting, 2026-09-26): a2 found poteto's
+- [x] **Moot 2026-12-13: `/research` removed.** **X pages yield nothing to research lanes** (first sighting, 2026-09-26): a2 found poteto's
       "Complete Guide to pstack" X articles but WebFetch extracted no claims. On a second sighting,
       add to research/SKILL.md §3.3 brief: X/paywalled pages → record the URL as missing coverage and
       ask the driver to request a paste.
-- [ ] **Lane-inferred dates** (first sighting, 2026-09-26): a2 dated an X article "after 2026-09-21"
+- [x] **Moot 2026-12-13: `/research` removed.** **Lane-inferred dates** (first sighting, 2026-09-26): a2 dated an X article "after 2026-09-21"
       by guessing from its status ID and got the comparison backwards (it was 2026-09-01). On a
       second sighting, tell lanes to report only dates read on the page and leave `publishDate` null
       otherwise.

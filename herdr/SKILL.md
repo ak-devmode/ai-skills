@@ -63,8 +63,7 @@ level *lies* about every other seat in it (learned live: a codex pane displayed
   Never split it or put agents in it. Dispatched agents go in a **new tab** the
   dispatching skill creates in the driver's workspace, labelled for the run (e.g.
   `153.3 lanes`), at most **3x2 = 6 panes**; a seventh agent opens the next tab
-  (`153.3 lanes 2`). This holds whatever worktree each pane's cwd is in (§5). A `/research`
-  pane-mode run follows the same rule with its own tab (`research <slug> r<k>`).
+  (`153.3 lanes 2`). This holds whatever worktree each pane's cwd is in (§5).
 - **Pane** = the task, nothing else: `<task>` for a lane, `<task> review` for its
   review, `<task> fix` for a fix writer. No scope (the workspace and tab carry it), no
   seat (row 2 shows the model). Row 1 truncates, so shorter is better. Set with
@@ -140,7 +139,7 @@ permission prompt (the auto-mode classifier blocks it, correctly). Fix it at
   Claude Code 2.1.280 a lane launched in an untrusted scratch folder blocked on
   it. Worktree checkouts under `~/.herdr/worktrees/` were all already trusted
   (7/7), so `/concurrency` has not hit it; a new untrusted cwd will. Start
-  agents in a pre-trusted folder, as `/research` does with `~/.cache/research-lanes`. **WORKERS ONLY, never the driver.**
+  agents in a pre-trusted folder. **WORKERS ONLY, never the driver.**
   🔴 **Parent trust did not cover a plain `git worktree add` sibling (hit live
   2026-09-29, WellMed 149.2).** `~/Projects/wellmed` was trusted, yet a lane in
   `~/Projects/wellmed/wellmed-cashier.worktrees/fix-…` blocked on the dialog. Before

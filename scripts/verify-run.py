@@ -176,11 +176,17 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None):
     env = dict(os.environ, **row["env"])
     t0 = datetime.datetime.now()
     stdout = ""
+    # A class B row's output is kept as it was written, stderr interleaved with stdout, so the
+    # tail ends where the command ended: appended after stdout, a build's warnings on stderr
+    # hid a failing test's lines (IRIS verify 16, runs 2 and 3). A class A row keeps stdout
+    # apart, because its stdout is the deployed version's JSON.
+    merge = row["class"] != "A"
     try:
         p = subprocess.run(["bash", "-o", "pipefail", "-c", row["check"]], cwd=cwd, env=env,
-                           capture_output=True, text=True, timeout=row["timeout"])
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merge else subprocess.PIPE,
+                           text=True, timeout=row["timeout"])
         stdout, code = p.stdout or "", p.returncode
-        out = stdout + (p.stderr or "")
+        out = stdout + ("" if merge else (p.stderr or ""))
         result, reason = result_for(code)
     except subprocess.TimeoutExpired as exc:
         out = decode(exc.stdout) + decode(exc.stderr)

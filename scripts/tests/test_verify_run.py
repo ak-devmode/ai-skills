@@ -98,6 +98,13 @@ class TestRun(RunnerTest):
                 self.assertEqual(rec["rung_reached"], rung)
         self.assertIn("not executable", self.pending("nope")["reason"])
 
+    def test_tail_keeps_the_order_output_was_written(self):
+        # stderr noise first, the failure last on stdout: the tail must end on the failure.
+        p = self.env.run([row("late", "echo noise >&2; echo FAILED-HERE; exit 1")])
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertTrue(self.pending("late")["output_tail"].endswith("FAILED-HERE"),
+                        self.pending("late")["output_tail"])
+
     def test_all_pass_exits_zero(self):
         p = self.env.run([row("ok", "true"), row("jr", "judge", rung="2")])
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)

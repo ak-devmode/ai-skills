@@ -14,7 +14,6 @@ Custom Claude Code skills for the PMG/Kalpa team. Includes our own skills plus a
 | `/review` | Pre-landing review with codex as the gate (gstack's engine + Kalpa/PMG domain rules); every finding dispositioned |
 | `/verify` | Independent verification: a runner executes the finish conditions, a codex judge (Claude fallback) confirms or downgrades, the gate decides Done |
 | `/concurrency` | herdr-backed multi-agent dispatch — partition a scope, dispatch lanes to named herdr panes |
-| `/research` | Cost-tuned deep research — visible herdr lanes per angle (default) or the background `deep-research-lean` workflow |
 | `/herdr` | herdr workflow layer — naming, worktree lifecycle, worker launch, pane layout (referenced by `/concurrency`, `/plan`, `/closeout`) |
 | `/prd` | Product Requirements Document generator |
 | `/markdown-style` | Structured markdown document creation |

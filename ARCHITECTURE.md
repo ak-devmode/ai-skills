@@ -57,8 +57,9 @@ start to understand which skills exist and how they fit together.
   (worktree per writer), supervise.
 - `herdr/` — herdr workflow layer: naming, worktree lifecycle, worker launch,
   layout, model + account routing, the two-server view. `herdr --skill` owns raw CLI syntax.
-- `research/` — deep research: visible pane lanes (`research/scripts/lanes.py`) or
-  the background `deep-research-lean` workflow.
+- `workflows/` — standalone Workflow scripts, symlinked into `~/.claude/workflows/`:
+  `deep-research-lean.js` (cost-tuned deep research; run it by name). The `/research`
+  skill and its pane mode were removed 2026-12-13.
 - `repo-cleanup/`, `repo-cleanup-all/` — branch hygiene (+ plans hygiene in docs repos).
 - `todo-sweep/` — verify TO-DO.md items against trunk.
 - `grafana-remediate/` — nightly WellMed alarm remediation workflow.

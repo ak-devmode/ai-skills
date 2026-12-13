@@ -281,8 +281,8 @@ codex with every finding dispositioned, both wired into `/scope` (finish tables)
 5). Advisory mode; codex effort scales with the diff. Before that,
 `plans/archive/6-research-lanes/` (closed 2026-09-26) — `/research`
 pane mode: one visible Sonnet lane per angle in a fresh herdr tab plus an independent
-verify lane, driven by `research/scripts/lanes.py`; now the default, Workflow mode
-offered. Before that, `plans/archive/2-skills-relook/` (closed 2026-09-25) — the
+verify lane, driven by `research/scripts/lanes.py`. The skill was removed 2026-12-13;
+only the workflow survives, at `workflows/deep-research-lean.js`. Before that, `plans/archive/2-skills-relook/` (closed 2026-09-25) — the
 accretion linter (`scripts/lint-skill.py`), the fleet move to Opus 5.5, a
 defect pass over the core skills (contradictions, dead refs, harness-owned and
 duplicated text — no splitting to hit a line count), and eight toolkit scripts

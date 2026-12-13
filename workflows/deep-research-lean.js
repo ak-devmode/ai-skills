@@ -23,6 +23,18 @@ export const meta = {
 // Verify stays a 3-independent-voter panel, just with Haiku voters, so it still kills bad claims.
 //
 // Invoked as Workflow({name: 'deep-research-lean', args: {question: '<question>', verifyCap: <n>}}).
+// Invoke by `name`, never `scriptPath` (the tool doesn't expand `~`); the name resolves via the
+// ~/.claude/workflows/deep-research-lean.js symlink. No skill wraps it (/research was removed
+// 2026-12-13), so the driver owns these steps:
+//   - Before: restate the question; if underspecified, ask 2-3 inline questions and weave the
+//     answers in. Agree verifyCap with the user: ~25 for one focused area, ~50 for a
+//     multi-area brief (~10 per angle). A run spends ~angles + 3 × verifyCap web searches
+//     against the session cap (CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION), so check it fits.
+//     `angles` is optional (3-8, default 5); pass it when the brief already lists its areas.
+//   - After: the result is structured output only, no file. confirmed → findings;
+//     refuted → contradicted, with its stated reason; unconfirmed → "could not confirm",
+//     never false; `unverified` (over the cap) → a separate labelled tier. `error` or
+//     non-empty `searchErrors` is a tool failure, never "nothing found".
 
 // ─── Model tiering (edit to taste) ───
 const MODEL_SCOPE  = "sonnet"

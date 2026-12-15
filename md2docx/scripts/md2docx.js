@@ -244,6 +244,22 @@ function mdToChildren(mdText) {
     const stripped = line.trim();
     if (!stripped) { i++; continue; }
 
+    // Fenced code block (ASCII diagrams): verbatim lines, monospace, whitespace kept.
+    // 7pt Courier fits ~100 columns across the A4 content width.
+    if (stripped.startsWith('```')) {
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) {
+        children.push(new Paragraph({
+          spacing: { before: 0, after: 0, line: 240 }, keepLines: true, keepNext: true,
+          shading: { fill: LIGHT_BG, type: ShadingType.CLEAR },
+          children: [new TextRun({ text: lines[i].replace(/\t/g, '    ') || ' ', font: 'Courier New', size: 14, color: DARK })],
+        }));
+        i++;
+      }
+      i++; // closing fence
+      continue;
+    }
+
     // Horizontal rule
     if (/^-{3,}$/.test(stripped) || /^\*{3,}$/.test(stripped)) {
       if (BILINGUAL) { i++; continue; } // table grid separates sections

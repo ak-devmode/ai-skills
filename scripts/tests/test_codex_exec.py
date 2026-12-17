@@ -42,6 +42,7 @@ case "$FAKE_MODE" in
   transcript) banner; printf 'reading CLAUDE.md: the operational billing lifecycle; Monthly limit exceeded (usage limit)\n' >&2
              printf 'error handling: login returns 401 unauthorized when the api key is wrong\n' >&2
              echo "ERROR: stream disconnected before completion" >&2; exit 1 ;;
+  capacity)  banner; echo "ERROR: Selected model is at capacity. Please try a different model."; exit 1 ;;
   array)     banner; [ -n "$out" ] && echo "[1, 2]" > "$out"; echo "hm" ;;
   # an account that is out of credits unless CODEX_HOME is the one FAKE_GOOD_HOME names
   credits_unless_good)
@@ -80,7 +81,8 @@ class TestCodexExec(unittest.TestCase):
             ("model", 1, "none codex model unusable"),
             ("crash", 1, "none codex exited 7"),
             ("credits", 1, "none codex out of credits"),
-            ("transcript", 1, "none codex exited 1"),  # quota/auth words in the transcript are not codex's error
+            ("transcript", 1, "none codex exited 1"),
+            ("capacity", 1, "none codex model at capacity"),  # quota/auth words in the transcript are not codex's error
             ("nomodel", 1, "none codex did not report its model"),
             ("malformed", 1, "none codex probe answered unexpectedly"),
         ]

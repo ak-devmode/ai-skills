@@ -49,6 +49,7 @@ import verify_lib as vl  # noqa: E402
 DOCS = f"{vl.CONTRACT} §4.6"
 QUOTA = re.compile(r"(?i)out of credits|insufficient[_ ]quota|quota exceeded|usage limit|billing")
 AUTH = re.compile(r"(?i)not logged in|login|unauthori[sz]ed|401|api key|authenticat")
+CAPACITY = re.compile(r"(?i)at capacity|try a different model|overloaded")
 MODEL_ERR = re.compile(r"(?i)model .*(not (found|supported|available)|does not exist|unsupported)|"
                        r"unknown model|invalid model|upgrade")
 
@@ -135,6 +136,8 @@ def classify(rc, stderr, stdout=""):
     errs = "\n".join(e for e in (last_error_line(stdout), last_error_line(stderr)) if e)
     if QUOTA.search(errs):
         return "codex out of credits", errs[:300], "add credits or wait for the usage reset, then codex-exec.py probe"
+    if CAPACITY.search(errs):  # OpenAI-side, per model: the account is fine, another model may answer
+        return "codex model at capacity", errs[:300], "retry later, or set VERIFY_CODEX_MODEL to another family"
     if AUTH.search(errs):
         return "codex not authed", errs[:300], "codex login"
     if MODEL_ERR.search(errs):

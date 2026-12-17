@@ -665,6 +665,10 @@ archived, so nothing dangles:
   report it in the summary and never force it. Exit 4 (fetch failed) or 2 (origin/HEAD
   unset — pass the trunk): report it.
   Otherwise the disk Alex works from silently lacks the merged work.
+- then `docker volume prune -f` — removes unnamed volumes only (named ones are kept) and
+  skips any still attached to a container, so it is safe while other lanes run. Killed test
+  runs leak one per Postgres container; 244 (28 GB) had piled up by 2026-12-17. If auto mode
+  refuses it, put it in the hand-off script.
 **Guard:** only after the branch is merged — never remove a worktree holding
 unmerged commits. If the scope used no worktree (docs-only, or Primary repo
 "none"), skip. Under `--dry-run`, log the teardown commands without running them.

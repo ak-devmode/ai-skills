@@ -58,6 +58,9 @@ done
 
 echo "== 4. docker + databases"
 for c in <container names>; do docker rm -f $c >/dev/null 2>&1 && echo "  removed container $c"; done
+# always keep this line, even when the scope named no containers: killed test runs leak unnamed
+# volumes. Named volumes are kept; volumes still attached to a container are skipped.
+docker volume prune -f | tail -1 | sed 's/^/  /'
 for db in $(psql -h localhost -U postgres -tAc "select datname from pg_database where datname like '<lane db pattern>'"); do
   psql -h localhost -U postgres -qc "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)" && echo "  dropped $db"
 done
@@ -82,3 +85,4 @@ echo "== read-back (expect 0 / 0 / 0)"
 n=0; for r in $REPOS; do [ -d $W/<prefix>$r.worktrees/$LANE_WT ] && n=$((n+1)); done; echo "lane worktrees left: $n"
 echo "lane DBs left: $(psql -h localhost -U postgres -tAc "select count(*) from pg_database where datname like '<lane db pattern>'")"
 echo "lane containers left: $(docker ps -a --format '{{.Names}}' | grep -c '<container pattern>')"
+echo "unnamed volumes left (in use only): $(docker volume ls -q | grep -cE '^[0-9a-f]{64}$')"

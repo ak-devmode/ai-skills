@@ -22,6 +22,10 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
    frequently than boundaries (compaction defense). This file alone must be
    sufficient for a cold context to resume.
 4. Prod (`main`) merges in live runs need Alex's explicit confirm per run — never carried.
+5. Alex owns the END STATE (no babysitting; smarter than default CI across repos and envs;
+   deterministic logic in code, context judgement in skill rules). Implementation choices are
+   Claude + codex's to make — decide, record in the Decisions Log, and do not ask him (2026-12-19).
+   Still ask on: prod merges, org/ruleset changes, anything that changes the end state.
 
 ## Resume Context
 **Scope:** ai-skills/plans/11-ship-skill-engine/scope.md

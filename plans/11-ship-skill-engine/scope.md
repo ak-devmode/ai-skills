@@ -44,7 +44,7 @@ waterfall rulings live in memory and are superseded here (§9).
 
 ### 4.1 Phase 1 — Engine, config, skill (ai-skills)
 
-- `scripts/ship.py` (+ `ship_lib/` if it outgrows one file), subcommands:
+- `scripts/ship.py` + `ship_lib.py` + `rules_lib.py` (D50), subcommands:
   - `init` — writes or heals `<docs-repo>/ship.toml` from the live repos (branch ladder, which
     levels have CI, deploy-verify method, gh account, flake signatures, tiers); on later runs
     reports drift between the config and the repos and heals it.
@@ -99,6 +99,51 @@ waterfall rulings live in memory and are superseded here (§9).
 - **PR block fallback (D43):** an in-flight scope without a block → find its PRs, Alex confirms,
   block written; cells published at level boundaries only.
 - Poller runs in a herdr pane only (D43).
+- **Eng review (D50–D52):**
+  - Files follow the repo convention: `scripts/ship.py` (CLI), `scripts/ship_lib.py` (git / gh /
+    host adapters, PR block), `scripts/rules_lib.py` (ruleset reader extracted from
+    `driver-merge.py`), `scripts/tests/test_ship.py`.
+  - Engine is a **reconcile loop** — observe (git refs, PRs, serving colour) → decide one next
+    action → act — the `footprint-promote.sh` shape. Idempotency and `resume` are structural; the
+    journal is a log, not state.
+  - Tiers declared in `ship.toml`, validated against go.mod; disagreement fails the plan.
+    Gating checks in `ship.toml` are never fewer than the rulesets require; report checks
+    (e.g. fe Mutation) never gate.
+  - One module owns the PR-block format; `/plan` writes through `ship.py prblock`.
+  - Pick = `cherry-pick -m 1 -x --no-commit` + a composed message listing the PR's commit
+    subjects; already-landed = `landed_lib.arrival(M^1, M, target)`.
+  - Hotfix containment = `arrival` over each higher-only non-merge commit, excluding our `-x` picks.
+  - Go cache: key OS + Go version + go.sum + sha, restore by prefix, save step `if: push` only;
+    measure per-push upload time on backbone (runners are GitHub-hosted; default branch `main`).
+  - Deploy proof reads the host's nginx upstream (production-deploy.sh's swap target) + gRPC
+    health; `DEPLOY_STATE_*` in SSM is a cross-check only.
+  - ~~Lock in the docs repo~~ → superseded by D59 below.
+- **Eng review, outside-voice round (D53–D60):**
+  - Already-landed (D53): `-x` provenance first; else **every** edit of the PR present at the
+    target tip; a partial match STOPs. Never `arrival()`'s majority rule for skipping a pick.
+  - Hotfix preservation (D54): each hotfix's edits checked against the heal's **result tree**
+    (strict, via `landed_lib._undone`, exposed as a public helper) — not `arrival()`, which sees an
+    ancestor and proves nothing.
+  - Convergence (D55): a run is done only when every downward edge is healed top-down
+    (main→staging, then staging→develop) and each content-changing heal's CD deploy is proven —
+    the reconcile loop's goal state.
+  - Base freshness (D56): staging and main rulesets require branches up to date before merge;
+    `/ship` updates its PR branch and re-waits on CI automatically. Closes the window between the
+    last check and GitHub's merge for humans too.
+  - Cache writers (D57): CI caller stubs also run on push to staging and main; 11.4 no longer
+    gates 11.2; 11.4's exit is a proven cache hit at every level.
+  - Deploy proof (D58): observe under the deploy's shared nginx-edit flock; the upstream file is
+    loaded (nginx worker start later than the file's mtime); health + image tag of the container
+    behind that port, for every upstream (gateway: HTTP and gRPC); `DEPLOY_STATE` SYNC = ok for
+    migrating services. TO-DO: build-SHA interceptor in go-sdk for listener-level identity.
+  - Lock (D59): parentless lock commits (any update is non-fast-forward, so creation is
+    exclusive); release with the expected OID; takeover only by `ship.py unlock --force` in v1;
+    the lock ref lives in **each repo the run touches**, taken in alphabetical order, so the
+    nightly backmerge reads it with its own repo token.
+  - Tests (D60): real-git cases for partial / reverted / post-heal matches and merge-resolution-
+    only hotfixes; crash after an action but before it is recorded; competing lock owners; a
+    moved PR base. Live proofs before the first prod run: cache visibility (11.4) and serving
+    routing on staging (11.2).
 - `--admin` only where Alex self-approves: review missing, every gating check green. CI is never
   skipped: every novel tree (picks, heals) runs its gating checks (D40).
 - Branch-protection / ruleset reading moves out of `driver-merge.py` into a shared lib both use (D34).
@@ -131,7 +176,7 @@ waterfall rulings live in memory and are superseded here (§9).
   in `_reusable-ci.yml`; fix every doc that cites them.
 - Ship it with `/ship` (dogfood: 14 repos, one run).
 
-### 4.4 Phase 4 (11.4) — Per-package Go test cache (runs alongside 11.1; lands before 11.2)
+### 4.4 Phase 4 (11.4) — Per-package Go test cache (runs alongside 11.1; does not gate 11.2)
 
 CEO review D39/D48. Test-once at package grain, which survives per-level picks (whole-tree hashes
 never repeat across staging and main):
@@ -146,6 +191,8 @@ never repeat across staging and main):
   own cache; Nuxt repos later.
 - In `wellmed-infrastructure/.github/workflows/_reusable-ci.yml`; opt-in per repo (D31), proven on
   backbone first. Benefits every PR in the fleet; `/ship` needs no logic for it.
+- Caller stubs (template + `bootstrap-repo-update.sh`) add push CI on staging and main, the
+  cache writers for those scopes (D57). Does not gate 11.2; exit = a proven hit at every level.
 
 ## 5. Architecture
 

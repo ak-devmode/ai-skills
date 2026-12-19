@@ -4,8 +4,8 @@
 # Finish conditions — 11-ship-skill-engine
 
 **Schema version:** verify/1
-**Revision:** 1
-**Approved:** rev 1 — Alex, 2026-12-19
+**Revision:** 3
+**Approved:** pending
 **Scope:** /Users/alexknecht/Projects/ai-skills/plans/11-ship-skill-engine/scope.md
 
 One row per check. `check` is a shell command or the literal `judge`. A literal `|` in a
@@ -28,20 +28,29 @@ Alex's reason.
 | p3-scope-deliverables | The scope's phase 11.3 deliverables landed as specified | 11.3 | B | judge | wellmed/wellmed-infrastructure | . | - | - | 2 | no | judge reason |
 | p3-no-overbuild | No abstraction phase 11.3 did not need | 11.3 | B | judge | wellmed/wellmed-infrastructure | . | - | - | 2 | no | judge reason |
 | p3-rejections-justified | Every /review rejection recorded for 11.3 is right | 11.3 | B | judge | wellmed/wellmed-infrastructure | . | - | - | 2 | no | judge reason |
-| ship-unit-tests | engine passes its fixture-repo suite: clean pick, pick conflict, hotfix guard STOP, branch-lock STOP, -s ours heal, test-once skip rules, flake rerun, resume | 11.1 | B | `python3 -m pytest -q scripts/tests/test_ship.py` | ai-skills | . | - | 600 | 4 | no | pytest output |
+| ship-unit-tests | engine passes its fixture-repo suite: -m 1 pick of a PR with inner develop merges, pick conflict naming the missing scope, prerequisite closure STOP, branch-lock and foreign-lock STOP, -X ours heal with hotfix containment (dropped hotfix STOPs), gating-checks-only wait, flake rerun, idempotent resume | 11.1 | B | `python3 -m pytest -q scripts/tests/test_ship.py` | ai-skills | . | - | 600 | 4 | no | pytest output |
 | ship-one-line-output | run prints exactly one line per step in the form '<env> <repo> #<pr> <step> ok/fail' | 11.1 | B | `python3 -m pytest -q scripts/tests/test_ship.py -k output_format` | ai-skills | . | - | - | 4 | no | pytest output |
-| prod-gate-token | engine refuses a main merge without a confirm token, or with one minted for a different plan | 11.1 | B | `python3 -m pytest -q scripts/tests/test_ship.py -k prod_gate` | ai-skills | . | - | - | 4 | no | pytest output |
+| prod-gate-token | engine refuses a main merge without Alex's yes on its own TTY, and after the plan's intent (scopes, PRs, repos, migrations) changed | 11.1 | B | `python3 -m pytest -q scripts/tests/test_ship.py -k prod_gate` | ai-skills | . | - | - | 4 | no | pytest output |
 | pr-block-roundtrip | progress.md PR block: /plan helper adds rows, /ship updates cells, parser reads it exactly | 11.1 | B | `python3 -m pytest -q scripts/tests/test_ship.py -k pr_block` | ai-skills | . | - | - | 4 | no | pytest output |
 | ship-skill-lint | /ship SKILL.md passes the repo skill linter | 11.1 | B | `python3 scripts/lint-skill.py ship/SKILL.md` | ai-skills | . | - | - | 4 | no | lint output |
 | init-configs-approved | ship init produced kalpa-docs/ship.toml and pmg-docs/ship.toml matching the live repos, and Alex approved them plus a real dry-run plan | 11.1 | B | judge | ai-skills | . | - | - | 2 | no | progress.md entry + both ship.toml files |
-| first-live-run | backbone lint-timeout fix shipped develop -> staging -> main by /ship; staging and prod host sha- tags changed; heals merged; no whole-tip riders | 11.2 | A | judge | ai-skills | . | - | - | 2 | no | run journal + PR block cells |
+| first-live-run | a deployable backbone change shipped develop -> staging -> main by /ship; the serving colour on staging and prod runs the merge commit and passes health; heals merged with hotfix containment checked; no riders | 11.2 | A | judge | ai-skills | . | - | - | 2 | no | run journal + PR block cells |
 | promote-train-gone | promote-train.py retired once /ship is proven | 11.2 | B | `! git grep -n promote-train -- . ':!plans/archive' ':!plans/11-ship-skill-engine'` | ai-skills | . | - | - | 4 | no | empty grep |
 | ship-not-na | /scope no longer marks /ship always N/A | 11.2 | B | `! grep -n 'N/A always' scope/templates/skill-checklist.md` | ai-skills | . | - | - | 4 | no | empty grep |
 | promote-workflow-gone | fleet promote workflow, refactor-pause and draft-promote skip rule deleted | 11.3 | B | `! git grep -nE -e _reusable-promote -e REFACTOR_PAUSE origin/develop` | wellmed/wellmed-infrastructure | . | - | - | 4 | no | empty grep |
 | no-standing-promote-prs | no develop->staging or staging->main standing PR re-opens after a develop push, in any wellmed repo | 11.3 | A | judge | wellmed/wellmed-infrastructure | . | - | - | 2 | no | gh pr list per repo after a push |
+| deploy-proof-serving-colour | deploy proof reads the colour actually serving traffic and its health, just before and after CD; a rolled-back or mid-swap deploy fails | 11.1 | B | `python3 -m pytest -q scripts/tests/test_ship.py -k deploy_proof` | ai-skills | . | - | - | 4 | no | pytest output |
+| go-cache-warm-hit | backbone CI with the per-package cache reports (cached) for unchanged packages on a warm run, and a changed package always reruns | 11.4 | A | judge | wellmed/wellmed-infrastructure | . | - | - | 2 | no | two CI run logs (cold, warm) linked in progress.md |
+| go-cache-push-only-save | the cache is saved only by push runs on develop/staging/main; PR runs never save to a base-branch scope | 11.4 | B | judge | wellmed/wellmed-infrastructure | . | - | - | 2 | no | _reusable-ci.yml diff |
+| p4-names-resolve | Every identifier phase 11.4 references in wellmed-infrastructure is declared | 11.4 | B | `python3 ~/Projects/ai-skills/scripts/resolve-identifiers.py --repo . --range $VERIFY_BASE..HEAD` | wellmed/wellmed-infrastructure | . | - | - | 4 | no | runner record |
+| p4-scope-deliverables | The scope's phase 11.4 deliverables landed as specified | 11.4 | B | judge | wellmed/wellmed-infrastructure | . | - | - | 2 | no | judge reason |
+| p4-no-overbuild | No abstraction phase 11.4 did not need | 11.4 | B | judge | wellmed/wellmed-infrastructure | . | - | - | 2 | no | judge reason |
+| p4-rejections-justified | Every /review rejection recorded for 11.4 is right | 11.4 | B | judge | wellmed/wellmed-infrastructure | . | - | - | 2 | no | judge reason |
 
 ## Changelog
 
 | Rev | Date | Change | By |
 |---|---|---|---|
 | 1 | 2026-12-19 | Created | Alex |
+| 2 | 2026-12-19 | CEO review: -m 1 picks, -X ours heal, TTY prod gate, serving-colour deploy proof, deployable first payload, phase 11.4 per-package Go cache | Alex |
+| 3 | 2026-12-19 | standard rows for phase 11.4 | Alex |

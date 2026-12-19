@@ -25,7 +25,7 @@ touched by this scope's later phases, not by a contract.
 |---|---|---|---|---|---|---|
 | ai-skills | primary | main | feature/ship-skill | c4dc5cf | YES | engine, skill, /scope + /plan tweaks (11.1) |
 | wellmed-infrastructure | fleet workflows | develop | feature/215-padma-vpn-connector | d832c914 | YES (11.3) | delete promote workflow, draft-skip CI rule, refactor-pause |
-| wellmed-backbone | first live payload | develop | develop | 828f7d03 | YES (11.2) | lint-timeout fix shipped as /ship's first run |
+| wellmed-backbone | first live payload + cache pilot | develop | develop | 828f7d03 | YES (11.2, 11.4) | deployable change shipped as /ship's first run; first repo on the Go cache |
 | 13 × wellmed-* with `promote.yml` | caller stubs | develop | — | — | YES (11.3) | assistant, backbone, bpjs, cashier, catalog, consultation, finance, gateway-go, lab, pharmacy, radiology, satu-sehat, supply-chain |
 | kalpa-docs | config home (Kalpa) | main | main | 3acfa7d0 | YES | `ship.toml` |
 | pmg-docs | config home (PMG) | main | main | dcdb524 | YES | `ship.toml` |
@@ -53,10 +53,59 @@ waterfall rulings live in memory and are superseded here (§9).
   - `run` — executes; appends one event per step to a run journal; prints one line per step:
     `<env> <repo> #<pr> <step> ✓|✗` where step ∈ ci / merge / cd / deploy / pick / backmerge.
   - `resume <run>` — re-enters at the failed step.
-- Local config `~/.config/ship/local.toml`: machine-specific settings (test runner host —
-  homelab2026 for Alex). ai-skills ships no machine names.
+- No local test runner (CEO review D28). A level with no CI must say so in `ship.toml`
+  (`ci = "none"`); `/ship` then proceeds on patches already green on develop, else STOPs.
+- Gating checks per level are listed explicitly in `ship.toml` (staging's included — the org
+  ruleset requires none there); `/ship` waits on those only — informational checks never block;
+  `init` drift-heal never removes a gate or a tier (D43).
+- Every step is idempotent and resumable (D33): commits already on the target (patch-id) are
+  skipped, not re-picked into empty cherry-picks; an open / merged / healed PR is detected, not
+  redone; a tip that moved between plan and run voids the plan and its prod token; a gh-account
+  preflight per repo (ak-devmode / ak-padma); every push has a timeout and STOPs with a hint
+  (a hung 1Password agent stalls SSH pushes silently).
+- One lock per project per run, covering every branch the run mutates, with owner, host and
+  expiry, taken in a fixed order, tips re-checked before each mutation; visible from every machine
+  (a git ref); `resume` runs on the owning host (D32, D43, outside voice).
+- **One mechanism per level (D38/D46):** at every boundary the engine does the same thing —
+  pick from **develop's** PR merge commits onto the level, PR, gating CI on that exact tree,
+  merge, deploy proof, heal. Main's picks come from develop, never traced through staging, so
+  staging's direct PRs and old whole-tip content never matter. A pick that needs staging-only
+  content conflicts or fails main's CI and STOPs, naming the cause. Prod can still hold a
+  combination never run on staging — unavoidable with tight picks; CI on main's exact tree is
+  the guard.
+- **Pick unit (D36):** one `cherry-pick -m 1 -x` per develop PR merge commit — the PR's net change,
+  whatever merges it contains. The commit message lists the PR's original commit subjects; full
+  history stays on develop.
+- **Heal (D37):** a real `git merge -X ours <higher>` into the lower level, so hotfixes flow down
+  and only conflicting hunks resolve to the lower side; then a containment check that every
+  hotfix change survived (landed_lib rule 3) — STOP only if one was dropped. Promotion and PR merge
+  commits are excluded from the guard. The fleet nightly backmerge uses the same rule and skips
+  while a `/ship` lock is held.
+- **Deploy proof (D45):** identify the colour actually serving traffic (nginx upstream), require
+  its image tag to be the merge commit's and a health check to pass — the first running
+  container proves nothing mid-swap or after a silent rollback. Read the serving state
+  immediately before the merge that triggers CD and again after CD — never at plan time, since
+  other deploys can move it (twice) while the run is underway; a baseline that moved since plan
+  time is printed as its own line.
+- **Deploy expected? (D41):** read each repo's CD path filters; a change CD ignores is reported
+  `deploy n/a`, not waited on.
+- **Prod confirm (D42):** the engine asks Alex on its own pane's TTY; the plan hash covers intent
+  (scopes, PRs, repos, migrations), not branch tips.
+- **Develop merges (D43):** feature→develop goes through `driver-merge.py`'s gates (review verdict,
+  CI-definition edits handed to Alex).
+- **Prerequisite closure (D43, outside voice):** before an executable plan — a picked PR that needs
+  an earlier unlisted PR (same repo: trial pick on a scratch branch; cross-repo: go.mod requires of
+  kalpa-health modules missing on the target) STOPs and names the scope to add.
+- **PR block fallback (D43):** an in-flight scope without a block → find its PRs, Alex confirms,
+  block written; cells published at level boundaries only.
+- Poller runs in a herdr pane only (D43).
+- `--admin` only where Alex self-approves: review missing, every gating check green. CI is never
+  skipped: every novel tree (picks, heals) runs its gating checks (D40).
+- Branch-protection / ruleset reading moves out of `driver-merge.py` into a shared lib both use (D34).
+- pmg-chatwoot: `/ship` calls `promote-chatwoot.sh` and reports its lines; chatwoot keeps its
+  own rules (whole tip, CI required for admins, cron-window prod deploys) (D27).
 - Absorb `promote-train.py`'s deploy proof (host `sha-` tag changes, blue/green container) and
-  reuse `driver-merge.py`'s `--admin` eligibility model and `landed_lib.py` rules 1–2.
+  reuse `landed_lib.py` rules 1–2.
 - `/ship` skill: setup (resolve, plan, prod confirm), launch, report. Printer inline; the poller
   runs in a sibling herdr pane or an invisible subagent — never per-poll reports in the main pane.
 - `/scope` + `/plan` tweak: a script-owned **PR block** in progress.md — one row per PR, a
@@ -68,7 +117,8 @@ waterfall rulings live in memory and are superseded here (§9).
 ### 4.2 Phase 2 — Live proof
 
 - `ship init` for Kalpa and PMG; Alex reviews both configs.
-- First live run: the backbone lint-timeout fix, develop → staging → main, safe mode.
+- First live run: a small deployable backbone change from a ready scope, develop → staging →
+  main, safe mode (D41 — the lint timeout lives in infra CI and triggers no CD).
 - A multi-repo Kalpa run (≥2 tiers) and one PMG run.
 - After proof: delete `promote-train.py` (+ test); flip `/scope`'s "/ship always N/A" rule;
   replace "I don't use /ship" in global CLAUDE.md (dev-workbench); `setup.sh` so `/ship` takes the
@@ -76,10 +126,26 @@ waterfall rulings live in memory and are superseded here (§9).
 
 ### 4.3 Phase 3 — Retire the fleet promote workflow
 
-- Delete `_reusable-promote.yml`, `templates/workflows/promote.yml`, the 13 caller stubs,
+- Delete the 13 caller stubs first, then `_reusable-promote.yml`, `templates/workflows/promote.yml`,
   `operations/refactor-pause.sh` + `REFACTOR-PAUSE.md`, and the draft-promote-PR skip conditions
   in `_reusable-ci.yml`; fix every doc that cites them.
 - Ship it with `/ship` (dogfood: 14 repos, one run).
+
+### 4.4 Phase 4 (11.4) — Per-package Go test cache (runs alongside 11.1; lands before 11.2)
+
+CEO review D39/D48. Test-once at package grain, which survives per-level picks (whole-tree hashes
+never repeat across staging and main):
+- Go's own cache decides validity from package sources, dependencies, toolchain, flags and the env
+  vars a test reads; Go 1.26 caches `-coverprofile -covermode=atomic` runs (verified locally).
+- Today `setup-go cache: true` keys GOCACHE on `go.sum` and saves once per key, so results from
+  later runs never persist. Replace with a rolling `actions/cache` key (per commit, restore by
+  prefix), **saved only by push runs on develop / staging / main**.
+- Unforgeable by GitHub cache scoping (D30): a PR run reads its base branch's scope and writes
+  only its own. DB-gated tests rerun by themselves (their DSN changes per run).
+- Eng review must settle: `-count=1` for packages depending on state Go can't see; golangci-lint's
+  own cache; Nuxt repos later.
+- In `wellmed-infrastructure/.github/workflows/_reusable-ci.yml`; opt-in per repo (D31), proven on
+  backbone first. Benefits every PR in the fleet; `/ship` needs no logic for it.
 
 ## 5. Architecture
 
@@ -94,13 +160,13 @@ waterfall rulings live in memory and are superseded here (§9).
    +-- ship.py run  (sibling herdr pane / invisible agent = the poller)
          for each boundary (develop -> staging -> main):
            for each tier (safe: sequential + deploy verify; fast: all at once):
-             per repo:  pick PR commits (-x, each commit) --> promote/<run> branch
-                        --no-ff merge per PR --> PR to next level
-                        CI?  tree seen green / back-merge / fast+same patches => --admin skip
-                             novel tree => GitHub CI, or local runner if level has none
+             per repo:  cherry-pick -m 1 -x per PR merge commit --> promote/<run> branch
+                        --> PR to next level
+                        CI:  gating checks from ship.toml, every novel tree, never skipped;
+                             per-package Go cache makes unchanged packages instant (11.4)
                         known flake => rerun <=2; real failure => STOP at tier boundary
-                        merge --> CD --> host sha- tag changed?  => line printed
-                        heal: merge -s ours <next> into <prev> (PR, --admin, tree unchanged)
+                        merge --> CD (if paths deploy) --> serving colour's tag + health
+                        heal: merge -X ours <next> into <prev> (PR) + hotfix containment check
          journal: every event; `resume <run>` re-enters at the failed step
    |
    +-- main pane prints ONE line per event:  staging backbone #1137 deploy ✓
@@ -135,6 +201,8 @@ No TO-DO matches for this scope's repos/paths — harvest N/A.
 - A pause flag — the destination argument is the control; git-level branch locks are honoured.
 - Cleaning up a hotfix found by the guard — the command stops; the skill diagnoses, Alex goes manual.
 - Squash merging anywhere.
+- Local test runs of any kind, including as a fast-mode pre-run (CEO review D28, D29: a local
+  pass must never stand in for CI).
 
 ## 10. Skill Sequence
 
@@ -173,8 +241,8 @@ N/A x3 (/qa, /browse, /setup-browser-cookies) — no UI.
 ## 11. Key Decisions Captured
 
 - **Whole-tip ruling reversed** (Alex 2026-12-19). Default: pick the listed scopes' PRs at
-  **every** boundary (develop→staging and staging→main), each commit individually with `-x`, never
-  squashed, wrapped in one `--no-ff` merge per PR. `--whole-tip` remains an option.
+  **every** boundary, always from develop's PR merge commits (D36, D38/D46). `--whole-tip`
+  remains an option.
 - **History is healed at every boundary**: `git merge -s ours <higher>` into the lower level, via
   PR, `--admin`, CI skipped (tree unchanged).
 - **Hotfix guard**: before a heal, every commit on the higher level must be in the lower level
@@ -193,5 +261,17 @@ N/A x3 (/qa, /browse, /setup-browser-cookies) — no UI.
 - **Output**: one line per step inline; polling lives in a sibling pane or invisible agent.
 - **Config**: project file in each docs repo (`ship.toml`), machine file in
   `~/.config/ship/local.toml` (homelab2026 as Alex's test runner). `init` heals drift.
-- **PMG**: repos are independent (no tiers); deploy verify ~like Kalpa, discovered by `init`.
+- **PMG**: repos are independent (no tiers); `ship.toml` written by hand; pmg-integrations deploys
+  by `git reset` on a self-hosted runner, so its proof is that deploy run (D43).
 - **Fleet promote workflow deleted**, with refactor-pause and the draft-skip CI rule.
+- **CEO review 2026-12-19 (HOLD SCOPE):** test-once = tree-hash cache in shared CI, CI-only
+  writable, tree-pure jobs only, opt-in per repo (D26, D30, D31); chatwoot wrapped (D27); local
+  runner cut (D28) and local pre-run skipped (D29); cross-machine run lock (D32); idempotency
+  list (D33); ruleset reader extracted from driver-merge (D34); wait on gating checks only.
+  Second round on verified backbone history: `-m 1` picks (D36); `-X ours` heal + hotfix
+  containment (D37); cache deferred (D39); no CI skipping anywhere (D40); deployable first payload
+  + CD-path awareness (D41); TTY prod confirm on intent hash (D42); repairs batch (D43); active
+  colour + health deploy proof (D45); one mechanism per level, picks always from develop
+  (D38/D46); test-once = per-package Go cache in shared CI (D39/D48), replacing the whole-tree
+  cache. Supersedes the earlier "each commit individually",
+  "`-s ours` heal" and fast-mode "skip CI with --admin" decisions above.

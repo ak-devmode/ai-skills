@@ -14,3 +14,4 @@ Completed / archived scopes: `archive/INDEX.md`.
 | 11.1 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 1 — engine (init/plan/run/resume), ship.toml + local.toml, progress.md PR block for /scope + /plan, prod gate token, /ship skill; dry runs reviewed by Alex. | Alex |
 | 11.2 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 2 — live proof: backbone lint-timeout fix to main, a multi-tier Kalpa run, one PMG run; then retire promote-train and flip the /ship N/A rule. | Alex |
 | 11.3 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 3 — delete the fleet promote workflow, 13 caller stubs, refactor-pause and the draft-promote CI skip, shipped via /ship. | Alex |
+| 11.4 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 4 — per-package Go test cache in the fleet's shared CI (rolling GOCACHE, saved only on protected-branch pushes), piloted on backbone; runs alongside 11.1, lands before 11.2. | Alex |

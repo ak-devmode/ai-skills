@@ -11,6 +11,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 11.1 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 1 — engine (init/plan/run/resume), ship.toml + local.toml, progress.md PR block for /scope + /plan, prod gate token, /ship skill; dry runs reviewed by Alex. | Alex |
 | 11.2 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 2 — live proof: backbone lint-timeout fix to main, a multi-tier Kalpa run, one PMG run; then retire promote-train and flip the /ship N/A rule. | Alex |
 | 11.3 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 3 — delete the fleet promote workflow, 13 caller stubs, refactor-pause and the draft-promote CI skip, shipped via /ship. | Alex |
+| 11.4 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 4 — per-package Go test cache in the fleet's shared CI (rolling GOCACHE, saved only on protected-branch pushes), piloted on backbone; runs alongside 11.1, lands before 11.2. | Alex |
 <!-- plans-index:end -->
 
 ## Operating Contract (pinned — survives compaction; re-read on every resume)
@@ -24,8 +25,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ai-skills/plans/11-ship-skill-engine/scope.md
-**Last action:** Scope created (2026-12-19)
-**Next action:** /plan-ceo-review on scope.md
+**Last action:** CEO review done (2026-12-19) — scope amended, 11.4 added
+**Next action:** Alex re-approves finish table rev 3, then /plan-eng-review on scope.md
 **Open blockers:** None
 **Key files changed:** None yet
 
@@ -40,6 +41,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-19) Output one line per step inline; poller in sibling pane / invisible agent.
 - (2026-12-19) Config: `<docs-repo>/ship.toml` + `~/.config/ship/local.toml`; `init` heals drift.
 - (2026-12-19) Fleet promote workflow, refactor-pause and draft-skip CI rule deleted (11.3). Padma not driven by /ship.
+- (2026-12-19) CEO review (HOLD SCOPE) D26–D48: -m 1 picks from develop at every level; -X ours heal + hotfix containment; no CI skipping; per-package Go cache (11.4); TTY prod gate on intent hash; serving-colour + health deploy proof read just before/after CD; chatwoot wrapped; local runner cut. Report: artifacts/ceo-review-11.md.
 
 ---
 
@@ -47,6 +49,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 | Date | Skill/Action | Status | Notes |
 |------|--------------|--------|-------|
+| 2026-12-19 | /plan-ceo-review | Done | HOLD SCOPE; 23 decisions; outside voice codex gpt-6.1-sol completed |
 | 2026-12-19 | /scope | Done | Scope created — engine + skill (11.1), live proof (11.2), retire fleet promote workflow (11.3) |
 
 ---
@@ -67,6 +70,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 11.1 | 11.1-ship-skill-engine-PLAN.md | Phase 1 — Engine, config, skill | Draft | |
 | 11.2 | 11.2-ship-skill-engine-PLAN.md | Phase 2 — Live proof | Draft | |
 | 11.3 | 11.3-ship-skill-engine-PLAN.md | Phase 3 — Retire fleet promote workflow | Draft | |
+| 11.4 | 11.4-ship-skill-engine-PLAN.md | Phase 4 — Per-package Go test cache | Draft | alongside 11.1; before 11.2 |
 
 ---
 

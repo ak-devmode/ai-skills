@@ -1,0 +1,74 @@
+# Progress: 11 — /ship: scope-tight promotion engine
+
+## Index record
+
+Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
+
+<!-- plans-index:begin -->
+| # | Status | Folder | Description | Created by |
+|---|---|---|---|---|
+| 11 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Builds /ship: a deterministic Python engine plus a thin skill that takes a list of scopes and a destination level and promotes exactly those scopes' commits level by level, in producer-to-consumer order, proving every deploy by host image tag. It replaces whole-tip promotion with commit-by-commit picks at every boundary and heals history with a -s ours back-merge, stopping on any hotfix the lower level lacks. Works for any project with a ship.toml (WellMed and PMG at launch), prints one line per step, and retires promote-train.py plus the fleet's auto-promote workflow. | Alex |
+| 11.1 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 1 — engine (init/plan/run/resume), ship.toml + local.toml, progress.md PR block for /scope + /plan, prod gate token, /ship skill; dry runs reviewed by Alex. | Alex |
+| 11.2 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 2 — live proof: backbone lint-timeout fix to main, a multi-tier Kalpa run, one PMG run; then retire promote-train and flip the /ship N/A rule. | Alex |
+| 11.3 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 3 — delete the fleet promote workflow, 13 caller stubs, refactor-pause and the draft-promote CI skip, shipped via /ship. | Alex |
+<!-- plans-index:end -->
+
+## Operating Contract (pinned — survives compaction; re-read on every resume)
+1. Scope↔code mismatch = STOP, investigate in-context, report before proceeding.
+2. Re-validate each phase's surface against live code before entering it; raise
+   gaps in batched blocks, not per-step.
+3. Wrap + commit + check in at every phase boundary; progress updates land more
+   frequently than boundaries (compaction defense). This file alone must be
+   sufficient for a cold context to resume.
+4. Prod (`main`) merges in live runs need Alex's explicit confirm per run — never carried.
+
+## Resume Context
+**Scope:** ai-skills/plans/11-ship-skill-engine/scope.md
+**Last action:** Scope created (2026-12-19)
+**Next action:** /plan-ceo-review on scope.md
+**Open blockers:** None
+**Key files changed:** None yet
+
+---
+
+## Decisions Log
+- (2026-12-19) Whole-tip promotion reversed: pick listed scopes' PRs at every boundary, commit by commit (`-x`, no squash), `--whole-tip` optional.
+- (2026-12-19) Heal history with `merge -s ours` at each boundary; hotfix guard stops on any higher-level commit missing below.
+- (2026-12-19) /ship starts at feature→develop; progress.md PR block is the scope→PR source of truth.
+- (2026-12-19) Safe mode default (tiers + deploy verify); fast mode skips CI on patches already green on develop.
+- (2026-12-19) Flake signatures rerun ≤2×; real failure stops at tier boundary, no rollback, `resume`.
+- (2026-12-19) Output one line per step inline; poller in sibling pane / invisible agent.
+- (2026-12-19) Config: `<docs-repo>/ship.toml` + `~/.config/ship/local.toml`; `init` heals drift.
+- (2026-12-19) Fleet promote workflow, refactor-pause and draft-skip CI rule deleted (11.3). Padma not driven by /ship.
+
+---
+
+## Progress Log
+
+| Date | Skill/Action | Status | Notes |
+|------|--------------|--------|-------|
+| 2026-12-19 | /scope | Done | Scope created — engine + skill (11.1), live proof (11.2), retire fleet promote workflow (11.3) |
+
+---
+
+## Human Steps
+
+| Step | Status | Notes |
+|------|--------|-------|
+| Review `ship init` output for Kalpa + PMG and the dry-run plans | [ ] Pending | 11.1 exit |
+| Confirm each live prod run | [ ] Pending | 11.2 |
+
+---
+
+## Plans
+
+| # | Plan File | Phase | Status | Notes |
+|---|-----------|-------|--------|-------|
+| 11.1 | 11.1-ship-skill-engine-PLAN.md | Phase 1 — Engine, config, skill | Draft | |
+| 11.2 | 11.2-ship-skill-engine-PLAN.md | Phase 2 — Live proof | Draft | |
+| 11.3 | 11.3-ship-skill-engine-PLAN.md | Phase 3 — Retire fleet promote workflow | Draft | |
+
+---
+
+## Artifacts
+(none yet)

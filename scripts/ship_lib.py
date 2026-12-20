@@ -765,12 +765,31 @@ SHIP_PY
 """
 
 
-def sh(cmd, timeout=300):
+def sh(cmd, timeout=300, env=None):
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     except (OSError, subprocess.SubprocessError) as e:
         return 127, "", str(e)
     return p.returncode, p.stdout, p.stderr
+
+
+def reviewer_token(cfg):
+    """D64: the review-only bot's token from `[reviewer] token_env` (an env var name) or
+    `token_cmd` (a keychain read, e.g. `secret-tool lookup service ship-reviewer`). Never
+    printed; missing or empty is a STOP naming the setup step."""
+    tok, where = "", ""
+    if cfg.get("token_env"):
+        where = f"env {cfg['token_env']}"
+        tok = os.environ.get(cfg["token_env"], "")
+    elif cfg.get("token_cmd"):
+        where = "token_cmd"
+        rc, out, _ = sh(shlex.split(cfg["token_cmd"]), timeout=30)
+        tok = out.strip() if rc == 0 else ""
+    if not tok:
+        raise Stop("no reviewer identity: set [reviewer] token_env or token_cmd in ship.toml to the review-only "
+                   "bot's token" + (f" ({where} is empty)" if where else "") + " — the bot account is a setup step; "
+                   "/ship never merges with --admin")
+    return tok
 
 
 def load_driver_merge():
@@ -916,11 +935,20 @@ class GitHub:
         if rc:
             raise Stop(f"update-branch {slug}#{n}: {clip(err, 200)}")
 
-    def merge(self, slug, n, admin, head=None):
-        """--match-head-commit pins the merge to the head CI was judged on (11.1-r1-05)."""
-        rc, _, err = self.gh("pr", "merge", str(n), "-R", slug, "--merge", *(["--admin"] if admin else []),
+    def merge(self, slug, n, head=None):
+        """--match-head-commit pins the merge to the head CI was judged on (11.1-r1-05). Never
+        --admin (D64): GitHub enforces the base's checks and freshness."""
+        rc, _, err = self.gh("pr", "merge", str(n), "-R", slug, "--merge",
                              *(["--match-head-commit", head] if head else []))
         return rc == 0, clip(err, 200)
+
+    def approve(self, slug, n, token):
+        """The reviewer identity's approval (D64). The token goes only into gh's env (GH_TOKEN
+        wins over the stored login) and is scrubbed from any error before it is returned."""
+        rc, _, err = sh(["gh", "pr", "review", str(n), "-R", slug, "--approve", "--body",
+                         "/ship: CI judged this head; review-only approval (D64)"],
+                        env=dict(os.environ, GH_TOKEN=token))
+        return rc == 0, clip(redact((err or "").replace(token, "[token]")), 200)
 
     def cd_run(self, slug, branch, sha, workflow):
         rows = self._json("run", "list", "-R", slug, "--branch", branch, "-w", os.path.basename(workflow), "-L", "20",

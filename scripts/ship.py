@@ -9,7 +9,7 @@ recording it re-observes and continues without doing it twice. One mechanism per
 (D38/D46): pick each of develop's PR merge commits the scopes name (`-m 1`, one commit per PR,
 message lists the PR's commits, D36) onto a `ship/<run>/<level>` branch off the level, PR it,
 wait on the gating checks ship.toml names (D52; a known flake reruns <= 2), merge with a merge
-commit (`--admin` only for a missing self-approval, via rules_lib), prove the deploy on the
+commit (never `--admin`: a review-only bot identity approves, D64), prove the deploy on the
 serving colour (D45/D58), then converge every downward edge top-down with `merge -X ours`
 heals whose hotfix edits must survive on the result tree (D37/D54/D55). A main merge needs
 Alex's `yes` on this process's TTY for the plan's intent hash (D42). A lock commit at
@@ -54,7 +54,7 @@ GREEN = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 PENDING = {"PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING", "REQUESTED", ""}
 DEFAULTS = {"ladder": ["develop", "staging", "main"], "flake_signatures": [], "report_checks": [], "tiers": [],
             "plans": "plans", "lock_hours": 12, "poll_seconds": 30, "max_wait_minutes": 90, "push_timeout": 120,
-            "envs": {}, "go_module_prefix": "", "repos": {}, "deploy": {}}
+            "envs": {}, "go_module_prefix": "", "repos": {}, "deploy": {}, "reviewer": {}}
 HEADER = ("# ship.toml — /ship config (scope 11). Written by `ship.py init`; hand edits survive:\n"
           "# init adds what the live repos show and never removes a gate or a tier (D43).\n")
 
@@ -179,7 +179,7 @@ class Engine:
         os.chmod(self.dir, 0o700)  # 11.1-r1-19: script output and errors live here
         self.jpath = os.path.join(self.dir, "journal.jsonl")
         self.seen = set()
-        self.admin_merges = set()  # (level, repo, pr) merged with --admin: after_merge checks the base (11.1-r3-04)
+        self.approved = set()  # (level, repo, pr, head) the reviewer identity approved this run (D64)
         self.locks = {}
         self.dpath = os.path.join(self.dir, "deadlines.json")
         try:  # a resume keeps the first deadline of every wait (11.1-r2-13)
@@ -195,8 +195,6 @@ class Engine:
                 e = json.loads(ln)
                 if "line" in e:
                     self.seen.add(e["key"])
-                elif e.get("event") == "admin":
-                    self.admin_merges.add((e["level"], e["repo"], e["pr"]))
 
     # -- output + journal
     def journal(self, **e):
@@ -455,7 +453,6 @@ class Engine:
             return self.after_merge(lv, repo, pr, kind)
         if pr["headRefOid"] != judged:  # pushed after CI was judged: judge the new head (11.1-r1-05)
             return "wait"
-        admin = False
         if pr.get("mergeStateStatus") == "BEHIND":
             self.check_locks()
             self.gh.update_branch(rc["slug"], n)
@@ -463,22 +460,15 @@ class Engine:
             return self.wait(("update", lv, repo, n), f"{repo} #{n} catching up with {lv}")
         if pr.get("mergeStateStatus") == "UNKNOWN":  # GitHub still computing (11.1-r1-16)
             return self.wait(("mergeable", lv, repo, n), f"{repo} #{n} mergeability")
-        if pr.get("mergeStateStatus") not in MERGE_OK:
-            admin = self.admin_ok(lv, repo, pr)
+        if pr.get("mergeStateStatus") not in MERGE_OK:  # no --admin, ever (D64): GitHub enforces checks
+            if pr.get("mergeStateStatus") == "BLOCKED" and pr.get("reviewDecision") == "REVIEW_REQUIRED":
+                return self.approve(lv, repo, pr)       # and freshness; the reviewer identity approves
+            raise Stop(f"{repo} #{n} into {lv} is {pr.get('mergeStateStatus') or 'unreadable'} (review "
+                       f"{pr.get('reviewDecision') or 'none'}) — GitHub refuses the merge and /ship never uses --admin")
         if not self.baseline(lv, repo, pr):
             return self.wait(("baseline", lv, repo, n), f"{repo} serving state before the merge")
-        if admin:  # --admin also bypasses strict freshness: re-read the base after the (long) baseline
-            g.fetch()  # and merge only a head that still contains it (11.1-r3-04)
-            base = g.tip(f"origin/{lv}")
-            if not base or not g.ok("merge-base", "--is-ancestor", base, judged):
-                self.check_locks()
-                self.gh.update_branch(rc["slug"], n)
-                self.emit(lv, repo, n, "update", "ok", ref=base or "")
-                return self.wait(("update", lv, repo, n), f"{repo} #{n} catching up with {lv}")
-            self.journal(event="admin", repo=repo, level=lv, pr=n, base=base, head=judged)
-            self.admin_merges.add((lv, repo, n))
-        self.check_locks()  # last, after the host read and the base re-read (11.1-r3-06)
-        ok, err = self.gh.merge(rc["slug"], n, admin, judged)
+        self.check_locks()  # last, after the host read (11.1-r3-06)
+        ok, err = self.gh.merge(rc["slug"], n, judged)
         pr = self.gh.pr_view(rc["slug"], n)  # read back: a 502 can follow a merge that landed
         if pr["state"] != "MERGED" and pr["headRefOid"] != judged:
             return "wait"  # refused by --match-head-commit: judge the new head first
@@ -513,42 +503,21 @@ class Engine:
         raise Stop(f"{repo} #{n} gating check(s) failed: {', '.join(sorted({r['name'] for r in bad}))}"
                    + (" (flake reruns used up)" if flake else ""))
 
-    def admin_ok(self, lv, repo, pr):
-        """--admin only where Alex self-approves: BLOCKED on a missing review, every gating check
-        green (already read), and the base's protection exactly the modelled shape (D40)."""
-        if pr.get("mergeStateStatus") != "BLOCKED" or pr.get("reviewDecision") != "REVIEW_REQUIRED":
-            raise Stop(f"{repo} #{pr['number']} is {pr.get('mergeStateStatus')} "
-                       f"(review {pr.get('reviewDecision') or 'none'}) — not a missing self-approval; no --admin")
-        slug = self.rc(repo)["slug"]
-        req, outside, why = rules_lib.protection(self.gh.gh, slug, lv, strict_ok=True)
-        if req is None or outside:
-            raise Stop(f"{repo} {lv}: {why or ', '.join(outside[:4])} — no --admin")
-        # ci() judged ship.toml's gating list; a check required since startup validation was never
-        # judged, and --admin would bypass it (11.1-r3-05)
-        ungated = sorted({c for c, _ in req} - set(gating(self.cfg, repo, lv) or []))
-        if ungated:
-            raise Stop(f"{repo} {lv}: required check(s) {', '.join(ungated[:6])} not in ship.toml gating — "
-                       "run ship.py init, then resume; no --admin")
-        # --admin bypasses GitHub enforcing a required check's app binding, and ci() judged checks
-        # by name only — so a check bound to an app needs a passing run FROM that app on the judged
-        # head, and every run of that name passing (driver-merge's rule, 11.1-r2-02).
-        bound = sorted((c, a) for c, a in req if a)
-        if bound:
-            runs, why = rules_lib.gh_pages(self.gh.gh, f"repos/{slug}/commits/{pr['headRefOid']}/check-runs?per_page=100",
-                                           key="check_runs")
-            if runs is None or not all(isinstance(r, dict) for r in runs):
-                raise Stop(f"{repo} #{pr['number']}: head check runs unreadable ({why or 'bad entry'}) — "
-                           "a required check's app binding cannot be verified; no --admin")
-            unmet = []
-            for ctx, app in bound:
-                mine = [r for r in runs if r.get("name") == ctx]
-                if not (any((r.get("app") or {}).get("id") == app and rules_lib.entry_ok(r, rollup=False) for r in mine)
-                        and all(rules_lib.entry_ok(r, rollup=False) for r in mine)):
-                    unmet.append(f"{ctx} (app {app})")
-            if unmet:
-                raise Stop(f"{repo} #{pr['number']}: required check(s) not passed by their bound app on the head: "
-                           f"{', '.join(unmet[:6])} — no --admin")
-        return True
+    def approve(self, lv, repo, pr):
+        """D64: a review-only bot identity approves /promote's PR once per judged head, then the
+        merge waits for GitHub to count it. The token is read here, lives only in gh's env, and
+        is never printed; no reviewer configured is a clean STOP."""
+        rc, n, head = self.rc(repo), pr["number"], pr["headRefOid"]
+        if (lv, repo, n, head) not in self.approved:
+            token = sl.reviewer_token(self.cfg.get("reviewer") or {})
+            self.check_locks()
+            ok, err = self.gh.approve(rc["slug"], n, token)
+            if not ok:
+                self.emit(lv, repo, n, "approve", "fail", ref=head)
+                raise Stop(f"{repo} #{n}: the reviewer identity could not approve: {err}")
+            self.approved.add((lv, repo, n, head))
+            self.emit(lv, repo, n, "approve", "ok", ref=head)
+        return self.wait(("approve", lv, repo, n, head), f"{repo} #{n} review approval")
 
     def prod_gate(self):
         """D42: Alex's `yes` on this process's TTY for exactly the plan's intent."""
@@ -592,13 +561,6 @@ class Engine:
         self.done = getattr(self, "done", {})
         if kind == "promote":
             self.done[(lv, repo)] = sha
-        if (lv, repo, n) in self.admin_merges:  # the base moved between the re-read and GitHub's merge
-            g = self.git(repo)                  # (11.1-r3-04): the merged tree was never CI-judged
-            g.fetch()
-            if not g.ok("merge-base", "--is-ancestor", f"{sha}^1", f"{sha}^2"):
-                raise Stop(f"{repo} #{n} merged into {lv} with --admin as {sha[:10]}, but the {lv} base moved at "
-                           f"merge time ({g.run('rev-parse', f'{sha}^1').strip()[:10]} is not in the judged head) — "
-                           f"the merged tree was not CI-judged: check {lv} by hand before resuming")
         if self.proven(lv, repo, sha):
             return "done"
         g = self.git(repo)

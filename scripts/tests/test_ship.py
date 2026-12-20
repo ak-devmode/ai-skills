@@ -24,7 +24,7 @@ ship = load("ship.py")
 sl = ship.sl  # the ship_lib ship.py imported: one Stop class for engine and tests
 Stop = sl.Stop
 
-LINE = re.compile(r"^(develop|staging|main) [\w-]+ #\d+ (pick|ci|rerun|update|merge|cd|deploy|backmerge|script) "
+LINE = re.compile(r"^(develop|staging|main) [\w-]+ #\d+ (pick|ci|rerun|update|approve|merge|cd|deploy|backmerge|script) "
                   r"(ok|fail|n/a)$")
 
 
@@ -57,6 +57,7 @@ class FakeGH:
         self.checks_of, self.mstate, self.rules = {}, {}, {}
         self.check_runs = {}
         self.merges, self.reruns, self.updates, self.calls = [], [], [], []
+        self.approve_err = ""
         self.cd, self.flake_log, self.merge_err, self.crash_on, self.on_merge = "success", "", None, None, None
         self.before_merge, self.rerun_rc = None, 0
 
@@ -112,14 +113,22 @@ class FakeGH:
         bare_merge(self.remotes[slug], p["headRefName"], p["baseRefName"], f"Merge {p['baseRefName']} into head")
         self.updates.append((slug, n))
 
-    def merge(self, slug, n, admin, head=None):
+    def approve(self, slug, n, token):
+        self.calls.append(("approve", slug, n))
+        if self.approve_err:
+            return False, self.approve_err
+        if self.mstate.get((slug, n)) == "BLOCKED":
+            self.mstate[(slug, n)] = "CLEAN"  # the bot's approval satisfies the review rule
+        return True, ""
+
+    def merge(self, slug, n, head=None):
         if self.before_merge:
             self.before_merge(slug, n)
         v = self._view(slug, n)
-        self.calls.append(("merge", slug, n, admin))
+        self.calls.append(("merge", slug, n))
         if head and head != v["headRefOid"]:
             return False, "Head branch was modified"
-        if v["mergeStateStatus"] not in ("CLEAN", "UNSTABLE") and not admin:
+        if v["mergeStateStatus"] not in ("CLEAN", "UNSTABLE"):
             return False, f"not mergeable: {v['mergeStateStatus']}"
         c = bare_merge(self.remotes[slug], v["baseRefName"], v["headRefName"],
                        f"Merge pull request #{n} from {v['headRefName']}")
@@ -556,54 +565,58 @@ class Gates(Fixture):
         self.assertEqual(self.gh.updates, [("org/svc", 101)])
         self.assertIn("staging svc #101 update ok", self.steps())
 
-    def test_admin_only_for_missing_self_approval_in_modelled_shape(self):
+    # D64: no --admin, ever. A review-only bot identity approves; GitHub enforces checks + freshness.
+    def blocked_on_review(self, token="tok-S3CRET"):
         self.gh.mstate[("org/svc", 101)] = "BLOCKED"
-        rules = [{"type": "required_status_checks", "parameters": {
-                     "required_status_checks": [{"context": "test"}], "strict_required_status_checks_policy": True}},
-                 {"type": "pull_request", "parameters": {"required_approving_review_count": 1,
-                                                         "required_review_thread_resolution": False}}]
-        self.gh.rules[("org/svc", "staging")] = (None, rules)
+        if token is not None:
+            with open(self.cfg, "a") as fh:
+                fh.write('[reviewer]\ntoken_env = "SHIP_REVIEWER_TOKEN"\n')
+            os.environ["SHIP_REVIEWER_TOKEN"] = token
+            self.addCleanup(os.environ.pop, "SHIP_REVIEWER_TOKEN", None)
+
+    def test_review_required_is_approved_by_the_reviewer_identity_never_admin(self):
+        self.blocked_on_review()
         self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
-        self.assertIn(("merge", "org/svc", 101, True), self.gh.calls)
+        self.assertIn(("approve", "org/svc", 101), self.gh.calls)
+        self.assertIn(("merge", "org/svc", 101), self.gh.calls)
+        self.assertIn("staging svc #101 approve ok", self.steps())
 
-    def bound_rules(self):
-        self.gh.mstate[("org/svc", 101)] = "BLOCKED"
-        rules = [{"type": "required_status_checks", "parameters": {
-                     "required_status_checks": [{"context": "test", "integration_id": 15368}],
-                     "strict_required_status_checks_policy": True}},
-                 {"type": "pull_request", "parameters": {"required_approving_review_count": 1,
-                                                         "required_review_thread_resolution": False}}]
-        self.gh.rules[("org/svc", "staging")] = (None, rules)
-        return {"name": "test", "status": "completed", "conclusion": "success", "app": {"id": 15368}}
-
-    # r2-02: one method per case (plain pytest swallows subTest failures, so a loop passed vacuously)
-    def refused(self, runs):
-        self.gh.check_runs = {} if runs is None else {"org/svc": runs}
+    def test_no_reviewer_identity_stops_cleanly(self):
+        self.blocked_on_review(token=None)
         self.assertEqual(self.run_to("staging", "s1"), 1)
-        self.assertIn("no --admin", self.stop())
-        self.assertNotIn(("merge", "org/svc", 101, True), self.gh.calls)
+        self.assertIn("no reviewer identity", self.stop())
+        self.assertFalse([c for c in self.gh.calls if c[0] in ("approve", "merge")])
 
-    def test_admin_refused_when_check_runs_are_unreadable(self):
-        self.bound_rules()
-        self.refused(None)
-
-    def test_admin_refused_when_the_run_is_from_another_app(self):
-        self.refused([dict(self.bound_rules(), app={"id": 999})])
-
-    def test_admin_refused_when_a_same_name_run_failed(self):
-        ok = self.bound_rules()
-        self.refused([ok, dict(ok, app={"id": 999}, conclusion="failure")])
-
-    def test_admin_with_a_passing_run_from_the_bound_app(self):  # r2-02
-        self.gh.check_runs = {"org/svc": [self.bound_rules()]}
-        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
-        self.assertIn(("merge", "org/svc", 101, True), self.gh.calls)
-
-    def test_admin_refused_outside_modelled_shape(self):
-        self.gh.mstate[("org/svc", 101)] = "BLOCKED"
-        self.gh.rules[("org/svc", "staging")] = (None, [{"type": "required_signatures", "parameters": {}}])
+    def test_empty_reviewer_token_stops_cleanly(self):
+        self.blocked_on_review(token="")
         self.assertEqual(self.run_to("staging", "s1"), 1)
-        self.assertIn("no --admin", self.stop())
+        self.assertIn("is empty", self.stop())
+
+    def test_failed_approval_stops_and_never_prints_the_token(self):
+        self.blocked_on_review()
+        self.gh.approve_err = "HTTP 422: Can not approve your own pull request"
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("could not approve", self.stop())
+        self.assertNotIn("S3CRET", "\n".join(self.out))
+        self.assertFalse([c for c in self.gh.calls if c[0] == "merge"])
+
+    def test_blocked_for_another_reason_stops_without_admin(self):
+        self.gh.mstate[("org/svc", 101)] = "DIRTY"
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("never uses --admin", self.stop())
+        self.assertFalse([c for c in self.gh.calls if c[0] == "merge"])
+
+    def test_approve_puts_the_token_only_in_gh_env(self):
+        seen = {}
+        def fake(cmd, timeout=300, env=None):
+            seen.update(cmd=cmd, env=env)
+            return 1, "", "bad credentials for tok-S3CRET"
+        with mock.patch.object(sl, "sh", fake):
+            ok, err = sl.GitHub().approve("org/svc", 5, "tok-S3CRET")
+        self.assertFalse(ok)
+        self.assertNotIn("tok-S3CRET", " ".join(seen["cmd"]) + err)
+        self.assertEqual(seen["env"]["GH_TOKEN"], "tok-S3CRET")
+        self.assertIn("--approve", seen["cmd"])
 
     def test_merge_502_rereads_the_pr_and_continues(self):
         self.gh.merge_err = "HTTP 502"
@@ -614,7 +627,7 @@ class Gates(Fixture):
         gh = sl.GitHub()
         seen = []
         gh.gh = lambda *a: seen.append(a) or (0, "", "")
-        gh.merge("org/svc", 5, admin=False)
+        gh.merge("org/svc", 5)
         self.assertIn("--merge", seen[0])
         self.assertNotIn("--squash", seen[0])
 
@@ -1426,15 +1439,6 @@ class Round3(Clocked):
         self.feature("svc", 1, [("b.txt", "", "pr1\n")])
         self.scope("s1", [("svc", 1)])
 
-    def admin_rules(self, extra=()):
-        self.gh.mstate[("org/svc", 101)] = "BLOCKED"
-        rules = [{"type": "required_status_checks", "parameters": {
-                     "required_status_checks": [{"context": "test"}] + [{"context": c} for c in extra],
-                     "strict_required_status_checks_policy": True}},
-                 {"type": "pull_request", "parameters": {"required_approving_review_count": 1,
-                                                         "required_review_thread_resolution": False}}]
-        self.gh.rules[("org/svc", "staging")] = (None, rules)
-
     def steal(self):
         bare = self.gh.remotes["org/svc"]
         git(bare, "update-ref", "refs/ship/lock", git(bare, "rev-parse", "develop"))
@@ -1463,48 +1467,6 @@ class Round3(Clocked):
         self.assertNotIn("tok123secretvalue", "\n".join(self.out))
 
     # r3-04
-    def test_admin_merge_rechecks_the_base_after_baseline(self):
-        self.admin_rules()
-        moved = []
-        real = ship.Engine.baseline
-
-        def baseline(eng, lv, repo, pr):
-            if not moved:
-                moved.append(self.hotfix("svc", "staging", "a.txt", "line 3\n", "line 3 later\n", "base moved"))
-            return real(eng, lv, repo, pr)
-        with mock.patch.object(ship.Engine, "baseline", baseline):
-            self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
-        self.assertIn(("org/svc", 101), self.gh.updates)
-        head = self.gh.prs[("org/svc", 101)]["headRefOid"]
-        bare = self.gh.remotes["org/svc"]
-        self.assertEqual(subprocess.run(["git", "-C", bare, "merge-base", "--is-ancestor", moved[0], head]).returncode, 0)
-
-    def test_admin_merge_over_a_base_moved_at_merge_time_stops(self):
-        self.admin_rules()
-        moved = []
-
-        def push(slug, n):
-            if not moved:
-                moved.append(self.hotfix("svc", "staging", "a.txt", "line 3\n", "line 3 later\n", "raced"))
-        self.gh.before_merge = push
-        self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
-        self.assertIn("base moved", self.stop())
-
-    # r3-05
-    def test_admin_refused_when_a_required_check_is_not_gated(self):
-        self.admin_rules()
-        real = ship.Engine.ci
-
-        def ci(eng, *a):
-            self.admin_rules(extra=("e2e",))  # added to the ruleset after startup validation
-            return real(eng, *a)
-        with mock.patch.object(ship.Engine, "ci", ci):
-            self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
-        self.assertIn("e2e", self.stop())
-        self.assertIn("no --admin", self.stop())
-        self.assertNotIn(("merge", "org/svc", 101, True), self.gh.calls)
-
-    # r3-06
     def test_develop_merge_after_lock_takeover_stops(self):
         self.gh.prs[("org/svc", 1)]["state"] = "OPEN"
         self.gh.develop_merge = mock.Mock(return_value=(True, "merged"))

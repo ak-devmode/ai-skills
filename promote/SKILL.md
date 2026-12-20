@@ -73,7 +73,7 @@ Flags: `--fast` drops the per-tier deploy waits; `--whole-tip` promotes the lowe
 whole tip instead of picks. Pass them only when Alex asks.
 
 3.3 Relay the engine's event lines as they are, one per step:
-`<env> <repo> #<pr> <step> ok|fail|n/a` (steps: pick, ci, rerun, update, merge, cd, deploy,
+`<env> <repo> #<pr> <step> ok|fail|n/a` (steps: pick, ci, rerun, update, approve, merge, cd, deploy,
 backmerge, script). Do not summarise them into prose. When the prod prompt appears, tell Alex
 to answer it in pane `$PANE`, then wait again.
 

@@ -1,0 +1,119 @@
+{
+  "verdicts": [
+    {
+      "check_id": "p1-names-resolve",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "Independently reran the scanner on the specified range: all 3 references resolved to declarations."
+    },
+    {
+      "check_id": "p1-scope-deliverables",
+      "verdict": "fail",
+      "rung_reached": 2,
+      "reason": "The engine, adapters, shared helpers and skill landed, but required config approval remains unfinished and the prod-confirmation and immediate deploy-STOP contracts fail."
+    },
+    {
+      "check_id": "p1-no-overbuild",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "The module boundaries follow D50–D60. Reviewer approval and completion-record handling correspond to recorded D64/D65 decisions; no unnecessary framework was found."
+    },
+    {
+      "check_id": "ship-unit-tests",
+      "verdict": "inconclusive",
+      "rung_reached": 4,
+      "reason": "The recorded suite genuinely passes, but its inner-develop-merge fixture creates no inner merge. The planned three-repo, two-scope integration case is also absent."
+    },
+    {
+      "check_id": "ship-one-line-output",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "The selected test executes a run through main and validates event formatting and duplicate suppression. The n/a status is explicitly required elsewhere in the scope."
+    },
+    {
+      "check_id": "prod-gate-token",
+      "verdict": "fail",
+      "rung_reached": 4,
+      "reason": "A read-only regression probe using real drive/prod_gate methods reached the main merge after intent changed while the confirmation prompt awaited yes."
+    },
+    {
+      "check_id": "pr-block-roundtrip",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "The selected tests exercise CLI add/set, parsing, escaped titles, idempotent additions and engine cell updates at a level boundary."
+    },
+    {
+      "check_id": "ship-skill-lint",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "Independently reran the skill linter: promote/SKILL.md is clean."
+    },
+    {
+      "check_id": "init-configs-approved",
+      "verdict": "fail",
+      "rung_reached": 2,
+      "reason": "Neither declared docs repository contains ship.toml. Progress still marks config and dry-run review pending, and no approval or real dry-run artifact was supplied."
+    },
+    {
+      "check_id": "deploy-proof-serving-colour",
+      "verdict": "fail",
+      "rung_reached": 4,
+      "reason": "A read-only after_merge regression probe returned wait after successful CD with an absent completion record and an old serving image, violating the required immediate STOP."
+    }
+  ],
+  "findings": [
+    {
+      "check_id": "prod-gate-token",
+      "lens": "conformance",
+      "severity": "high",
+      "where": "scripts/ship.py:520",
+      "text": "prod_gate hashes intent before the blocking TTY prompt and never rechecks it after yes. A probe changed the observed intent during ask(); drive still called gh.merge for main and returned done. Removing a PR from the block while confirmation waits therefore does not invalidate that merge. Revalidate intent after confirmation and before mutation."
+    },
+    {
+      "check_id": "deploy-proof-serving-colour",
+      "lens": "conformance",
+      "severity": "medium",
+      "where": "scripts/ship_lib.py:538; scripts/ship.py:581",
+      "text": "Upstream checks return image/mid-swap/unhealthy before the completion record is validated. Consequently an absent record combined with an old image takes the polling path instead of stopping immediately. The after_merge probe returned wait for ParameterNotFound; the existing missing-record test supplies an otherwise healthy, correct image."
+    },
+    {
+      "check_id": "init-configs-approved",
+      "lens": "conformance",
+      "severity": "high",
+      "where": "plans/11-ship-skill-engine/progress.md:65; kalpa-docs/ship.toml; pmg-docs/ship.toml",
+      "text": "Both required ship.toml files are absent from their declared project repositories, and the human review remains pending. No real dry-run plan or Alex approval is present. The handback's statement that task 1.6 was skipped does not satisfy the current required finish condition."
+    },
+    {
+      "check_id": "ship-unit-tests",
+      "lens": "test-plan",
+      "severity": "medium",
+      "where": "scripts/tests/test_ship.py:258; scripts/tests/test_ship.py:323",
+      "text": "The inner-merge test branches the feature from origin/develop, then merges that unchanged origin/develop after its first commit. Develop never advances between those operations, so Git reports already up to date and creates no inner merge. The required rider/merge-resolution history is untested despite the test name."
+    },
+    {
+      "check_id": "ship-unit-tests",
+      "lens": "test-plan",
+      "severity": "medium",
+      "where": "plans/11-ship-skill-engine/artifacts/eng-review-test-plan.md (Critical Paths); scripts/tests/test_ship.py",
+      "text": "The planned producer/service/gateway run across three tiers and two scopes is absent. Existing dependency tests stop during planning; the two-repo execution test covers a missing ladder level. None verifies producer deploy proof before consumer promotion, followed by heals and PR-block publication across multiple scopes."
+    }
+  ],
+  "nit_checks": [],
+  "lever_candidates": [
+    {
+      "lever_id": "fixture-history-preconditions",
+      "check_id": "ship-unit-tests",
+      "gap": "The named history fixture does not establish its required inner merge.",
+      "lever": "Advance develop after feature branching, then assert the inner merge's parents and rider exclusion before running the existing fixture suite."
+    },
+    {
+      "lever_id": "multi-repo-integration-fixture",
+      "check_id": "ship-unit-tests",
+      "gap": "Dependency-ordered execution across multiple scopes lacks end-to-end evidence.",
+      "lever": "Use the existing real-git/FakeGH/FakeHost harness for the planned three-repo, two-scope run, asserting deploy order, heals and published cells."
+    }
+  ],
+  "feature_map": "n/a",
+  "judge": "codex gpt-6.1-sol",
+  "run_id": "11.1-20261220T095954-6003"
+}

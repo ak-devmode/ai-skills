@@ -1,0 +1,57 @@
+# ship.toml — /ship config (scope 11). Written by `ship.py init`; hand edits survive:
+# init adds what the live repos show and never removes a gate or a tier (D43).
+ladder = ["develop", "staging", "main"]
+flake_signatures = []
+report_checks = []
+tiers = [["pmg-chatwoot", "pmg-integrations", "pmg-manifest"]]
+plans = "plans"
+lock_hours = 12
+poll_seconds = 30
+max_wait_minutes = 90
+push_timeout = 120
+go_module_prefix = "github.com/padma-medical-group/"
+project = "pmg"
+gh_account = "ak-padma"
+
+[reviewer]
+
+[repos.pmg-chatwoot]
+script = "~/Projects/pmg/pmg-docs/infrastructure/promote-chatwoot.sh"
+path = "../pmg-chatwoot"
+slug = "Padma-Medical-Group/pmg-chatwoot"
+
+[repos.pmg-chatwoot.levels.develop]
+cd_workflow = "none"
+gating = ["ESLint", "RuboCop", "Specs (changed files)"]
+
+[repos.pmg-chatwoot.levels.staging]
+cd_workflow = "none"
+gating = ["ESLint", "Enterprise Boot Check", "RuboCop", "Specs (changed files)"]
+
+[repos.pmg-chatwoot.levels.main]
+cd_workflow = "none"
+gating = ["ESLint", "Enterprise Boot Check", "RuboCop", "Specs (changed files)"]
+
+[repos.pmg-integrations]
+path = "../pmg-integrations"
+slug = "Padma-Medical-Group/pmg-integrations"
+cd_workflow = ".github/workflows/deploy.yml"
+
+[repos.pmg-integrations.levels.develop]
+cd_workflow = "none"
+gating = ["test"]
+
+[repos.pmg-integrations.levels.main]
+gating = ["test"]
+
+[repos.pmg-manifest]
+path = "../pmg-manifest"
+slug = "Padma-Medical-Group/pmg-manifest"
+
+[repos.pmg-manifest.levels.develop]
+cd_workflow = "none"
+gating = ["Backend — pytest", "Frontend — typecheck + build"]
+
+[repos.pmg-manifest.levels.main]
+cd_workflow = "none"
+gating = ["Backend — pytest", "Frontend — typecheck + build"]

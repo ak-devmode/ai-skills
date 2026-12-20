@@ -1,0 +1,6 @@
+# ship.py plan --to staging 245 (dry run; scope 245 PR block: fe #494, fe #511, gateway-go #618), 2026-12-20T14:35:54Z
+plan staging wellmed-gateway-go pick -  landed #618
+plan staging wellmed-fe pick -  landed #494 #511
+plan tiers wellmed-gateway-go > wellmed-fe,wellmed-hq-fe
+plan intent cf0a5bbc7ad9 scopes 245 migrations none
+exit=0

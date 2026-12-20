@@ -1,0 +1,3 @@
+# ship.py init --check (kalpa), engine 2add193, kalpa-docs 570e0214, 2026-12-20T14:33:41Z
+init --check: 0 drift(s); ship.toml unchanged
+exit=0

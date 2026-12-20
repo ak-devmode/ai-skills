@@ -118,3 +118,40 @@ Parked for Alex (a one-way door):
 - r4-07 and r4-08 (should-fix) carry to the rebuild.
 
 Round 5 was not run. Every remaining blocking finding depends on the parked decision.
+
+## 6. Rebuild after packet pkc2a64d0a4f79 (Alex 2026-12-20: option 1)
+
+### 6.1 Decisions received
+
+- **D64-A.** A review-only bot identity approves /promote's PRs; there is no `--admin` at all, and GitHub enforces checks and up-to-date.
+  - Build the engine against a configurable reviewer identity. The token comes from the machine's env or keychain and is never printed.
+  - STOP cleanly when the identity is not configured.
+  - The bot account itself is a human setup step that the driver tracks.
+- **D65-A.** production-deploy.sh writes one atomic completion record (tag + sync + epoch) and fails the deploy if that write fails. That change belongs to the wellmed-infrastructure lane.
+  - Here: gate on that record, and STOP when it is absent.
+- Start a fresh review lineage, and carry r4-07 and r4-08 into it.
+
+### 6.2 Rebuild plan (this lane; one checkbox per commit)
+
+- [ ] **Remove `--admin` from the engine.**
+  - Delete `Engine.admin_ok`, the `admin_merges` journal and replay, and the post-merge `M^1 ∈ M^2` check.
+  - Remove `GitHub.merge`'s `admin` parameter.
+  - The merge keeps `--match-head-commit`, and GitHub's strict freshness now refuses a stale head.
+- [ ] **Reviewer identity.**
+  - New config `[reviewer]`: either `token_env`, or `token_cmd` (a keychain read).
+  - Before the merge, when `reviewDecision` is `REVIEW_REQUIRED`, run `gh pr review --approve` with `GH_TOKEN` set to the bot token. The token goes in the child env only; it is redacted and never echoed.
+  - Missing config or an empty token: STOP with "configure [reviewer] (bot account: a human setup step)".
+  - An approval rejected because it came from the PR author: STOP.
+- [ ] **r4-05.** `engine_merge` drops the forced driver row.
+  - The engine's develop merge runs the normal `cond_driver` with `--driver`, so /promote's pane must hold an open driver registration (`dispatch-log.py --status driver`).
+  - Without one, STOP: "register this pane as driver".
+  - The engine path never adds `--admin`: it passes `no_admin`, and BLOCKED on a review refuses.
+  - The driver-merge CLI's own `--admin` predates 11.1 and is left unchanged; that is outside this unit.
+- [ ] **r4-04.** `engine_merge` takes a `before_merge` callback. `gate` calls it immediately before `gh pr merge`, and the engine passes `check_locks`.
+- [ ] **D65.** Replace the locked SYNC/TAG read with the completion record `<deploy_state>_COMPLETE` = JSON `{tag, sync, epoch}`, read on the host in one `get-parameter` call.
+  - `judge_proof` for a migrating repo requires: the record is present, `sync == "converged"`, and `tag` is the served image.
+  - An absent or unparseable record is a STOP, not a retry.
+  - Drop `deploy_lock` and its 300 s shared flock. That also removes r4-07: there is no wait longer than the poll budget.
+- [ ] **r4-08.** The source merge evaluates the run's worktree, not the configured primary checkout.
+- [ ] Update the README config table, then run the full suite red to green.
+- [ ] **Fresh lineage.** `/review --full` over the rebuild range, in a new helper pane.

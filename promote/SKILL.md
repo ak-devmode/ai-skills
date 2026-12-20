@@ -81,7 +81,9 @@ PR-block row whose PR is still OPEN.
       Exit 3 is a STOP: tell Alex what it said; a lane, helper or review pane never merges.
 - [ ] **One call per OPEN source PR.** The open ones are the `plan develop <repo> #<pr> needs
       its develop merge` lines from §3.1; the unit is that row's in `ship.py prblock show
-      <scope>/progress.md`; `<primary>` is `[repos.<repo>] path` in ship.toml.
+      <scope>/progress.md`; `<primary>` is the repo's EFFECTIVE absolute path, never the raw ship.toml value (init writes it relative to
+      the docs folder and `~/.config/ship/local.toml` overrides it per machine — 11.1-r8-01):
+      `python3 -c "import sys; sys.path.insert(0, '$HOME/Projects/ai-skills/scripts'); import ship; print(ship.load_config('<config>')['repos']['<repo>']['path'])"`.
 - [ ] **`--repo` is a checkout AT THE PR HEAD, never `<primary>` as such.** driver-merge's
       verdict gate refuses a checkout whose HEAD is not the PR head, and `<primary>` normally
       sits on develop (11.1-r7-02). Read the head:

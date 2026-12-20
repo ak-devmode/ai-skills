@@ -425,6 +425,68 @@ class Picks(Fixture):
         self.assertIn("tiers in ship.toml disagree with go.mod", self.stop())
 
 
+class CriticalPath(Fixture):
+    """eng-review-test-plan Critical Paths: producer -> service -> gateway in three tiers, two
+    scopes, develop -> staging -> main in safe (tiered) mode over real git + FakeGH/FakeHost."""
+
+    CD = ".github/workflows/cd.yml"
+
+    def setUp(self):
+        super().setUp()
+        cd = {self.CD: "on:\n  push:\n    branches: [staging, main]\njobs: {}\n"}
+        self.repo("lib", dict(cd, **{"go.mod": "module example.com/kh/lib\n\ngo 1.22\n", "l.go": "package lib\n"}))
+        self.repo("svc", dict(cd, **{"go.mod": "module example.com/kh/svc\n\ngo 1.22\n\n"
+                                               "require example.com/kh/lib v0.1.0\n", "s.go": "package svc\n"}))
+        self.repo("gw", dict(cd, **{"go.mod": "module example.com/kh/gw\n\ngo 1.22\n\n"
+                                              "require example.com/kh/svc v0.1.0\n", "g.go": "package gw\n"}))
+        self.config({r: f'module = "example.com/kh/{r}"\ncd_workflow = "{self.CD}"' for r in ("lib", "svc", "gw")},
+                    tiers=[["lib"], ["svc"], ["gw"]])
+        lm = self.feature("lib", 1, [("l.go", "", "// new api\n")])
+        self.feature("svc", 2, [("go.mod", "lib v0.1.0", f"lib v0.0.0-20261220000000-{lm[:12]}"),
+                                ("s.go", "", "// uses the new api\n")])
+        self.feature("gw", 3, [("g.go", "", "// gateway route\n")])
+        self.feature("svc", 4, [("t.go", "", "package svc\n// second scope\n")])
+        self.p1 = self.scope("s1", [("lib", 1), ("svc", 2)])
+        self.p2 = self.scope("s2", [("gw", 3), ("svc", 4)])
+
+    def test_three_repos_two_scopes_develop_to_main_in_safe_mode(self):
+        self.assertEqual(self.run_to("main", "s1", "s2"), 0, self.out)
+        self.assertEqual(len(self.asked), 1, "one prod yes for the whole run")
+        steps = self.steps()
+        self.assertEqual(len(steps), len(set(steps)), "exactly one line per step")
+        for ln in self.out:
+            self.assertTrue(LINE.match(ln) or re.match(r"^(plan |run |DONE )", ln), ln)
+        at = {ln: i for i, ln in enumerate(self.out)}
+
+        def line(lv, repo, step):
+            hits = [ln for ln in steps if ln.startswith(f"{lv} {repo} #") and ln.endswith(f" {step} ok")
+                    and "backmerge" not in ln]
+            self.assertEqual(len(hits), 1, (lv, repo, step, steps))
+            return at[hits[0]]
+        for lv in ("staging", "main"):  # each tier's deploy is proven before the next tier merges
+            self.assertLess(line(lv, "lib", "deploy"), line(lv, "svc", "merge"), lv)
+            self.assertLess(line(lv, "svc", "deploy"), line(lv, "gw", "merge"), lv)
+            self.assertIn(f"{lv} svc #2 pick ok", steps)
+            self.assertIn(f"{lv} svc #4 pick ok", steps)
+        self.assertLess(line("staging", "gw", "deploy"), line("main", "lib", "merge"), "staging done before main")
+        for r in ("lib", "svc", "gw"):  # heals land: main -> staging -> develop
+            bare = self.gh.remotes[f"org/{r}"]
+            for hi, lo in (("main", "staging"), ("staging", "develop")):
+                self.assertEqual(subprocess.run(["git", "-C", bare, "merge-base", "--is-ancestor", hi, lo]).returncode,
+                                 0, (r, hi, lo))
+            self.assertTrue([ln for ln in steps if ln.startswith(f"develop {r} #") and ln.endswith("backmerge ok")], r)
+        self.assertIn("// second scope", self.read("svc", "main", "t.go"))
+        self.assertIn("// gateway route", self.read("gw", "main", "g.go"))
+        for path, rows in ((self.p1, {("lib", 1), ("svc", 2)}), (self.p2, {("gw", 3), ("svc", 4)})):
+            parsed = sl.prblock_parse(open(path).read())[1]
+            self.assertEqual({(r["repo"], r["pr"]) for r in parsed}, rows)
+            for r in parsed:
+                for lv in ("staging", "main"):
+                    self.assertRegex(r["cells"][lv], r"^ok [0-9a-f]{7}$", (path, r["repo"], lv))
+        merged = {(b, r) for (slug, b, n) in self.gh.merges for r in [slug.split("/")[1]]}
+        self.assertTrue({(lv, r) for lv in ("staging", "main") for r in ("lib", "svc", "gw")} <= merged)
+
+
 class Heals(Fixture):
     def setUp(self):
         super().setUp()

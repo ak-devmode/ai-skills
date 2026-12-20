@@ -82,3 +82,4 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - artifacts/review-11.1-r1.md — 11.1 codex review round 1
 - artifacts/review-11.1-r2.md — 11.1 codex review round 2 (b59c595..acbf067): DO NOT SHIP, 6 blocking, 8 [CASCADE] — loop stopped for reframe
 - artifacts/review-11.1-r3.md — 11.1 codex review round 3 (b59c595..0c132c0): DO NOT SHIP at the round cap, 6 blocking + 3 should-fix; [CONVERGENCE] ship.py + ship_lib.py; reframe (review-only promotion identity, drop --admin) accepted by the judge but overturns D40, so it's Alex's call
+- artifacts/review-11.1-r5.md — 11.1 codex review round 5 (fa3a0ce..9d972f2, xhigh): DO NOT SHIP, 2 blocking + 3 should-fix; [CONVERGENCE] ship.py 3 rounds running, 4× [CASCADE] on the a723c09 source-merge fix; stuck packet pk-rv-11-1-11-1-r5-stuck — loop stopped for Alex

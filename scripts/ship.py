@@ -31,6 +31,7 @@ State:  $SHIP_HOME (default ~/.cache/ship): runs/<run>/{run.json,journal.jsonl,p
 import argparse
 import contextlib
 import fcntl
+import fnmatch
 import glob
 import json
 import shlex
@@ -542,9 +543,16 @@ class Engine:
         if make_intent_hash(self.cfg, self.gh, self.spec["scopes"], self.git, self.spec) != want:
             raise Stop("intent (scopes, PRs, repos, migrations) changed since the yes — prod merge refused; re-plan")
 
+    def cd_workflow(self, repo, lv):
+        """The workflow that deploys `repo` at `lv`: `[repos.X.levels.<lv>] cd_workflow` over the
+        repo's own (11.1-cfix: wellmed-fe deploys each level from its own file); "none" is no CD."""
+        rc = self.rc(repo)
+        wf = (rc["levels"].get(lv) or {}).get("cd_workflow", rc.get("cd_workflow"))
+        return None if wf in (None, "", "none") else wf
+
     def deploys(self, g, lv, repo, a, b):
         """Does merging a..b into `lv` trigger CD (the workflow's push filters, D41)?"""
-        wf = self.rc(repo).get("cd_workflow")
+        wf = self.cd_workflow(repo, lv)
         if not wf:
             return False
         p = g.run("show", f"{b}:{wf}", check=False)
@@ -571,7 +579,7 @@ class Engine:
             return "done"
         g = self.git(repo)
         g.fetch()
-        wf = rc.get("cd_workflow")
+        wf = self.cd_workflow(repo, lv)
         if not self.deploys(g, lv, repo, f"{sha}^1", sha):
             self.emit(lv, repo, n, "deploy", "n/a", ref=sha)
             return "done"
@@ -868,13 +876,34 @@ def scratch(g, ref):
         g.run("worktree", "remove", "--force", d, check=False)
 
 
+def repo_modules(rc):
+    """Every Go module a repo declares: `module` (the root go.mod) and `modules` (a multi-module
+    repo, e.g. wellmed-infrastructure's go/, go-sdk/ — 11.1-cfix)."""
+    return ([rc["module"]] if rc.get("module") else []) + [m for m in rc.get("modules") or [] if m != rc.get("module")]
+
+
+def module_map(cfg):
+    """module path -> repo name, so a requirement maps to the repo that declares that module."""
+    return {m: name for name, rc in cfg["repos"].items() for m in repo_modules(rc)}
+
+
+def gomods(g, ref):
+    """{path: text} of every go.mod in `ref`'s tree, testdata/ fixtures excluded."""
+    names = g.run("ls-tree", "-r", "--name-only", ref, check=False).stdout.split("\n")
+    return {n: g.run("show", f"{ref}:{n}", check=False).stdout for n in names
+            if os.path.basename(n) == "go.mod" and "testdata" not in n.split("/")[:-1]}
+
+
 def check_tiers(cfg, repos, gitf):
-    """D52: a repo whose go.mod requires another configured repo's module must sit in a later tier."""
-    mods = {rc.get("module"): name for name, rc in cfg["repos"].items() if rc.get("module")}
+    """D52: a repo whose go.mod requires another configured repo's module must sit in a later tier.
+    An empty go_module_prefix would read no requirement at all, so it STOPs when any repo is Go."""
+    mods = module_map(cfg)
+    texts = {r: gomods(gitf(r), f"origin/{cfg['ladder'][0]}") for r in repos}
+    if not cfg["go_module_prefix"] and (mods or any(texts.values())):
+        raise Stop("go_module_prefix is empty but a repo has a go.mod — the tier check would read no requirement; "
+                   "set it in ship.toml (ship.py init --org ORG writes github.com/<org>/)")
     for r in repos:
-        g = gitf(r)
-        text = g.run("show", f"origin/{cfg['ladder'][0]}:go.mod", check=False).stdout
-        for mod in go_requires(text, cfg["go_module_prefix"] or "\0"):
+        for mod in go_requires("\n".join(texts[r].values()), cfg["go_module_prefix"]):
             dep = mods.get(mod)
             if dep and dep != r and tier_of(cfg, dep) >= tier_of(cfg, r):
                 raise Stop(f"tiers in ship.toml disagree with go.mod: {r} requires {dep} but is not in a later tier")
@@ -883,10 +912,10 @@ def check_tiers(cfg, repos, gitf):
 def go_closure(cfg, repo, lv, todo, units, gitf):
     """Cross-repo prerequisite: a pick that raises a kalpa module require needs that module's
     commit on `lv` already, or shipped earlier in this run."""
-    mods = {rc.get("module"): name for name, rc in cfg["repos"].items() if rc.get("module")}
+    mods = module_map(cfg)
     g = gitf(repo)
     for u in todo:
-        diff = g.run("diff", f"{u['merge']}^1", u["merge"], "--", "go.mod")
+        diff = g.run("diff", f"{u['merge']}^1", u["merge"], "--", ":(glob)**/go.mod", ":(exclude,glob)**/testdata/**")
         added = go_requires("\n".join(ln[1:] for ln in diff.splitlines() if ln.startswith("+")),
                             cfg["go_module_prefix"] or "\0")
         for mod, ver in added.items():
@@ -907,6 +936,24 @@ def go_closure(cfg, repo, lv, todo, units, gitf):
 # ---------------------------------------------------------------- init (D43)
 
 
+def deploys_level(text, lv):
+    """Does this workflow's trigger name `lv`: an `on: push` branch filter, or a `workflow_run`
+    `branches:` list? An unreadable trigger reads as no — init then reports the level, never guesses."""
+    try:
+        f = sl.cd_filters(text)
+    except Stop:
+        f = None
+    if f is not None and f["branches"] and sl.deploy_expected(f, lv, ["x"]):
+        return True
+    m = re.search(r"^\s+workflow_run:\s*\n((?:\s{3,}.*\n?)*)", text, re.M)
+    br = re.search(r"^\s+branches:\s*(\[.*\]|\S.*)?\s*$((?:\n\s+-\s+.*)*)", m.group(1), re.M) if m else None
+    if not br:
+        return False
+    items = [x.strip().strip("'\"") for x in (br.group(1) or "").strip("[] ").split(",") if x.strip()]
+    items += [x.split("-", 1)[1].strip().strip("'\"") for x in br.group(2).splitlines() if x.strip()]
+    return any(fnmatch.fnmatchcase(lv, b) for b in items)
+
+
 def init(docs, project, paths, gh, org=None, account=None, check=False, out=print):
     """Write or heal <docs>/ship.toml from the live repos; report every drift. Never removes a
     gate or a tier: gating lists only grow (ruleset-required checks are added), tiers keep
@@ -920,6 +967,9 @@ def init(docs, project, paths, gh, org=None, account=None, check=False, out=prin
     if account:
         cfg["gh_account"] = account
     drift = []
+    if org and not cfg.get("go_module_prefix"):  # an empty prefix reads no requirement (11.1-cfix)
+        cfg["go_module_prefix"] = f"github.com/{org.lower()}/"
+        drift.append(f"drift go_module_prefix: \"\" -> {json.dumps(cfg['go_module_prefix'])}")
     for p in paths:
         p = os.path.abspath(os.path.expanduser(p))
         name = os.path.basename(p)
@@ -931,6 +981,7 @@ def init(docs, project, paths, gh, org=None, account=None, check=False, out=prin
         rc = dict(old)
         rc.update({"path": os.path.relpath(p, docs), "slug": slug})
         levels = {lv: dict((old.get("levels") or {}).get(lv, {})) for lv in cfg["ladder"] if g.tip(f"origin/{lv}")}
+        deployer = {}
         for lv, spec in levels.items():
             wfs = g.run("ls-tree", "--name-only", f"origin/{lv}", ".github/workflows/", check=False).stdout.split()
             texts = {w: g.run("show", f"origin/{lv}:{w}", check=False).stdout for w in wfs}
@@ -950,28 +1001,48 @@ def init(docs, project, paths, gh, org=None, account=None, check=False, out=prin
             elif spec.get("ci") != "none" and not gate:
                 spec["ci"] = "none"
                 spec.pop("gating", None)
-            cd = next((w for w in wfs if re.search(r"(^|/)(cd|deploy)[^/]*\.ya?ml$", w)), None)
-            if cd and not rc.get("cd_workflow"):
-                rc["cd_workflow"] = cd
+            if "cd_workflow" in spec:
+                continue  # set by hand or by an earlier init: kept (D43)
+            hits = [w for w in wfs if re.search(r"(^|/)(cd|deploy)[^/]*\.ya?ml$", w) and deploys_level(texts[w], lv)]
+            if len(hits) == 1 or rc.get("cd_workflow") in hits:  # the repo's own workflow settles a tie
+                deployer[lv] = hits[0] if len(hits) == 1 else rc["cd_workflow"]
+            elif has_ci:
+                why = f"ambiguous ({', '.join(hits)})" if hits else f"no workflow deploys {lv}"
+                drift.append(f"drift {name} levels.{lv}.cd_workflow: {why} — set [repos.{name}.levels.{lv}] "
+                             "cd_workflow by hand (a workflow path, or \"none\")")
+        if deployer and not rc.get("cd_workflow"):
+            rc["cd_workflow"] = deployer.get(cfg["ladder"][0]) or deployer[next(lv for lv in cfg["ladder"] if lv in deployer)]
+        for lv, wf in deployer.items():
+            if wf != rc.get("cd_workflow"):
+                levels[lv]["cd_workflow"] = wf
         rc["levels"] = levels
-        gomod = g.run("show", f"origin/{cfg['ladder'][0]}:go.mod", check=False).stdout
-        mm = re.search(r"^module\s+(\S+)", gomod, re.M)
-        if mm:
-            rc.setdefault("module", mm.group(1))
+        found = {}
+        for f, text in gomods(g, f"origin/{cfg['ladder'][0]}").items():
+            mm = re.search(r"^module\s+(\S+)", text, re.M)
+            if mm:
+                found[f] = mm.group(1)
+        if "go.mod" in found:
+            rc.setdefault("module", found["go.mod"])
+        nested = {v for f, v in found.items() if f != "go.mod"}
+        if nested:
+            rc["modules"] = sorted(set(rc.get("modules") or []) | nested)
         for k in sorted(set(rc) | set(old)):
             if rc.get(k) != old.get(k) and k != "path":
                 drift.append(f"drift {name} {k}: {json.dumps(old.get(k))} -> {json.dumps(rc.get(k))}")
         cfg["repos"][name] = rc
     tiers = [list(t) for t in cfg.get("tiers", [])]
     placed = {r for t in tiers for r in t}
-    mods = {rc.get("module"): n for n, rc in cfg["repos"].items() if rc.get("module")}
+    mods = module_map(cfg)
     prefix = cfg.get("go_module_prefix") or "\0"
-    for name in sorted(cfg["repos"]):
-        if name in placed:
-            continue
-        p = os.path.join(docs, cfg["repos"][name]["path"])
-        text = sl.Git(p).run("show", f"origin/{cfg['ladder'][0]}:go.mod", check=False).stdout
-        deps = [mods[m] for m in go_requires(text, prefix) if m in mods and mods[m] != name]
+    texts = {n: "\n".join(gomods(sl.Git(os.path.join(docs, cfg["repos"][n]["path"])), f"origin/{cfg['ladder'][0]}")
+                          .values()) for n in cfg["repos"] if n not in placed}
+    pending = sorted(texts)
+    while pending:  # place a repo once every repo it requires has its tier (multi-module producers too)
+        ready = [n for n in pending if all(mods[m] in placed or mods[m] == n or mods[m] not in pending
+                                           for m in go_requires(texts[n], prefix) if m in mods)] or pending[:1]
+        name = ready[0]
+        pending.remove(name)
+        deps = [mods[m] for m in go_requires(texts[name], prefix) if m in mods and mods[m] != name]
         depth = max([next(i for i, t in enumerate(tiers) if d in t) for d in deps if d in placed] + [-1]) + 1
         while len(tiers) <= depth:
             tiers.append([])

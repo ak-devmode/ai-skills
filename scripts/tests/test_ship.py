@@ -65,6 +65,7 @@ class FakeGH:
         self.approve_err, self.approvals = "", []
         self.cd, self.flake_log, self.merge_err, self.crash_on, self.on_merge = "success", "", None, None, None
         self.before_merge, self.rerun_rc = None, 0
+        self.cd_runs = []
 
     # PR model
     def _view(self, slug, n):
@@ -158,6 +159,7 @@ class FakeGH:
         return True, ""
 
     def cd_run(self, slug, branch, sha, workflow):
+        self.cd_runs.append((branch, workflow))
         return self.cd
 
     def pr_checks_green(self, slug, n):
@@ -1168,7 +1170,7 @@ class TomlAndInit(Fixture):
 
     def ci_repo(self):
         self.repo("svc", {"a.txt": "x\n", ".github/workflows/ci.yml": "on: [pull_request]\njobs: {}\n",
-                          ".github/workflows/cd.yml": "on:\n  push:\n    branches: [main]\n"})
+                          ".github/workflows/cd.yml": "on:\n  push:\n    branches: [develop, staging, main]\n"})
         rules = [{"type": "required_status_checks", "parameters": {
             "required_status_checks": [{"context": "test"}, {"context": "build"}],
             "strict_required_status_checks_policy": False}}]
@@ -2035,3 +2037,122 @@ class ReviewerApp(unittest.TestCase):
                 sl.reviewer_token(self.cfg, "org/svc", platform="darwin", http=self.http())
         self.assertIn("no GitHub App private key", str(cm.exception))
         self.assertNotIn("zz-not-a-key", str(cm.exception))
+
+
+class ConfigFix(Clocked):
+    """11.1-cfix: the live-config gaps `ship.py init` left on kalpa-docs (per-level CD workflow,
+    an empty go_module_prefix, multi-module repos)."""
+
+    FE = {"a.txt": "x\n", ".github/workflows/ci.yml": "on: [pull_request]\njobs: {}\n",
+          ".github/workflows/deploy-dev.yml": "on:\n  push:\n    branches: [develop]\njobs: {}\n",
+          ".github/workflows/deploy-staging.yml": "on:\n  push:\n    branches: [staging]\njobs: {}\n",
+          ".github/workflows/deploy-production.yml": "on:\n  push:\n    branches: [main]\njobs: {}\n",
+          ".github/workflows/deploy-footprint.yml": "on:\n  workflow_call: {}\njobs: {}\n"}
+
+    def init(self, *names, org="org", check=False):
+        return ship.init(self.docs, "kalpa", [self.src[n] for n in names], self.gh, org=org, check=check,
+                         out=self.out.append)
+
+    def written(self):
+        return sl.toml_loads(open(os.path.join(self.docs, "ship.toml")).read())
+
+    # 1. per-level CD workflow
+    def test_level_cd_workflow_overrides_the_repo_one_for_deploy_and_cd_wait(self):
+        self.repo("fe", dict(self.FE))
+        self.config({"fe": 'cd_workflow = ".github/workflows/deploy-dev.yml"'})
+        with open(self.cfg, "a") as fh:
+            fh.write('[repos.fe.levels.staging]\ncd_workflow = ".github/workflows/deploy-staging.yml"\n')
+        self.feature("fe", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("fe", 1)])
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertIn("staging fe #101 cd ok", self.steps())
+        self.assertIn(("staging", ".github/workflows/deploy-staging.yml"), self.gh.cd_runs)
+        self.assertNotIn(("staging", ".github/workflows/deploy-dev.yml"), self.gh.cd_runs)
+
+    def test_level_cd_workflow_none_means_no_deploy(self):
+        self.repo("fe", dict(self.FE))
+        self.config({"fe": 'cd_workflow = ".github/workflows/deploy-staging.yml"'})
+        with open(self.cfg, "a") as fh:
+            fh.write('[repos.fe.levels.staging]\ncd_workflow = "none"\n')
+        self.feature("fe", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("fe", 1)])
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertIn("staging fe #101 deploy n/a", self.steps())
+        self.assertEqual(self.gh.cd_runs, [])
+
+    def test_init_writes_the_workflow_that_deploys_each_level(self):
+        self.repo("fe", dict(self.FE))
+        self.assertEqual(self.init("fe"), 0, self.out)
+        rc = self.written()["repos"]["fe"]
+        self.assertEqual(rc["cd_workflow"], ".github/workflows/deploy-dev.yml")
+        self.assertNotIn("cd_workflow", rc["levels"]["develop"])
+        self.assertEqual(rc["levels"]["staging"]["cd_workflow"], ".github/workflows/deploy-staging.yml")
+        self.assertEqual(rc["levels"]["main"]["cd_workflow"], ".github/workflows/deploy-production.yml")
+        self.out.clear()
+        self.assertEqual(self.init("fe", check=True), 0, self.out)
+
+    def test_init_reports_an_ambiguous_or_missing_level_workflow_and_never_guesses(self):
+        files = {"a.txt": "x\n", ".github/workflows/ci.yml": "on: [pull_request]\njobs: {}\n",
+                 ".github/workflows/cd.yml": "on:\n  push:\n    branches: [develop]\njobs: {}\n",
+                 ".github/workflows/deploy-x.yml": "on:\n  workflow_run:\n    workflows: [ci]\n"
+                                                   "    branches: [develop]\njobs: {}\n"}
+        self.repo("hq", files)
+        self.assertEqual(self.init("hq"), 0, self.out)
+        rc = self.written()["repos"]["hq"]
+        self.assertNotIn("cd_workflow", rc)
+        for lv in ("develop", "staging", "main"):
+            self.assertNotIn("cd_workflow", rc["levels"][lv])
+        text = "\n".join(self.out)
+        self.assertRegex(text, r"drift hq levels\.develop\.cd_workflow: ambiguous")
+        self.assertRegex(text, r"drift hq levels\.staging\.cd_workflow: no workflow deploys staging")
+        self.out.clear()
+        self.assertEqual(self.init("hq", check=True), 1, self.out)  # reported until Alex sets it by hand
+        with open(os.path.join(self.docs, "ship.toml"), "a") as fh:
+            fh.write('[repos.hq]\ncd_workflow = ".github/workflows/cd.yml"\n'
+                     '[repos.hq.levels.staging]\ncd_workflow = "none"\n[repos.hq.levels.main]\ncd_workflow = "none"\n')
+        self.out.clear()
+        self.assertEqual(self.init("hq", check=True), 0, self.out)
+
+    # 2. tier check fails closed
+    def test_init_sets_go_module_prefix_from_the_org(self):
+        self.repo("svc", {"go.mod": "module github.com/kalpa-health/svc\n"})
+        self.assertEqual(self.init("svc", org="Kalpa-Health"), 0, self.out)
+        self.assertEqual(self.written()["go_module_prefix"], "github.com/kalpa-health/")
+
+    def test_plan_stops_on_an_empty_go_module_prefix_when_a_repo_has_go_mod(self):
+        self.repo("svc", {"go.mod": "module example.com/kh/svc\n"})
+        self.config({"svc": 'module = "example.com/kh/svc"'})
+        with open(self.cfg) as fh:
+            text = fh.read().replace('go_module_prefix = "example.com/kh/"', 'go_module_prefix = ""')
+        with open(self.cfg, "w") as fh:
+            fh.write(text)
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
+        self.assertIn("go_module_prefix is empty", self.stop())
+
+    # 3. multi-module repos
+    INFRA = {"README": "x\n", "go/go.mod": "module example.com/kh/infra/go\n",
+             "go-sdk/go.mod": "module example.com/kh/infra/go-sdk\n",
+             "go/testdata/fix/go.mod": "module example.com/kh/fake\n"}
+
+    def test_init_records_every_module_a_repo_declares_but_testdata(self):
+        self.repo("infra", dict(self.INFRA))
+        self.repo("svc", {"go.mod": "module example.com/kh/svc\n\nrequire example.com/kh/infra/go v0.1.0\n"})
+        with open(os.path.join(self.docs, "ship.toml"), "w") as fh:
+            fh.write('go_module_prefix = "example.com/kh/"\n')
+        self.assertEqual(self.init("svc", "infra"), 0, self.out)
+        cfg = self.written()
+        self.assertEqual(cfg["repos"]["infra"]["modules"], ["example.com/kh/infra/go", "example.com/kh/infra/go-sdk"])
+        self.assertNotIn("module", cfg["repos"]["infra"])
+        self.assertEqual(cfg["tiers"], [["infra"], ["svc"]])
+
+    def test_tier_check_maps_a_requirement_to_a_multi_module_repo(self):
+        self.repo("infra", dict(self.INFRA))
+        self.repo("svc", {"go.mod": "module example.com/kh/svc\n\nrequire example.com/kh/infra/go v0.1.0\n"})
+        self.config({"infra": 'modules = ["example.com/kh/infra/go", "example.com/kh/infra/go-sdk"]',
+                     "svc": 'module = "example.com/kh/svc"'}, tiers=[["svc"], ["infra"]])
+        self.feature("svc", 2, [("b.txt", "", "x\n")])
+        self.scope("s1", [("svc", 2)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
+        self.assertIn("svc requires infra but is not in a later tier", self.stop())

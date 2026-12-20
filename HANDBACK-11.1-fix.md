@@ -143,7 +143,7 @@ Full brief suite on HEAD: `114 passed, 230 subtests passed`.
 
 ## 4. Findings
 
-See §6 (dispositions are written by `review.py dispose`; one line per finding).
+All 4 BLOCKING, 21 SHOULD FIX and 10 nits are fixed. None are deferred or accepted. The disposition lines are in §6.
 
 ## 5. Re-review
 
@@ -151,4 +151,42 @@ Pending.
 
 ## 6. Disposition lines
 
-Pending.
+All 35 findings are `fixed` (`--by judge`). r1-35 is off-anchor: the duplicate lived in driver-merge.py.
+
+```
+11.1-r1-01 fixed faee9ae
+11.1-r1-02 fixed faee9ae
+11.1-r1-03 fixed faee9ae
+11.1-r1-06 fixed faee9ae
+11.1-r1-07 fixed faee9ae
+11.1-r1-08 fixed faee9ae
+11.1-r1-09 fixed faee9ae
+11.1-r1-10 fixed faee9ae
+11.1-r1-11 fixed faee9ae
+11.1-r1-12 fixed faee9ae
+11.1-r1-13 fixed faee9ae
+11.1-r1-29 fixed faee9ae
+11.1-r1-34 fixed faee9ae
+11.1-r1-04 fixed 742e694
+11.1-r1-05 fixed 742e694
+11.1-r1-14 fixed 742e694
+11.1-r1-15 fixed 742e694
+11.1-r1-16 fixed 742e694
+11.1-r1-17 fixed 742e694
+11.1-r1-18 fixed 742e694
+11.1-r1-19 fixed 742e694
+11.1-r1-20 fixed 742e694
+11.1-r1-21 fixed 742e694
+11.1-r1-22 fixed 742e694
+11.1-r1-23 fixed 742e694
+11.1-r1-25 fixed 742e694
+11.1-r1-26 fixed 742e694
+11.1-r1-27 fixed 742e694
+11.1-r1-28 fixed 742e694
+11.1-r1-30 fixed 742e694
+11.1-r1-32 fixed 742e694
+11.1-r1-33 fixed 742e694
+11.1-r1-35 fixed 742e694
+11.1-r1-24 fixed 5dc0c26
+11.1-r1-31 fixed b8b7478
+```

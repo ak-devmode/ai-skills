@@ -145,7 +145,7 @@ class FakeGH:
     def login(self):
         return "alex"
 
-    def develop_merge(self, repo_path, pr, scope, unit):
+    def develop_merge(self, repo_path, pr, scope, unit, authority=""):
         slug = self.paths[os.path.realpath(repo_path)]
         p = self.prs[(slug, pr)]
         c = bare_merge(self.remotes[slug], p["baseRefName"], p["headRefName"], f"Merge pull request #{pr}")

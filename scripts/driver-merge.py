@@ -7,7 +7,9 @@ eligible only when ALL hold:
   * driver   — packet.py's driver_identity: --driver, and inside herdr only from a pane the
                driver registered as itself on this host in the dispatch log; every unregistered
                pane is a lane, and an unreadable log refuses (Alex 86). `check` reports it;
-               `merge` refuses before any gh call
+               `merge` refuses before any gh call. /ship's engine calls engine_merge() as a
+               library instead (11.1-r3-07): there the row is the engine's run lock + Alex's
+               /promote launch, every other row below is identical, and the CLI is unchanged
   * pr       — open, not a draft
   * base     — `main` for kalpa-docs / pmg-docs / ai-skills, `develop` for every other repo.
                Any other base is refused and never touched: a code repo's `main` is prod, and
@@ -80,7 +82,9 @@ Exit:   0 eligible (check) / merged and event written (merge) · 1 refused / not
         2 usage · 4 merged, event not written
 """
 import argparse
+import contextlib
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -632,15 +636,16 @@ def post_event(repo, body):
 
 # ---------- main --------------------------------------------------------------------
 
-def evaluate(a):
-    """[(name, ok, detail)], plus the facts merge needs. Raises Refuse when the PR cannot be read."""
+def evaluate(a, driver_row=None):
+    """[(name, ok, detail)], plus the facts merge needs. Raises Refuse when the PR cannot be read.
+    `driver_row` replaces the driver condition for engine_merge() only."""
     slug, name = repo_slug(a.repo)
     doc = pr_view_settled(slug, a.pr)
     base, base_oid, head_oid = doc.get("baseRefName"), doc.get("baseRefOid"), doc.get("headRefOid")
     if not (isinstance(base, str) and isinstance(base_oid, str) and isinstance(head_oid, str) and head_oid):
         raise Refuse(f"gh pr view {slug}#{a.pr}: base/head refs missing")
     pk = _load("packet", PACKET)
-    rows = [("driver",) + cond_driver(a, pk)]
+    rows = [driver_row or (("driver",) + cond_driver(a, pk))]
     rows.append(("pr",) + cond_pr(doc))
     rows.append(("base",) + cond_base(name, base))
     rows.append(("checks",) + cond_checks(doc.get("statusCheckRollup")))
@@ -706,8 +711,27 @@ def main(argv):
     if a.cmd == "merge" and not dok:
         print(f"driver-merge: refused — merge is driver-only: {ddetail}")
         return EXIT_REFUSED
+    return gate(a)
+
+
+def engine_merge(repo, pr, scope, unit, method, authority):
+    """/ship's source merge (D43) from /promote's engine pane: every gate `merge` runs, with the
+    driver row standing on `authority` — the engine's refs/ship/lock run, launched by Alex —
+    instead of a herdr driver registration the helper pane cannot have (11.1-r3-07). A library
+    call, not a CLI flag: no shell can reach it by passing an argument, and `merge` from an
+    unregistered pane still refuses. (rc, printed lines)."""
+    a = argparse.Namespace(cmd="merge", repo=os.path.abspath(os.path.expanduser(repo)), pr=int(pr), scope=scope,
+                           unit=unit, driver=False, method=method)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = gate(a, ("driver", True, f"engine: {authority}"))
+    return rc, buf.getvalue()
+
+
+def gate(a, driver_row=None):
+    """Evaluate every condition, print the table and verdict, merge when eligible (cmd merge)."""
     try:
-        rows, facts = evaluate(a)
+        rows, facts = evaluate(a, driver_row)
     except Refuse as e:
         print(f"driver-merge: {a.cmd} #{a.pr}: could not evaluate — {e}")
         print("verdict: REFUSED (fail-closed)")

@@ -309,7 +309,9 @@ class Engine:
                 continue
             if pr["state"] != "OPEN" or pr["baseRefName"] != first:
                 raise Stop(f"{row['repo']} #{row['pr']} is {pr['state']} on {pr['baseRefName']} — fix the PR block")
-            ok, why = self.gh.develop_merge(rc["path"], row["pr"], os.path.dirname(path), row["unit"])
+            self.check_locks()  # immediately before the source merge (11.1-r3-06)
+            ok, why = self.gh.develop_merge(rc["path"], row["pr"], os.path.dirname(path), row["unit"],
+                                            f"/ship run {self.run_id} holds refs/ship/lock on {row['repo']} (D59)")
             self.emit(first, row["repo"], row["pr"], "merge", "ok" if ok else "fail")
             if not ok:
                 raise Stop(f"driver-merge refused {row['repo']} #{row['pr']}: {why}")

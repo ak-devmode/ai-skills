@@ -100,6 +100,9 @@ by `test_entrypoint.py`'s compile check.
       `MERGED <owner/repo>#N <sha>` + `EVENT … merged`, or `PACKET <id>` + `NOT MERGED — <why>`, or
       `MERGED-ELSEWHERE <owner/repo>#N <sha>` + `PACKET <id>` (merged, but not at the checked head)
       exit: 0 eligible / merged + event written · 1 refused / not merged · 2 usage · 4 merged, event not written
+      Library: `engine_merge(repo, pr, scope, unit, method, authority) -> (rc, printed)` — /ship's source
+      merge (D43) from /promote's unregistered engine pane: every condition below except the driver row,
+      which reads `engine: <authority>` (the run's refs/ship/lock). No CLI flag reaches it (11.1-r3-07).
       /plan §6.8 step 4 (scope 10 §4.3). Merges only when ALL hold: caller is a driver
       (packet.py's driver_identity: --driver, and inside herdr only a pane with an open driver
       registration on this host — every other pane is a lane; an unreadable log refuses — `merge` refuses a non-driver before any

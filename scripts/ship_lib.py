@@ -659,6 +659,16 @@ def sh(cmd, timeout=300):
     return p.returncode, p.stdout, p.stderr
 
 
+def load_driver_merge():
+    """driver-merge.py (hyphenated, so not importable by name) loaded by path."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "driver-merge.py")
+    spec = importlib.util.spec_from_file_location("driver_merge", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 class Host:
     """Serving state over SSM (the real adapter; tests use a fake with the same `serving`)."""
 
@@ -816,11 +826,14 @@ class GitHub:
         rows = self.checks(slug, n)
         return bool(rows) and all(r["state"] in ("SUCCESS", "SKIPPED", "NEUTRAL") for r in rows)
 
-    def develop_merge(self, repo_path, pr, scope, unit):
-        """feature->develop through driver-merge.py's gates (D43); (ok, last line)."""
-        here = os.path.dirname(os.path.abspath(__file__))
-        rc, out, err = sh(["python3", os.path.join(here, "driver-merge.py"), "merge", "--repo", repo_path,
-                           "--pr", str(pr), "--scope", scope, "--unit", unit, "--driver", "--method", "merge"],
-                          timeout=1800)
-        tail = (out.strip().splitlines() or [err.strip()])[-1:]
-        return rc == 0, (tail[0] if tail else "")
+    def develop_merge(self, repo_path, pr, scope, unit, authority="/ship engine"):
+        """feature->develop through driver-merge.py's gates (D43) as a library call: /promote runs
+        the engine in an unregistered helper pane, which the driver-only `merge` CLI refuses, so
+        the engine calls engine_merge() — every gate but the pane registration, whose place the
+        run lock takes (11.1-r3-07). (ok, last line); anything raised is a refusal."""
+        try:
+            rc, text = load_driver_merge().engine_merge(repo_path, pr, scope, unit, "merge", authority)
+        except Exception as e:  # fail closed: an engine_merge crash is never a merge
+            return False, f"driver-merge raised {type(e).__name__}: {clip(str(e), 200)}"
+        tail = (text or "").strip().splitlines()[-1:]
+        return rc == 0, (clip(tail[0], 300) if tail else f"exit {rc}")

@@ -94,7 +94,6 @@ PACKET = os.path.join(HERE, "packet.py")
 VERDICT_GATE = os.path.join(HERE, "verdict-gate.py")
 REVIEW_PY = os.path.join(os.path.dirname(HERE), "review", "scripts", "review.py")
 DOCS_MAIN = {"kalpa-docs", "pmg-docs", "ai-skills"}
-INERT = {"SKIPPED", "NEUTRAL"}
 MERGE_OK = {"CLEAN", "HAS_HOOKS"}
 FIELDS = ("number,state,isDraft,baseRefName,headRefName,baseRefOid,headRefOid,"
           "mergeStateStatus,reviewDecision,url,statusCheckRollup")
@@ -254,6 +253,7 @@ rules_lib = _load("rules_lib", os.path.join(HERE, "rules_lib.py"))
 app_binding, typed, off, required_checks = (rules_lib.app_binding, rules_lib.typed, rules_lib.off,
                                             rules_lib.required_checks)
 satisfied, entry_ok = rules_lib.satisfied, rules_lib.entry_ok
+INERT = rules_lib.INERT  # one definition (11.1-r1-35)
 
 
 def gh_json(path):

@@ -15,6 +15,8 @@ headers, strings, ints, bools, nested arrays — parsed here so Python 3.9 needs
 the progress.md PR block, and the run lock (a parentless commit at refs/ship/lock in each repo
 the run touches, D59: creation is exclusive because any update of it is non-fast-forward).
 """
+import contextlib
+import fcntl
 import fnmatch
 import hashlib
 import json
@@ -23,6 +25,7 @@ import re
 import shlex
 import socket
 import subprocess
+import tempfile
 import time
 
 LOCK_REF = "refs/ship/lock"
@@ -32,7 +35,18 @@ MIGRATION = re.compile(r"(^|/)migrations?/|\.sql$")
 
 
 class Stop(Exception):
-    """A condition the engine cannot proceed past; the message names the cause and the fix."""
+    """A condition the engine cannot proceed past; the message names the cause and the fix.
+    Credentials git or gh echo (remote URLs, tokens) are redacted from it (11.1-r1-19)."""
+
+    def __init__(self, msg=""):
+        super().__init__(redact(str(msg)))
+
+
+SECRET = re.compile(r"(?<=://)[^/@\s]+@|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
+
+
+def redact(text):
+    return SECRET.sub(lambda m: "***@" if m.group(0).endswith("@") else "***", text)
 
 
 # ---------------------------------------------------------------- TOML subset
@@ -152,7 +166,7 @@ BLOCK_BEGIN = "<!-- ship:prblock:begin -->"
 BLOCK_END = "<!-- ship:prblock:end -->"
 BLOCK_HEAD = ["Repo", "PR", "Unit", "Title"]
 BLOCK_SECTION = ("## PR block\n\nScript-owned (`ship.py prblock`): `/plan` adds a row per PR it opens, "
-                 "`/ship` updates the level cells at each level boundary. Do not hand-edit.\n\n")
+                 "`/promote` updates the level cells at each level boundary. Do not hand-edit.\n\n")
 
 
 def _cells(line):
@@ -177,11 +191,16 @@ def prblock_parse(text):
     if head[:4] != BLOCK_HEAD or len(head) < 5:
         raise ValueError(f"PR block header {head} is not {BLOCK_HEAD} + levels")
     levels, rows = head[4:], []
+    sep = _cells(lines[1])
+    if len(sep) != len(head) or not all(re.fullmatch(r":?-{3,}:?", c) for c in sep):
+        raise ValueError(f"PR block separator {lines[1]!r} does not match its {len(head)}-column header")
     for ln in lines[2:]:
         c = _cells(ln)
         if len(c) != len(head) or not re.fullmatch(r"#\d+", c[1]):
             raise ValueError(f"PR block row malformed: {ln!r}")
-        rows.append({"repo": c[0], "pr": int(c[1][1:]), "unit": c[2], "title": c[3],
+        # every cell renders empty as "-", so every cell reads "-" back as empty (11.1-r1-32)
+        rows.append({"repo": c[0], "pr": int(c[1][1:]), "unit": "" if c[2] == "-" else c[2],
+                     "title": "" if c[3] == "-" else c[3],
                      "cells": {lv: ("" if v == "-" else v) for lv, v in zip(levels, c[4:])}})
     return levels, rows
 
@@ -189,7 +208,7 @@ def prblock_parse(text):
 def prblock_render(levels, rows):
     esc = lambda s: (s or "-").replace("|", "\\|")  # noqa: E731
     out = [BLOCK_BEGIN, "| " + " | ".join(BLOCK_HEAD + levels) + " |",
-           "|" + "---|" * (len(BLOCK_HEAD) + len(levels))]
+           "|" + "---|" * (len(BLOCK_HEAD) + len(levels))]  # parse checks this width
     for r in rows:
         out.append("| " + " | ".join([esc(r["repo"]), f"#{r['pr']}", esc(r["unit"]), esc(r["title"])]
                                      + [esc(r["cells"].get(lv, "")) for lv in levels]) + " |")
@@ -203,6 +222,32 @@ def prblock_write(text, levels, rows):
         return text.rstrip("\n") + "\n\n" + BLOCK_SECTION + block + "\n"
     pre, rest = text.split(BLOCK_BEGIN, 1)
     return pre + block + rest.split(BLOCK_END, 1)[1]
+
+
+def prblock_edit(path, fn):
+    """Apply fn(text) -> text to a progress.md under an exclusive lock, written by atomic rename:
+    concurrent /plan lanes and a running /promote never lose each other's rows, and a kill
+    never truncates the file (11.1-r1-20)."""
+    if not os.path.isfile(path):
+        raise Stop(f"{path}: no such progress.md")
+    path = os.path.realpath(path)
+    lk = os.path.join(os.path.expanduser(os.environ.get("SHIP_HOME") or "~/.cache/ship"), "locks",
+                      hashlib.sha256(path.encode()).hexdigest()[:16] + ".lock")
+    os.makedirs(os.path.dirname(lk), exist_ok=True)
+    with open(lk, "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with open(path) as fh:
+            new = fn(fh.read())
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".progress.")
+        try:
+            with os.fdopen(fd, "w") as fh:
+                fh.write(new)
+            os.chmod(tmp, os.stat(path).st_mode & 0o777)
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
 
 
 def prblock_add(text, levels, repo, pr, unit, title):
@@ -714,15 +759,19 @@ class GitHub:
         return out[-20000:] if rc == 0 else ""
 
     def rerun(self, slug, run_id):
-        self.gh("run", "rerun", str(run_id), "-R", slug, "--failed")
+        rc, _, err = self.gh("run", "rerun", str(run_id), "-R", slug, "--failed")
+        if rc:  # 11.1-r1-30: a failed rerun is not a spent try that "ran"
+            raise Stop(f"gh run rerun {slug} {run_id}: {err.strip()[:200]}")
 
     def update_branch(self, slug, n):
         rc, _, err = self.gh("api", "-X", "PUT", f"repos/{slug}/pulls/{n}/update-branch")
         if rc:
             raise Stop(f"update-branch {slug}#{n}: {err.strip()[:200]}")
 
-    def merge(self, slug, n, admin):
-        rc, _, err = self.gh("pr", "merge", str(n), "-R", slug, "--merge", *(["--admin"] if admin else []))
+    def merge(self, slug, n, admin, head=None):
+        """--match-head-commit pins the merge to the head CI was judged on (11.1-r1-05)."""
+        rc, _, err = self.gh("pr", "merge", str(n), "-R", slug, "--merge", *(["--admin"] if admin else []),
+                             *(["--match-head-commit", head] if head else []))
         return rc == 0, err.strip()[:200]
 
     def cd_run(self, slug, branch, sha, workflow):

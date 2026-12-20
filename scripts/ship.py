@@ -30,6 +30,7 @@ State:  $SHIP_HOME (default ~/.cache/ship): runs/<run>/{run.json,journal.jsonl,p
 """
 import argparse
 import contextlib
+import fcntl
 import glob
 import json
 import os
@@ -97,7 +98,9 @@ def validate(cfg, gh, repos):
     for r in repos:
         rc = cfg["repos"][r]
         for lv in cfg["ladder"]:
-            spec = rc["levels"].get(lv, {})
+            if lv not in rc["levels"]:
+                continue  # the repo has no such level (11.1-r1-24): nothing gates there
+            spec = rc["levels"][lv]
             bad = set(spec.get("gating", [])) & set(cfg["report_checks"])
             if bad:
                 raise Stop(f"{r} {lv}: report check(s) {', '.join(sorted(bad))} listed as gating")
@@ -166,7 +169,8 @@ class Engine:
         self.cfg, self.run_id, self.gh, self.host = cfg, run["run"], gh, host
         self.spec, self.ask, self.out, self.sleep = run, ask or tty_ask, out, sleep
         self.dir = os.path.join(home(), "runs", self.run_id)
-        os.makedirs(self.dir, exist_ok=True)
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        os.chmod(self.dir, 0o700)  # 11.1-r1-19: script output and errors live here
         self.jpath = os.path.join(self.dir, "journal.jsonl")
         self.seen = set()
         self.locks = {}
@@ -182,7 +186,7 @@ class Engine:
     def journal(self, **e):
         e["t"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         with open(self.jpath, "a") as fh:
-            fh.write(json.dumps(e) + "\n")
+            fh.write(sl.redact(json.dumps(e)) + "\n")
 
     def emit(self, level, repo, pr, step, status, ref=""):
         line = f"{self.cfg['envs'].get(level, level)} {repo} #{pr} {step} {status}"
@@ -225,6 +229,13 @@ class Engine:
     # -- run
     def run(self):
         try:
+            self._held = open(os.path.join(self.dir, ".lock"), "a")
+            try:  # one engine per run on this host: a second `resume` must not adopt (11.1-r1-18)
+                fcntl.flock(self._held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                self.out(f"STOP {self.run_id}: another ship.py process is driving this run — let it finish "
+                         "or stop it first")
+                return 1
             self.journal(event="start", host=socket.gethostname())
             self.rows = scope_rows(self.cfg, self.gh, self.spec["scopes"])
             for r in sorted({row["repo"] for _, _, row in self.rows}):
@@ -240,7 +251,13 @@ class Engine:
                 self.publish(lv)
             self.converge()
             for r, oid in sorted(self.locks.items()):
-                sl.lock_release(self.git(r), oid)
+                if not sl.lock_release(self.git(r), oid):  # 11.1-r1-14
+                    raise Stop(f"promotion complete, but the lock on {r} did not release — "
+                               f"ship.py unlock --config {self.cfg['_path']} --force {r}")
+            for r in self.locks:
+                self.git(r)  # 11.1-r1-31: the run's worktrees go with it
+                sl.Git(self.rc(r)["path"]).run("worktree", "remove", "--force",
+                                                os.path.join(home(), "wt", self.run_id, r), check=False)
             self.journal(event="done")
             self.out(f"DONE {self.run_id}")
             return 0
@@ -308,11 +325,14 @@ class Engine:
             sha = self.done.get((lv, row["repo"]), "landed") if hasattr(self, "done") else "landed"
             by_file.setdefault(path, []).append((row, sha))
         for path, rows in by_file.items():
-            text = open(path).read()
-            for row, sha in rows:
-                text = sl.prblock_set(text, row["repo"], row["pr"], lv, sha if sha == "landed" else f"ok {sha[:7]}")
-            with open(path, "w") as fh:
-                fh.write(text)
+            def put(text, rows=rows):
+                for row, sha in rows:
+                    if lv not in self.rc(row["repo"])["levels"]:
+                        continue  # the repo has no such level: no cell to claim (11.1-r1-24)
+                    text = sl.prblock_set(text, row["repo"], row["pr"], lv,
+                                          sha if sha == "landed" else f"ok {sha[:7]}")
+                return text
+            sl.prblock_edit(path, put)
 
     # -- one unit: a repo at a level
     def unit(self, lv, repo):
@@ -351,6 +371,9 @@ class Engine:
 
     def build(self, repo, lv, head, todo):
         g = self.git(repo)
+        for op in ("cherry-pick", "merge"):  # a killed run leaves a half-op and staged files (11.1-r1-27)
+            g.run(op, "--abort", check=False)
+        g.run("reset", "-q", "--hard", check=False)
         if g.tip(f"origin/{head}"):
             g.run("checkout", "-q", "-B", head, f"origin/{head}")
             todo = [u for u in todo if landed_state(g, u, "HEAD") == "absent"]
@@ -360,8 +383,7 @@ class Engine:
             prev = self.cfg["ladder"][self.cfg["ladder"].index(lv) - 1]
             g.run("merge", "-q", "--no-ff", "-m", f"ship: {prev} -> {lv} whole tip ({self.run_id})", f"origin/{prev}")
         for u in todo:
-            pick(g, u, self.cfg, self.plan)
-            self.emit(lv, repo, u["pr"], "pick", "ok", ref=u["merge"])
+            self.emit(lv, repo, u["pr"], "pick", "ok" if pick(g, u, self.cfg, self.plan) else "n/a", ref=u["merge"])
         ok, err = g.push(f"HEAD:refs/heads/{head}")
         if not ok:
             raise Stop(f"push {repo} {head}: {err[:200]}")
@@ -379,7 +401,8 @@ class Engine:
         if g.tip(f"origin/{lv}") and not g.ok("merge-base", "--is-ancestor", f"origin/{lv}", pr["headRefOid"]):
             self.gh.update_branch(rc["slug"], n)
             self.emit(lv, repo, n, "update", "ok", ref=g.tip(f"origin/{lv}"))
-            return "wait"
+            return self.wait(("update", lv, repo, n), f"{repo} #{n} catching up with {lv}")  # 11.1-r1-17
+        judged = pr["headRefOid"]
         need = gating(self.cfg, repo, lv)
         if need is None:
             if kind == "promote" and not all(self.gh.pr_checks_green(rc["slug"], u["pr"])
@@ -396,17 +419,23 @@ class Engine:
         pr = self.gh.pr_view(rc["slug"], n)
         if pr["state"] == "MERGED":
             return self.after_merge(lv, repo, pr, kind)
+        if pr["headRefOid"] != judged:  # pushed after CI was judged: judge the new head (11.1-r1-05)
+            return "wait"
         admin = False
         if pr.get("mergeStateStatus") == "BEHIND":
             self.gh.update_branch(rc["slug"], n)
             self.emit(lv, repo, n, "update", "ok", ref=pr["headRefOid"])
-            return "wait"
+            return self.wait(("update", lv, repo, n), f"{repo} #{n} catching up with {lv}")
+        if pr.get("mergeStateStatus") == "UNKNOWN":  # GitHub still computing (11.1-r1-16)
+            return self.wait(("mergeable", lv, repo, n), f"{repo} #{n} mergeability")
         if pr.get("mergeStateStatus") not in MERGE_OK:
             admin = self.admin_ok(lv, repo, pr)
         if not self.baseline(lv, repo, pr):
             return self.wait(("baseline", lv, repo, n), f"{repo} serving state before the merge")
-        ok, err = self.gh.merge(rc["slug"], n, admin)
+        ok, err = self.gh.merge(rc["slug"], n, admin, judged)
         pr = self.gh.pr_view(rc["slug"], n)  # read back: a 502 can follow a merge that landed
+        if pr["state"] != "MERGED" and pr["headRefOid"] != judged:
+            return "wait"  # refused by --match-head-commit: judge the new head first
         if pr["state"] != "MERGED":
             self.emit(lv, repo, n, step, "fail", ref=pr["headRefOid"])
             raise Stop(f"{repo} #{n} did not merge: {err or pr.get('mergeStateStatus')}")
@@ -453,8 +482,7 @@ class Engine:
         cur = make_intent_hash(self.cfg, self.gh, self.spec["scopes"], self.git, self.spec)
         if cur != self.spec["hash"]:
             raise Stop("intent (scopes, PRs, repos, migrations) changed since the plan — prod merge refused; re-plan")
-        tok = os.path.join(self.dir, "prod-token")
-        if os.path.exists(tok) and open(tok).read().strip() == cur:
+        if getattr(self, "_prod_yes", None) == cur:  # in-process only: no file can stand in (11.1-r1-28)
             return
         summary = ", ".join(f"{r} {sorted(p)}" for r, p in sorted(self.plan["intent"]["prs"].items()))
         ans = self.ask(f"PROD {self.cfg['ladder'][-1]}: scopes {', '.join(self.spec['scopes'])}; PRs {summary}; "
@@ -463,8 +491,7 @@ class Engine:
             raise Stop("prod merge needs Alex's yes on the engine's TTY — run it in a herdr pane, not headless")
         if ans.strip() != "yes":
             raise Stop("prod merge declined")
-        with open(tok, "w") as fh:
-            fh.write(cur)
+        self._prod_yes = cur
         self.journal(event="prod-confirm", hash=cur)
 
     def deploys(self, g, lv, repo, a, b):
@@ -966,16 +993,24 @@ def main(argv=None, gh=None, host=None, ask=None, out=print):
         if a.cmd == "resume":
             spec = json.load(open(os.path.join(home(), "runs", a.run, "run.json")))
             cfg = load_config(spec["config"])
+            validate(cfg, gh, sorted({row["repo"] for _, _, row in scope_rows(cfg, gh, spec["scopes"])}))
         else:
             cfg = load_config(a.config)
-        if a.cmd == "unlock":
+        if a.cmd == "unlock":  # 11.1-r1-15: a failed or unknown unlock is never exit 0
+            bad = [x for x in a.repos if x not in cfg["repos"]]
+            if bad:
+                raise Stop(f"unlock: {', '.join(bad)} not in {cfg['_path']} ({', '.join(sorted(cfg['repos']))})")
+            rc = 0
             for name in a.repos or sorted(cfg["repos"]):
                 g = sl.Git(cfg["repos"][name]["path"])
                 oid, info = sl.lock_read(g)
-                if oid:
-                    ok = sl.lock_release(g, oid)
-                    out(f"unlock {name}: {'released' if ok else 'FAILED'} run {info.get('run')} ({info.get('host')})")
-            return 0
+                if not oid:
+                    out(f"unlock {name}: no lock")
+                    continue
+                ok = sl.lock_release(g, oid)
+                rc |= 0 if ok else 1
+                out(f"unlock {name}: {'released' if ok else 'FAILED'} run {info.get('run')} ({info.get('host')})")
+            return rc
         host = host or sl.Host(cfg["deploy"])
         if a.cmd in ("plan", "run"):
             if a.to not in cfg["ladder"][1:]:
@@ -1005,25 +1040,30 @@ def main(argv=None, gh=None, host=None, ask=None, out=print):
     except Stop as e:
         out(f"STOP: {e}")
         return 1
+    except ValueError as e:  # a malformed PR block or config value: a STOP, not a traceback (11.1-r1-22)
+        out(f"STOP: {e}")
+        return 1
 
 
 def prblock_cmd(a, out):
-    text = open(a.file).read() if os.path.exists(a.file) else ""
+    """Exit 0 done, 1 STOP (missing file, no block on show/set, malformed block), 2 usage."""
+    if not os.path.isfile(a.file):  # never create a stray progress.md (11.1-r1-21)
+        raise Stop(f"{a.file}: no such progress.md")
     if a.op == "show":
-        parsed = sl.prblock_parse(text)
-        out(json.dumps(parsed and {"levels": parsed[0], "rows": parsed[1]}, indent=1))
-        return 0 if parsed else 1
+        parsed = sl.prblock_parse(open(a.file).read())
+        if not parsed:
+            raise Stop(f"{a.file}: no PR block")
+        out(json.dumps({"levels": parsed[0], "rows": parsed[1]}, indent=1))
+        return 0
+    need = ("repo", "pr") if a.op == "add" else ("repo", "pr", "level", "value")
+    if any(getattr(a, k) in (None, "") for k in need):
+        out(f"usage: prblock {a.op} needs {' '.join('--' + k for k in need)}")
+        return 2
     if a.op == "add":
-        if not (a.repo and a.pr):
-            raise SystemExit("prblock add needs --repo and --pr")
-        new = sl.prblock_add(text, (a.levels or "develop,staging,main").split(","), a.repo, a.pr, a.unit or "",
-                             a.title or "")
+        levels = (a.levels or "develop,staging,main").split(",")
+        sl.prblock_edit(a.file, lambda t: sl.prblock_add(t, levels, a.repo, a.pr, a.unit or "", a.title or ""))
     else:
-        if not (a.repo and a.pr and a.level and a.value is not None):
-            raise SystemExit("prblock set needs --repo --pr --level --value")
-        new = sl.prblock_set(text, a.repo, a.pr, a.level, a.value)
-    with open(a.file, "w") as fh:
-        fh.write(new)
+        sl.prblock_edit(a.file, lambda t: sl.prblock_set(t, a.repo, a.pr, a.level, a.value))
     return 0
 
 

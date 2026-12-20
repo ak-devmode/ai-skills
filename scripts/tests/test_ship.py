@@ -8,6 +8,7 @@ adapter is a fake that reports the level's tip as the serving image unless a tes
 Test names carry the finish-table selectors: output_format, prod_gate, pr_block, deploy_proof.
 """
 import json
+import time
 import os
 import re
 import subprocess
@@ -54,6 +55,7 @@ class FakeGH:
         self.checks_of, self.mstate, self.rules = {}, {}, {}
         self.merges, self.reruns, self.updates, self.calls = [], [], [], []
         self.cd, self.flake_log, self.merge_err, self.crash_on, self.on_merge = "success", "", None, None, None
+        self.before_merge, self.rerun_rc = None, 0
 
     # PR model
     def _view(self, slug, n):
@@ -98,6 +100,8 @@ class FakeGH:
         return self.flake_log
 
     def rerun(self, slug, run_id):
+        if self.rerun_rc:
+            raise sl.Stop(f"gh run rerun {slug} {run_id}: denied")
         self.reruns.append((slug, run_id))
 
     def update_branch(self, slug, n):
@@ -105,9 +109,13 @@ class FakeGH:
         bare_merge(self.remotes[slug], p["headRefName"], p["baseRefName"], f"Merge {p['baseRefName']} into head")
         self.updates.append((slug, n))
 
-    def merge(self, slug, n, admin):
+    def merge(self, slug, n, admin, head=None):
+        if self.before_merge:
+            self.before_merge(slug, n)
         v = self._view(slug, n)
         self.calls.append(("merge", slug, n, admin))
+        if head and head != v["headRefOid"]:
+            return False, "Head branch was modified"
         if v["mergeStateStatus"] not in ("CLEAN", "UNSTABLE") and not admin:
             return False, f"not mergeable: {v['mergeStateStatus']}"
         c = bare_merge(self.remotes[slug], v["baseRefName"], v["headRefName"],
@@ -766,7 +774,7 @@ class PrBlock(Fixture):
         self.assertEqual(sl.prblock_write(text, levels, rows), text)
 
     def test_pr_block_malformed_is_an_error_not_empty(self):
-        bad = f"{sl.BLOCK_BEGIN}\n| Repo | PR | Unit | Title | develop |\n|---|\n| svc | 12 | 1 | t | - |\n{sl.BLOCK_END}"
+        bad = f"{sl.BLOCK_BEGIN}\n| Repo | PR | Unit | Title | develop |\n|---|---|---|---|---|\n| svc | 12 | 1 | t | - |\n{sl.BLOCK_END}"
         with self.assertRaises(ValueError):
             sl.prblock_parse(bad)
         self.assertIsNone(sl.prblock_parse("no block"))
@@ -989,6 +997,179 @@ class FailClosed(Clocked):
         self.assertFalse(sl.judge_proof(o, "abcdef1234", True, since=200)[0])
         self.assertTrue(sl.judge_proof(dict(o, sync_at=300), "abcdef1234", True, since=200)[0])
         self.assertFalse(sl.judge_proof(dict(o, sync_at=None), "abcdef1234", True, since=200)[0])
+
+
+class Robust(Clocked):
+    """11.1 fix: engine robustness — merge pinning, waits with deadlines, locks, redaction, PR block IO."""
+
+    def one(self, files=None):
+        self.repo("svc", files)
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        return self.scope("s1", [("svc", 1)])
+
+    def run_id(self):
+        return next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+
+    def test_push_after_ci_is_judged_before_merge(self):  # r1-05
+        self.one()
+        late = []
+
+        def push(slug, n):
+            if not late:
+                late.append(self.hotfix("svc", self.gh.prs[(slug, n)]["headRefName"], "a.txt", "line 29\n", "line 29 late\n"))
+        self.gh.before_merge = push
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertEqual(sum(1 for ln in self.out if ln == "staging svc #101 ci ok"), 2, self.out)
+
+    def test_unknown_merge_state_waits(self):  # r1-16
+        self.one()
+
+        class Flip(dict):
+            n = 0
+
+            def get(s, k, d=None):
+                s.n += 1
+                return "UNKNOWN" if s.n <= 3 else d
+        self.gh.mstate = Flip()
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+
+    def test_update_branch_that_never_catches_up_stops(self):  # r1-17
+        self.one()
+        made, calls = self.gh.pr_create, []
+
+        def pc(*a):
+            n = made(*a)
+            self.hotfix("svc", "staging", "a.txt", "line 0\n", "line 0 moved\n")
+            return n
+
+        def upd(slug, n):
+            calls.append(n)
+            if len(calls) > 40:
+                raise Crash("update loop has no deadline")
+        self.gh.pr_create, self.gh.update_branch = pc, upd
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("catching up with staging still pending", self.stop())
+
+    def test_failed_lock_release_is_a_stop(self):  # r1-14
+        self.one()
+        with mock.patch.object(sl, "lock_release", return_value=False):
+            self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("did not release", self.stop())
+        self.assertNotIn("DONE", " ".join(self.out))
+
+    def test_unlock_reports_failure_unknown_and_free(self):  # r1-15
+        w = self.repo("svc")
+        self.config({"svc": ""})
+        self.assertEqual(self.ship("unlock", "--config", self.cfg, "--force"), 0)
+        self.assertEqual(self.out[-1], "unlock svc: no lock")
+        self.assertEqual(self.ship("unlock", "--config", self.cfg, "--force", "nope"), 1)
+        self.assertIn("nope not in", self.out[-1])
+        sl.lock_take(sl.Git(w), "r", "alex", 1)
+        with mock.patch.object(sl, "lock_release", return_value=False):
+            self.assertEqual(self.ship("unlock", "--config", self.cfg, "--force"), 1)
+
+    def test_second_engine_on_a_run_refuses(self):  # r1-18
+        self.one()
+        self.gh.checks_of["org/svc"] = [{"name": "test", "state": "FAILURE", "run_id": "1"}]
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        rid = self.run_id()
+        import fcntl
+        held = open(os.path.join(self.t, "ship", "runs", rid, ".lock"), "a")
+        self.addCleanup(held.close)
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(self.ship("resume", rid), 1)
+        self.assertIn("another ship.py process", self.out[-1])
+
+    def test_credentials_are_redacted_and_run_dir_private(self):  # r1-19
+        e = Stop("fatal: https://x-access-token:ghp_" + "a" * 36 + "@github.com/o/r.git denied")
+        self.assertNotIn("ghp_", str(e))
+        self.assertNotIn("x-access-token", str(e))
+        self.one()
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        d = os.path.join(self.t, "ship", "runs", self.run_id())
+        self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
+
+    def test_prblock_writes_are_locked_and_atomic(self):  # r1-20
+        import threading
+        p = os.path.join(self.t, "progress.md")
+        with open(p, "w") as fh:
+            fh.write("# s\n")
+        ts = [threading.Thread(target=self.ship, args=("prblock", "add", p, "--repo", "svc", "--pr", str(i)))
+              for i in range(1, 13)]
+        with mock.patch.object(sl, "prblock_add", side_effect=lambda *a, _f=sl.prblock_add: (time.sleep(0.01),
+                                                                                            _f(*a))[1]):
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+        self.assertEqual(sorted(r["pr"] for r in sl.prblock_parse(open(p).read())[1]), list(range(1, 13)))
+        before = open(p).read()
+        with self.assertRaises(RuntimeError):
+            sl.prblock_edit(p, lambda t: (_ for _ in ()).throw(RuntimeError("killed")))
+        self.assertEqual(open(p).read(), before)
+
+    def test_prblock_on_a_missing_file_creates_nothing(self):  # r1-21
+        p = os.path.join(self.t, "typo", "progress.md")
+        os.makedirs(os.path.dirname(p))
+        self.assertEqual(self.ship("prblock", "add", p, "--repo", "svc", "--pr", "1"), 1)
+        self.assertFalse(os.path.exists(p))
+
+    def test_prblock_exit_codes(self):  # r1-22
+        p = os.path.join(self.t, "progress.md")
+        with open(p, "w") as fh:
+            fh.write(f"# s\n{sl.BLOCK_BEGIN}\n| Repo | PR |\n{sl.BLOCK_END}\n")
+        self.assertEqual(self.ship("prblock", "set", p, "--repo", "svc", "--pr", "1"), 2)
+        self.assertEqual(self.ship("prblock", "show", p), 1)
+        self.assertTrue(self.out[-1].startswith("STOP"))
+
+    def test_block_section_names_promote(self):  # r1-23
+        self.assertIn("`/promote`", sl.BLOCK_SECTION)
+        self.assertNotIn("/ship", sl.BLOCK_SECTION)
+
+    def test_publish_skips_a_level_the_repo_lacks(self):  # r1-24
+        self.repo("svc")
+        self.repo("lib")
+        self.config({"svc": "", "lib": ""}, levels=("develop", "staging"))
+        with open(self.cfg, "a") as fh:
+            fh.write('[repos.svc.levels.main]\ngating = ["test"]\n')
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.feature("lib", 2, [("c.txt", "", "pr2\n")])
+        p = self.scope("s1", [("svc", 1), ("lib", 2)])
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        cells = {r["repo"]: r["cells"] for r in sl.prblock_parse(open(p).read())[1]}
+        self.assertRegex(cells["svc"]["main"], r"^ok ")
+        self.assertEqual(cells["lib"]["main"], "")
+
+    def test_prod_token_file_cannot_stand_in_for_yes(self):  # r1-28
+        self.one()
+        self.answer = None
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        rid = self.run_id()
+        d = os.path.join(self.t, "ship", "runs", rid)
+        with open(os.path.join(d, "prod-token"), "w") as fh:
+            fh.write(json.load(open(os.path.join(d, "run.json")))["hash"])
+        self.assertEqual(self.ship("resume", rid), 1)
+        self.assertIn("needs Alex's yes", self.out[-1])
+
+    def test_failed_rerun_is_a_stop(self):  # r1-30
+        class G(sl.GitHub):
+            def gh(self, *a):
+                return 1, "", "HTTP 403"
+        with self.assertRaises(Stop):
+            G().rerun("o/r", "1")
+
+    def test_worktrees_are_removed_after_done(self):  # r1-31
+        self.one()
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertFalse(os.path.exists(os.path.join(self.t, "ship", "wt", self.run_id(), "svc")))
+
+    def test_dash_unit_reads_back_empty(self):  # r1-32
+        t = sl.prblock_add("# s\n", ["develop"], "svc", 1, "", "")
+        self.assertEqual(sl.prblock_parse(t)[1][0]["unit"], "")
+
+    def test_malformed_separator_is_rejected(self):  # r1-33
+        bad = f"{sl.BLOCK_BEGIN}\n| Repo | PR | Unit | Title | develop |\n|---|\n| svc | #12 | 1 | t | - |\n{sl.BLOCK_END}"
+        with self.assertRaises(ValueError):
+            sl.prblock_parse(bad)
 
 
 class HostRead(unittest.TestCase):

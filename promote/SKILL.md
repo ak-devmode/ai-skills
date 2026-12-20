@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.1.0
+version: 0.1.1
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -65,7 +65,7 @@ locked branch, held lock) is diagnosed per §4 before anything runs.
 ```
 PANE=$(~/Projects/ai-skills/scripts/herdr-pane.sh helper)
 herdr pane run "$PANE" "python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to <level> <scope>..."
-herdr pane wait-output "$PANE" --regex '^(DONE|STOP) ' --timeout 7200000
+herdr pane wait-output "$PANE" --regex '^(DONE|STOP)[ :]|^Traceback' --timeout 7200000
 herdr pane read "$PANE" --lines 60
 ```
 
@@ -86,7 +86,20 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 
 | STOP says | Fix |
 |---|---|
-| `needs #N … add scope S` | Add scope S to the run, or ship it first |
+| `it needs #N … add scope S` / `requires <module> <ver>, not on …` (go.mod) | Add the named scope to the run, or ship it first |
+| `tiers in ship.toml disagree with go.mod` | Fix `tiers` in ship.toml, then re-plan |
+| `has no PR block` | Run the printed `ship.py prblock add` lines (Alex confirms the PRs), then re-plan |
+| `driver-merge refused …` | The develop merge gate said no; fix what it names, then resume |
+| `needs Alex's yes on the engine's TTY` | Re-run in a herdr pane Alex can type into |
+| `prod merge declined` | Alex said no; nothing more to do unless Alex re-runs |
+| `… still pending after N min` | Check what is pending (CI, CD, mergeability, host); resume once it moves |
+| `deploy not proven within N min` | The host never showed the merge serving; check CD and the host, then resume |
+| `lock state unreadable` / `rulesets unreadable` / `required checks not fully readable` | gh access or an unmodelled ruleset; fix access or the ruleset model — never pass a guess |
+| `lock on <repo> did not release` | Run the printed `ship.py unlock … --force <repo>` |
+| `another ship.py process is driving this run` | Let the other process finish, or stop it first |
+| `CD workflow push trigger unreadable` / `cd_workflow … not readable` | Fix the workflow shape or `cd_workflow` in ship.toml |
+| `merge-tree … failed` | Install git >= 2.38 on this machine, then resume |
+| `Traceback` (no STOP line) | An engine bug: quote the last frames to Alex; do not resume blind |
 | `partly on <level>` | A PR landed by hand in part; Alex resolves the diff, then resume |
 | `heal would drop hotfix <sha>` | Merge that edge by hand keeping the hotfix, then resume |
 | `gating check(s) failed` | Read the failed run's log; fix on develop, re-plan |

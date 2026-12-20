@@ -30,7 +30,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ai-skills/plans/11-ship-skill-engine/scope.md
 **Last action:** CEO review done (2026-12-19) — scope amended, 11.4 added
-**Next action:** Alex re-approves finish table rev 3, then /plan-eng-review on scope.md
+**Next action:** supervise lanes 11.1 + 11.4 on homelab2026 (lane-signal watcher); then review panes, fetch-back, 11.1 task 1.6 dry runs
 **Open blockers:** None
 **Key files changed:** None yet
 
@@ -47,12 +47,15 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-19) Fleet promote workflow, refactor-pause and draft-skip CI rule deleted (11.3). Padma not driven by /ship.
 - (2026-12-19) CEO review (HOLD SCOPE) D26–D48: -m 1 picks from develop at every level; -X ours heal + hotfix containment; no CI skipping; per-package Go cache (11.4); TTY prod gate on intent hash; serving-colour + health deploy proof read just before/after CD; chatwoot wrapped; local runner cut. Report: artifacts/ceo-review-11.md.
 
+- (2026-12-20) Skill name = `/promote` (dir `promote/`), not `/ship`: Claude Code reserves `/ship` as a built-in and refuses to load a custom skill of that name ("Not loaded: a custom /ship", seen on homelab2026). Engine stays `scripts/ship.py`. Implementation call under Operating Contract rule 5.
+
 ---
 
 ## Progress Log
 
 | Date | Skill/Action | Status | Notes |
 |------|--------------|--------|-------|
+| 2026-12-20 | /concurrency | In progress | 11.1 (opus, homelab2026/int, herdr worktree concurrency/11-11.1) + 11.4 (sonnet, homelab2026/int, slot a4 concurrency/11-11.4) dispatched; box workspace "11 run", tab "11 lanes" |
 | 2026-12-19 | /plan-ceo-review | Done | HOLD SCOPE; 23 decisions; outside voice codex gpt-6.1-sol completed |
 | 2026-12-19 | /scope | Done | Scope created — engine + skill (11.1), live proof (11.2), retire fleet promote workflow (11.3) |
 

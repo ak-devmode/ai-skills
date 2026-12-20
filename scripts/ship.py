@@ -179,6 +179,7 @@ class Engine:
         os.chmod(self.dir, 0o700)  # 11.1-r1-19: script output and errors live here
         self.jpath = os.path.join(self.dir, "journal.jsonl")
         self.seen = set()
+        self.admin_merges = set()  # (level, repo, pr) merged with --admin: after_merge checks the base (11.1-r3-04)
         self.locks = {}
         self.dpath = os.path.join(self.dir, "deadlines.json")
         try:  # a resume keeps the first deadline of every wait (11.1-r2-13)
@@ -194,6 +195,8 @@ class Engine:
                 e = json.loads(ln)
                 if "line" in e:
                     self.seen.add(e["key"])
+                elif e.get("event") == "admin":
+                    self.admin_merges.add((e["level"], e["repo"], e["pr"]))
 
     # -- output + journal
     def journal(self, **e):
@@ -378,6 +381,7 @@ class Engine:
             self.build(repo, lv, head, todo)
             if g.run("rev-list", "--count", f"origin/{lv}..HEAD").strip() == "0":
                 return "done"  # every pick was net-empty: no PR GitHub would refuse (11.1-r2-10)
+            self.check_locks()  # every remote mutation re-checks ownership first (11.1-r3-06)
             n = self.gh.pr_create(rc["slug"], lv, head, f"ship: {', '.join(self.spec['scopes'])} -> {lv} ({run})",
                                   self.pr_body(repo, lv))
             pr = self.gh.pr_view(rc["slug"], n)
@@ -413,6 +417,7 @@ class Engine:
             g.run("merge", "-q", "--no-ff", "-m", f"ship: {prev} -> {lv} whole tip ({self.run_id})", f"origin/{prev}")
         for u in todo:
             self.emit(lv, repo, u["pr"], "pick", "ok" if pick(g, u, self.cfg, self.plan) else "n/a", ref=u["merge"])
+        self.check_locks()
         ok, err = g.push(f"HEAD:refs/heads/{head}")
         if not ok:
             raise Stop(f"push {repo} {head}: {sl.clip(err, 200)}")
@@ -428,6 +433,7 @@ class Engine:
         g = self.git(repo)
         g.fetch()
         if g.tip(f"origin/{lv}") and not g.ok("merge-base", "--is-ancestor", f"origin/{lv}", pr["headRefOid"]):
+            self.check_locks()
             self.gh.update_branch(rc["slug"], n)
             self.emit(lv, repo, n, "update", "ok", ref=g.tip(f"origin/{lv}"))
             return self.wait(("update", lv, repo, n), f"{repo} #{n} catching up with {lv}")  # 11.1-r1-17
@@ -444,7 +450,6 @@ class Engine:
                 return st
         if lv == self.cfg["ladder"][-1]:
             self.prod_gate()
-        self.check_locks()
         pr = self.gh.pr_view(rc["slug"], n)
         if pr["state"] == "MERGED":
             return self.after_merge(lv, repo, pr, kind)
@@ -452,6 +457,7 @@ class Engine:
             return "wait"
         admin = False
         if pr.get("mergeStateStatus") == "BEHIND":
+            self.check_locks()
             self.gh.update_branch(rc["slug"], n)
             self.emit(lv, repo, n, "update", "ok", ref=pr["headRefOid"])
             return self.wait(("update", lv, repo, n), f"{repo} #{n} catching up with {lv}")
@@ -461,6 +467,17 @@ class Engine:
             admin = self.admin_ok(lv, repo, pr)
         if not self.baseline(lv, repo, pr):
             return self.wait(("baseline", lv, repo, n), f"{repo} serving state before the merge")
+        if admin:  # --admin also bypasses strict freshness: re-read the base after the (long) baseline
+            g.fetch()  # and merge only a head that still contains it (11.1-r3-04)
+            base = g.tip(f"origin/{lv}")
+            if not base or not g.ok("merge-base", "--is-ancestor", base, judged):
+                self.check_locks()
+                self.gh.update_branch(rc["slug"], n)
+                self.emit(lv, repo, n, "update", "ok", ref=base or "")
+                return self.wait(("update", lv, repo, n), f"{repo} #{n} catching up with {lv}")
+            self.journal(event="admin", repo=repo, level=lv, pr=n, base=base, head=judged)
+            self.admin_merges.add((lv, repo, n))
+        self.check_locks()  # last, after the host read and the base re-read (11.1-r3-06)
         ok, err = self.gh.merge(rc["slug"], n, admin, judged)
         pr = self.gh.pr_view(rc["slug"], n)  # read back: a 502 can follow a merge that landed
         if pr["state"] != "MERGED" and pr["headRefOid"] != judged:
@@ -487,6 +504,7 @@ class Engine:
         tries = sum(1 for k in self.seen if f" {repo} #{n} rerun ok@{head}" in k)
         flake = any(re.search(s, log) for s in self.cfg["flake_signatures"])
         if flake and tries < 2 and all(r.get("run_id") for r in bad):
+            self.check_locks()
             for rid in sorted({r["run_id"] for r in bad}):
                 self.gh.rerun(rc["slug"], rid)
             self.emit(lv, repo, n, "rerun", "ok", ref=f"{head}#{tries + 1}")
@@ -505,6 +523,12 @@ class Engine:
         req, outside, why = rules_lib.protection(self.gh.gh, slug, lv, strict_ok=True)
         if req is None or outside:
             raise Stop(f"{repo} {lv}: {why or ', '.join(outside[:4])} — no --admin")
+        # ci() judged ship.toml's gating list; a check required since startup validation was never
+        # judged, and --admin would bypass it (11.1-r3-05)
+        ungated = sorted({c for c, _ in req} - set(gating(self.cfg, repo, lv) or []))
+        if ungated:
+            raise Stop(f"{repo} {lv}: required check(s) {', '.join(ungated[:6])} not in ship.toml gating — "
+                       "run ship.py init, then resume; no --admin")
         # --admin bypasses GitHub enforcing a required check's app binding, and ci() judged checks
         # by name only — so a check bound to an app needs a passing run FROM that app on the judged
         # head, and every run of that name passing (driver-merge's rule, 11.1-r2-02).
@@ -568,6 +592,13 @@ class Engine:
         self.done = getattr(self, "done", {})
         if kind == "promote":
             self.done[(lv, repo)] = sha
+        if (lv, repo, n) in self.admin_merges:  # the base moved between the re-read and GitHub's merge
+            g = self.git(repo)                  # (11.1-r3-04): the merged tree was never CI-judged
+            g.fetch()
+            if not g.ok("merge-base", "--is-ancestor", f"{sha}^1", f"{sha}^2"):
+                raise Stop(f"{repo} #{n} merged into {lv} with --admin as {sha[:10]}, but the {lv} base moved at "
+                           f"merge time ({g.run('rev-parse', f'{sha}^1').strip()[:10]} is not in the judged head) — "
+                           f"the merged tree was not CI-judged: check {lv} by hand before resuming")
         if self.proven(lv, repo, sha):
             return "done"
         g = self.git(repo)
@@ -637,9 +668,11 @@ class Engine:
                     raise Stop(f"{repo} heal {hi} -> {lo} does not merge even with -X ours: "
                                f"{sl.clip(p.stdout + p.stderr, 200)}")
             contain(g, f"origin/{lo}", f"origin/{hi}", "HEAD", f"origin/{self.cfg['ladder'][0]}")
+            self.check_locks()
             ok, err = g.push(f"HEAD:refs/heads/{head}")
             if not ok:
                 raise Stop(f"push {repo} {head}: {sl.clip(err, 200)}")
+            self.check_locks()
             n = self.gh.pr_create(rc["slug"], lo, head, f"ship: heal {hi} into {lo} ({self.run_id})",
                                   f"/ship run {self.run_id}: `merge -X ours {hi}` into {lo}; hotfix edits checked "
                                   "on the result tree.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")

@@ -367,7 +367,7 @@ class TestPin(RunnerTest):
         pins = mod.Pins()
         real, mod.tempfile.mkdtemp = mod.tempfile.mkdtemp, lambda **k: (_ for _ in ()).throw(PermissionError("no"))
         try:
-            path, pin, _, blocked = pins.resolve(self.svc, self.reviewed, "review 5.1-r2")
+            path, pin, blocked = pins.resolve(self.svc, self.reviewed, "review 5.1-r2")
         finally:
             mod.tempfile.mkdtemp = real
             pins.close()
@@ -389,66 +389,67 @@ class TestPin(RunnerTest):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertIsNone(self.pending("jr")["pin"])
 
-    def test_dep_dir_borrowed_only_when_lockfiles_match(self):
-        # the checkout's installed node_modules is lent to the pinned worktree when the lockfile
-        # at the pin is the one it was built from; otherwise rows under it are not run there
-        with open(os.path.join(self.svc, "sub", "package-lock.json"), "w") as fh:
-            fh.write("v1\n")
+    def test_deps_installed_fresh_at_the_pin(self):
+        # Alex 2026-12-21: a pinned worktree installs its own deps from the pin's lockfile, only
+        # for the directory a row runs under, once per run — never borrowed from the checkout,
+        # which may hold another lockfile's packages or link back into later source (r1-02, r2-01/03)
+        bin_dir = os.path.join(self.env.tmp.name, "bin")
+        os.makedirs(bin_dir)
+        calls = os.path.join(self.env.tmp.name, "calls")
+        with open(os.path.join(bin_dir, "pnpm"), "w") as fh:  # stands in for pnpm: records where it ran
+            fh.write(f"#!/bin/sh\necho \"$PWD\" >> {calls}\nmkdir -p node_modules\n"
+                     "git rev-parse HEAD > node_modules/installed-at\nexit ${FAKE_RC:-0}\n")
+        os.chmod(os.path.join(bin_dir, "pnpm"), 0o755)
+        with open(os.path.join(self.svc, "sub", "pnpm-lock.yaml"), "w") as fh:
+            fh.write("lock\n")
+        with open(os.path.join(self.svc, ".gitignore"), "w") as fh:
+            fh.write("node_modules/\n")
         git(self.svc, "add", "-A")
         git(self.svc, "commit", "-q", "-m", "lockfile")
         reviewed = git(self.svc, "rev-parse", "HEAD")
-        with open(os.path.join(self.svc, "sub", "after.txt"), "w") as fh:
-            fh.write("only after the reviewed head\n")
-        git(self.svc, "add", "-A")
-        git(self.svc, "commit", "-q", "-m", "later")
-        os.makedirs(os.path.join(self.svc, "sub", "node_modules", "dep"))
-        # a build output's node_modules, in a dir the pin does not track: skipped, never a crash
-        os.makedirs(os.path.join(self.svc, "sub", ".output", "server", "node_modules"))
-        with open(os.path.join(self.svc, ".gitignore"), "w") as fh:
-            fh.write("node_modules/\n.output/\n")
-        check = "test -f node_modules/dep/ok && echo LINKED"
-        open(os.path.join(self.svc, "sub", "node_modules", "dep", "ok"), "w").close()
-        link = os.path.join(self.svc, "sub", "node_modules", "@ws", "pkg")
-        venv_pth = os.path.join(self.svc, "sub", ".venv", "lib", "python3.12", "site-packages", "_e.pth")
-        # (name, lockfile, workspace link target or None, editable .venv, result, expected text)
-        cases = [("same lockfile", "v1\n", None, False, "pass", "LINKED"),
-                 ("lockfile differs", "v2\n", None, False, "inconclusive", "installed from other lockfiles"),
-                 ("workspace link re-pointed into the worktree", "v1\n", "sub", False, "pass", "WS-AT-PIN"),
-                 ("workspace package the head lacks", "v1\n", "sub/later-pkg", False, "inconclusive",
-                  "workspace packages the head lacks (@ws/pkg)"),
-                 ("editable install leads back", "v1\n", None, True, "inconclusive", "links back")]
-        check += "; test -f node_modules/@ws/pkg/after.txt || echo WS-AT-PIN"
-        for name, lock, workspace, editable, result, out in cases:
+        git(self.svc, "commit", "-q", "--allow-empty", "-m", "later")
+        os.makedirs(os.path.join(self.svc, "sub", "node_modules"))  # the checkout runs with deps here
+        read = "cat node_modules/installed-at"
+        # (name, rows, review head, FAKE_RC, extra setup, {check: (result, text in tail or reason)}, installs)
+        cases = [
+            ("installed at the pin, once", [row("a", read), row("b", read)], reviewed, "0", None,
+             {"a": ("pass", reviewed), "b": ("pass", reviewed)}, 1),
+            ("row outside the dep dir installs nothing", [row("root", "true", d=".")], reviewed, "0", None,
+             {"root": ("pass", "")}, 0),
+            ("install fails: not run", [row("a", read)], reviewed, "1", None,
+             {"a": ("inconclusive", "exited 1")}, 1),
+            ("checkout at the head: in place, no install", [row("a", "true")], None, "0", None,
+             {"a": ("pass", "")}, 0),
+            ("no installer for the lockfile", [row("a", "true")], reviewed, "0", "yarn",
+             {"a": ("inconclusive", "no installer for sub/yarn.lock")}, 0),
+        ]
+        for name, rows, head, rc, setup, want, installs in cases:
             with self.subTest(case=name):
-                with open(os.path.join(self.svc, "sub", "package-lock.json"), "w") as fh:
-                    fh.write(lock)
-                if os.path.lexists(link):
-                    os.remove(link)
-                if workspace:
-                    os.makedirs(os.path.join(self.svc, workspace), exist_ok=True)
-                    os.makedirs(os.path.dirname(link), exist_ok=True)
-                    os.symlink(os.path.join(self.svc, workspace), link)
-                if editable:
-                    os.makedirs(os.path.dirname(venv_pth), exist_ok=True)
-                    with open(venv_pth, "w") as fh:
-                        fh.write(os.path.realpath(self.svc) + "/sub\n")
-                    with open(os.path.join(self.svc, "sub", "uv.lock"), "w") as fh:
-                        fh.write("u\n")
-                    git(self.svc, "add", "sub/uv.lock")
-                    git(self.svc, "commit", "-q", "-m", "uv lock")
-                    reviewed = git(self.svc, "rev-parse", "HEAD")
-                    git(self.svc, "commit", "-q", "--allow-empty", "-m", "later again")
-                p = self.go([row("deps", check), row("root", "true", d=".")], reviewed)
-                rec = self.pending("deps")
-                self.assertEqual(rec["result"], result, p.stdout + p.stderr)
-                if result == "pass":
-                    self.assertIn(out, rec["output_tail"])
-                    self.assertIs(rec["dirty"], False)  # the lent link is not a change
-                else:
-                    self.assertIn(out, rec["reason"])
-                    self.assertEqual(self.pending("root")["result"], "pass")  # outside the dep dir: runs
-                self.assertTrue(os.path.isfile(os.path.join(self.svc, "sub", "node_modules", "dep", "ok")),
-                                "removing the worktree deleted the checkout's deps")
+                if os.path.exists(calls):
+                    os.remove(calls)
+                at = reviewed
+                if setup == "yarn":
+                    os.rename(os.path.join(self.svc, "sub", "pnpm-lock.yaml"), os.path.join(self.svc, "sub", "yarn.lock"))
+                    git(self.svc, "add", "-A")
+                    git(self.svc, "commit", "-q", "-m", "yarn")
+                    at = git(self.svc, "rev-parse", "HEAD")
+                    git(self.svc, "commit", "-q", "--allow-empty", "-m", "later still")
+                table = self.env.table(rows)
+                self.review_log(table, at if head else git(self.svc, "rev-parse", "HEAD"))
+                env = dict(os.environ, PATH=bin_dir + os.pathsep + os.environ["PATH"], FAKE_RC=rc)
+                run("verify-run.py", "run", "--table", table, "--log", self.env.priv_log, "--projects",
+                    self.env.projects, "--owner", "5.1", env=env)
+                for cid, (result, text) in want.items():
+                    rec = self.pending(cid)
+                    self.assertEqual(rec["result"], result, rec["reason"])
+                    self.assertIn(text, rec["output_tail"] if result == "pass" else rec["reason"])
+                n = len(open(calls).read().splitlines()) if os.path.exists(calls) else 0
+                self.assertEqual(n, installs)
+                if installs and rc == "0":
+                    self.assertEqual(self.pending("a")["pin"]["installed"], ["sub: pnpm install"])
+                    self.assertIs(self.pending("a")["dirty"], False)
+                self.assertFalse(os.path.exists(os.path.join(self.svc, "sub", "node_modules", "installed-at")),
+                                 "installed into the checkout, not the worktree")
                 self.assertEqual(self.worktrees(), 1)
 
 

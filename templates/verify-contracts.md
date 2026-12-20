@@ -199,18 +199,17 @@ head, or `null`; `source` names where it came from (`review <id>`, `--range`) or
 none (`unpinned: …`). `judge.py prepare` reads the diff up to the same head, so the judge and
 the runner see one unit's code; it stops (exit 3) when the head is not in the clone.
 
-An installed-dependency dir the worktree lacks (`node_modules`, `.venv`, up to three levels
-down, in a directory the head tracks a lockfile in) is lent from the checkout as a symlink when
-its lockfiles at the head match the checkout's working tree. Nothing borrowed may lead back
-into the checkout, which would run its later source: a dep dir whose top-level (or `@scope/`)
-entries include workspace-package symlinks into the checkout (pnpm/npm workspaces — wellmed-fe's
-`core`, `layers/*`) is lent as a *shadow*, a real dir in the worktree whose entries link to the
-checkout's, except each workspace link, re-pointed at the same package inside the worktree; a
-workspace package the head lacks, or an editable install's `.pth` or `direct_url.json` (.venv)
-naming the checkout, is not lent at all. Otherwise a row whose
-`cwd` sits under that dir's parent is not run: `inconclusive`, reason `deps differ` — install
-them in a checkout at the head and run the row there. Never a pass from deps built for other
-code. A pinned worktree is gone after the run: a row whose evidence is a file it writes must
+A pinned worktree installs its own deps, fresh from the head's lockfile (Alex 2026-12-21) —
+never borrowed from the checkout, whose installed dir may hold another lockfile's packages or
+link back into its later source (`.bin`, workspace packages, editable installs). Only for a row
+that needs them: the nearest directory from the row's `cwd` up to the worktree root whose
+lockfile the head tracks and whose checkout has that dep dir installed; once per directory per
+run. `pnpm-lock.yaml` → `pnpm install --frozen-lockfile --prefer-offline`, `package-lock.json` /
+`npm-shrinkwrap.json` → `npm ci --prefer-offline`, `uv.lock` → `uv sync --frozen`. pnpm and uv
+clone from their store (wellmed-fe: 6 s, ~0 MB of new disk); npm ci copies, removed with the
+worktree. A failed install, or a lockfile with no installer here (`yarn.lock`, `bun.lock`,
+`poetry.lock`), leaves the rows under it unrun: `inconclusive`, with the reason. `pin.installed`
+lists what ran. Go needs nothing: its module and build caches are global. A pinned worktree is gone after the run: a row whose evidence is a file it writes must
 write it outside the repo, and its §10 `next` line recreates the worktree at the pin.
 
 4.4 **`judged`** — one record per check the judge assessed: `check_id` · `judge` (§4.6) ·

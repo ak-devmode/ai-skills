@@ -29,7 +29,6 @@ Exit:   0 every runner row passed / recorded · 1 a row failed, or refused · 2 
 
 import argparse
 import datetime
-import glob
 import hashlib
 import json
 import os
@@ -145,89 +144,34 @@ def rejections(scope, unit):
 
 # ---------- §4.3a pinning: run at the head the unit was reviewed at --------------------
 
-# An installed-dependency dir, and the files that decide what it holds. A pinned worktree
-# borrows the checkout's dir only when every one of these is the same at the pinned head.
-DEP_DIRS = {"node_modules": ("package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml",
-                             "yarn.lock", "bun.lock", "bun.lockb"),
-            ".venv": ("pyproject.toml", "uv.lock", "poetry.lock", "requirements.txt")}
-DEP_DEPTH = 3
-
-
-def dep_dirs(root):
-    """Directories (relative to root) holding an installed-dependency dir, as (rel, name)."""
-    found = []
-    for d, subs, _ in os.walk(root):
-        rel = os.path.relpath(d, root)
-        depth = 0 if rel == "." else rel.count(os.sep) + 1
-        for name in DEP_DIRS:
-            if name in subs:
-                found.append(("" if rel == "." else rel, name))
-        subs[:] = [s for s in subs if s not in DEP_DIRS and s != ".git" and depth < DEP_DEPTH]
-    return found
-
-
-def entries(dep):
-    """A dep dir's top-level entries, a scoped package dir (`@scope/`) opened one level."""
-    out = []
-    for e in os.scandir(dep) if os.path.isdir(dep) else []:
-        if e.name.startswith("@") and e.is_dir(follow_symlinks=False):
-            out += [x.path for x in os.scandir(e.path)]
-        else:
-            out.append(e.path)
-    return out
-
-
-def links_back(dep, root):
-    """(workspace links, other paths) inside the installed-dependency dir `dep` that lead back
-    into the checkout `root` — deps that would run the checkout's later source, not the pinned
-    code. A workspace package's top-level symlink can be re-pointed into the pinned worktree
-    (shadow); an editable install's .pth or direct_url.json (.venv) cannot."""
-    root = os.path.realpath(root)
-    inside = lambda t: t == root or t.startswith(root + os.sep)  # noqa: E731
-    real_dep = os.path.realpath(dep)
-    links = [p for p in entries(dep) if os.path.islink(p) and inside(os.path.realpath(p))
-             and not os.path.realpath(p).startswith(real_dep + os.sep)]
-    other = []
-    for meta in glob.glob(os.path.join(dep, "lib", "python*", "site-packages", "*.pth")) + glob.glob(
-            os.path.join(dep, "lib", "python*", "site-packages", "*.dist-info", "direct_url.json")):
-        try:
-            with open(meta, encoding="utf-8", errors="replace") as fh:
-                if root in fh.read():
-                    other.append(meta)
-        except OSError:
-            other.append(meta)  # unreadable: cannot show it does not lead back, so it may
-    return links, other
-
-
-def shadow(dep, into, root, wt, links):
-    """Build `into` as the worktree's own dep dir: each entry a symlink to the checkout's, except
-    the workspace links, re-pointed at the same package inside the worktree. A workspace package
-    the pinned head does not have is returned instead of linked; nothing is built then."""
-    root, back = os.path.realpath(root), set(links)
-    targets = {p: os.path.join(wt, os.path.relpath(os.path.realpath(p), root)) for p in back}
-    missing = [os.path.relpath(p, dep) for p, t in targets.items() if not os.path.exists(t)]
-    if missing:
-        return missing
-    for p in entries(dep):
-        rel = os.path.relpath(p, dep)
-        os.makedirs(os.path.dirname(os.path.join(into, rel)), exist_ok=True)
-        os.symlink(targets.get(p, p), os.path.join(into, rel))
-    return []
+# How a pinned worktree gets its own installed deps (Alex 2026-12-21): installed fresh from
+# the pin's lockfile, never borrowed — a borrowed dir can hold another lockfile's packages or
+# link back into the checkout's later source (review adhoc r1-02, r2-01, r2-03). pnpm and uv
+# clone from their store (wellmed-fe: 6 s, ~0 MB); npm ci copies, and is removed with the run.
+# First match per directory wins; a lockfile with no installer here blocks the rows under it.
+INSTALLERS = (("pnpm-lock.yaml", "node_modules", ["pnpm", "install", "--frozen-lockfile", "--prefer-offline"]),
+              ("package-lock.json", "node_modules", ["npm", "ci", "--prefer-offline", "--no-audit", "--no-fund"]),
+              ("npm-shrinkwrap.json", "node_modules", ["npm", "ci", "--prefer-offline", "--no-audit", "--no-fund"]),
+              ("uv.lock", ".venv", ["uv", "sync", "--frozen"]))
+UNSUPPORTED = (("yarn.lock", "node_modules"), ("bun.lock", "node_modules"), ("bun.lockb", "node_modules"),
+               ("poetry.lock", ".venv"))
+INSTALL_TIMEOUT = 900
 
 
 class Pins:
     """Where each repo's rows run (§4.3a). A repo whose checkout HEAD is the unit's head runs
     in place; any other gets one detached worktree at that head, shared by every row pinned
     there and removed by close(). No head at all runs in place, marked unpinned; a head that
-    cannot be checked out blocks the row rather than run it on other code."""
+    cannot be checked out blocks the row rather than run it on other code. Deps are installed
+    in the worktree only for a directory a row runs under, once per run."""
 
     def __init__(self):
-        self.made, self.trees = {}, []
+        self.made, self.trees, self.installed = {}, [], {}
 
     def resolve(self, repo_path, want, source):
-        """(path to run in, pin record, {rel dir: why its deps are not usable}, block reason or None)."""
+        """(path to run in, pin record, block reason or None)."""
         if not want:
-            return repo_path, {"sha": None, "source": "unpinned: no review record names this repo"}, {}, None
+            return repo_path, {"sha": None, "source": "unpinned: no review record names this repo"}, None
         key = (repo_path, want)
         if key not in self.made:
             self.made[key] = self._resolve(repo_path, want, source)
@@ -237,57 +181,65 @@ class Pins:
         try:
             return self._provision(repo_path, want, source)
         except OSError as exc:
-            # a filesystem failure making the worktree or its deps blocks the row, never the run;
-            # a worktree already added is in self.trees and still removed by close()
+            # a filesystem failure making the worktree blocks the row, never the run; a worktree
+            # already added is in self.trees and still removed by close()
             pin = {"sha": None, "source": f"{source} head {want[:10]}: provisioning failed"}
-            return repo_path, pin, {}, f"not executable: provisioning a worktree at {want[:10]} failed ({exc})"
+            return repo_path, pin, f"not executable: provisioning a worktree at {want[:10]} failed ({exc})"
 
     def _provision(self, repo_path, want, source):
         rc, now_sha = git(repo_path, "rev-parse", "HEAD")
         ok, full = git(repo_path, "rev-parse", "--verify", "-q", f"{want}^{{commit}}")
         if rc != 0 or ok != 0:
             pin = {"sha": None, "source": f"{source} head {want[:10]} is not in this clone"}
-            return repo_path, pin, {}, (f"not executable: {source} head {want[:10]} is not in this clone — "
-                                        f"fetch it, then re-run")
+            return repo_path, pin, (f"not executable: {source} head {want[:10]} is not in this clone — "
+                                    f"fetch it, then re-run")
         if full == now_sha:
-            return repo_path, {"sha": full, "source": f"{source} (checkout already at it)"}, {}, None
+            return repo_path, {"sha": full, "source": f"{source} (checkout already at it)"}, None
         wt = tempfile.mkdtemp(prefix="verify-pin-")
         rc, err = git(repo_path, "worktree", "add", "--detach", "-q", wt, full)
         if rc != 0:
             os.rmdir(wt)
             pin = {"sha": None, "source": f"{source} head {full[:10]}: worktree failed"}
-            return repo_path, pin, {}, f"not executable: a worktree at {full[:10]} failed ({err[:160]})"
+            return repo_path, pin, f"not executable: a worktree at {full[:10]} failed ({err[:160]})"
         self.trees.append((repo_path, wt))  # removed by close() whatever happens next
-        differ, lent = {}, []
-        for rel, name in dep_dirs(repo_path):
-            files = [os.path.join(rel, f) for f in DEP_DIRS[name]]
-            # only a dir the pin tracks a lockfile in: a build output's node_modules
-            # (wellmed-fe core/.output/server) is not the project's deps
-            if not os.path.isdir(os.path.join(wt, rel)) or not any(
-                    git(repo_path, "cat-file", "-e", f"{full}:{f}")[0] == 0 for f in files):
-                continue
-            dep = os.path.join(repo_path, rel, name)
-            # the working tree's files — what the installed dir was built from — against the pin
-            if subprocess.run(["git", "-C", repo_path, "diff", "--quiet", full, "--", *files]).returncode != 0:
-                differ[rel or "."] = f"{name} was installed from other lockfiles"
-                continue
-            links, other = links_back(dep, repo_path)
-            if other:
-                differ[rel or "."] = f"{name} links back into the checkout ({os.path.relpath(other[0], repo_path)})"
-                continue
-            if links:
-                missing = shadow(dep, os.path.join(wt, rel, name), repo_path, wt, links)
-                if missing:
-                    differ[rel or "."] = f"{name} links to workspace packages the head lacks ({', '.join(missing)})"
-                    continue
-            else:
-                os.symlink(dep, os.path.join(wt, rel, name))
-            lent.append(os.path.join(rel, name))
-        pin = {"sha": full, "source": f"{source} (detached worktree)", "lent": lent}
-        return wt, pin, differ, None
+        return wt, {"sha": full, "source": f"{source} (detached worktree)", "repo_path": repo_path}, None
+
+    def deps(self, pin, wt, cwd):
+        """Install the deps a row at `cwd` uses: the nearest directory from cwd up to the worktree
+        root whose lockfile the pin tracks and whose checkout has that dep dir installed (it is a
+        project that is run with deps here). Returns a block reason, or None. Once per directory."""
+        repo_path = pin["repo_path"]
+        d = cwd
+        while True:
+            rel = os.path.relpath(d, wt)
+            rel = "" if rel == "." else rel
+            for lock, dep in UNSUPPORTED:
+                if os.path.isfile(os.path.join(d, lock)) and os.path.isdir(os.path.join(repo_path, rel, dep)):
+                    return f"not executable at pinned head {pin['sha'][:10]}: no installer for {rel or '.'}/{lock}"
+            for lock, dep, cmd in INSTALLERS:
+                if os.path.isfile(os.path.join(d, lock)) and os.path.isdir(os.path.join(repo_path, rel, dep)):
+                    key = (wt, rel)
+                    if key not in self.installed:
+                        self.installed[key] = self._install(cmd, d, rel, pin)
+                    return self.installed[key]
+            if os.path.normpath(d) == os.path.normpath(wt) or not d.startswith(wt):
+                return None
+            d = os.path.dirname(d)
+
+    def _install(self, cmd, d, rel, pin):
+        where = f"{rel or '.'} at pinned head {pin['sha'][:10]}"
+        try:
+            p = subprocess.run(cmd, cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                               timeout=INSTALL_TIMEOUT)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return f"not executable: `{' '.join(cmd)}` in {where} did not run ({exc})"
+        if p.returncode != 0:
+            tail = " / ".join((p.stdout or "").strip().splitlines()[-3:])[-400:]
+            return f"not executable: `{' '.join(cmd)}` in {where} exited {p.returncode} ({tail})"
+        pin.setdefault("installed", []).append(f"{rel or '.'}: {' '.join(cmd[:2])}")
+        return None
 
     def close(self):
-        # git removes the borrowed dep-dir symlinks, never what they point at
         for repo_path, wt in self.trees:
             rc, err = git(repo_path, "worktree", "remove", "--force", wt)
             if rc != 0:
@@ -295,10 +247,6 @@ class Pins:
                       f"git -C {repo_path} worktree remove --force {wt}", file=sys.stderr)
 
 
-def is_dirty(path, lent=()):
-    """Whether the checkout has changes, leaving out the dep-dir symlinks a pin lent it."""
-    rc, out = git(path, "status", "--porcelain")
-    return bool([ln for ln in out.splitlines() if ln[3:].rstrip("/") not in lent]) if rc == 0 else None
 
 
 def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None, head=(None, None)):
@@ -316,17 +264,21 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
            "deployed_version": None, "command": row["check"], "exit_code": None,
            "duration_s": 0, "output_sha256": None, "output_tail": None}
     repo_path = vl.repo_root(projects, row["repo"], scope)
-    differ, blocked = {}, None
+    blocked, pin = None, None
     if pins and not row["is_judge"] and os.path.isdir(repo_path):
-        run_path, rec["pin"], differ, blocked = pins.resolve(repo_path, *head)
+        run_path, pin, blocked = pins.resolve(repo_path, *head)
     else:
         run_path = repo_path
     cwd = os.path.normpath(os.path.join(run_path, row["dir"]))
     rec["cwd"] = cwd
+    if pin and pin.get("repo_path") and not blocked and os.path.isdir(cwd):
+        blocked = pins.deps(pin, run_path, cwd)  # deps installed at the pin, before dirty is read
+    if pin:
+        rec["pin"] = {k: (list(v) if isinstance(v, list) else v) for k, v in pin.items() if k != "repo_path"}
     rc, sha = git(run_path, "rev-parse", "HEAD") if os.path.isdir(run_path) else (1, "")
     if rc == 0:
         rec["sha"] = sha
-        rec["dirty"] = is_dirty(run_path, (rec["pin"] or {}).get("lent", ()))
+        rec["dirty"] = bool(git(run_path, "status", "--porcelain")[1])
     if row["is_judge"]:
         # the row's own unit, not the run's: an all-row run spans phases (review 7.1-r4-03)
         own = row["owner"].split("/")[0]
@@ -344,14 +296,6 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
     if rc != 0 or not os.path.isdir(cwd):
         rec.update(result="inconclusive",
                    reason=f"not executable: {'repo' if rc != 0 else 'dir'} missing or not a git repo ({cwd})")
-        return rec
-    # a row inside a dir whose installed deps were built from other lockfiles is not run at the pin
-    clash = sorted(f"{d}: {why}" for d, why in differ.items()
-                   if d == "." or os.path.commonpath([cwd, os.path.join(run_path, d)]) == os.path.join(run_path, d))
-    if clash:
-        rec.update(result="inconclusive",
-                   reason=f"not executable at pinned head {sha[:10]}: deps differ ({'; '.join(clash)}) — install "
-                          "them in a checkout at that SHA and run the row there")
         return rec
     env = dict(os.environ, **row["env"])
     t0 = datetime.datetime.now()

@@ -56,6 +56,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-20) 11.1 r6: DO NOT SHIP (r6-01 approval not pinned to the judged SHA; r6-02 relative PACKET_OUTBOX); backbone probe correct (landed by containment, heal keeps the fix). All findings since r4 sit in `ship.py sources` + approval.
 - (2026-12-20) Alex 67 A: the engine stops merging source PRs into develop; the /promote skill runs the driver-merge CLI per OPEN source PR, then hands develop→staging→main to the engine. End state unchanged (one command, starts at branch→develop). `ship.py sources` deleted.
 - (2026-12-20) Alex 68 A: develop merges go through driver-merge as today, incl. its narrow `--admin` (self-review only block). 64 A's no-`--admin` now covers the engine's staging/main merges only. Skill name stays `/promote` (Alex confirmed).
+- (2026-12-20) Alex 69: /promote invokes the built-in /ship on red source PRs, then merges with driver-merge; steward SKILL.md generated from ship.toml (11.2 Task 2.3b). /ship floor = Claude Code 2.1.333; MBA 2.1.296, box 2.1.332 — Alex upgrades.
 - (2026-12-20) 11.4: SHIP at review round 4 (0 findings); branch `concurrency/11-11.4` @ `dd54f67` fetched back to the MBA. `/verify 11.4` waits for 11.1 (finish-conditions.md lives on the 11.1 branch).
 
 ---

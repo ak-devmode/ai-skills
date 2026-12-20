@@ -385,6 +385,9 @@ class DriverMergeTest(unittest.TestCase):
             if cmd == "engine":  # `ship.py sources`' library entry: the pane's own registration decides
                 rc, text = dm.engine_merge(repo, 7, scope, "10.3", "squash", o.get("before_merge"))
                 print(text, end="")
+            elif cmd == "precheck":  # 11.1-r5-01: the gates before the reviewer App approves
+                rc, text = dm.engine_precheck(repo, 7, scope, "10.3")
+                print(text, end="")
             else:
                 rc = dm.main(argv)
         self.assertTrue(all("--blocking" in g for g in gates), gates)
@@ -421,6 +424,23 @@ class DriverMergeTest(unittest.TestCase):
         self.assertEqual(rc, dm.EXIT_REFUSED, out)
         self.assertIn("needs --admin, which /promote never uses", out)
         self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
+
+    def test_precheck_passes_a_review_only_block_and_never_merges(self):  # 11.1-r5-01
+        rc, out, calls, packets, events = self.run_case("precheck", {"herdr": "driver", "state": "BLOCKED"})
+        self.assertIs(rc, True, out)
+        self.assertIn("ELIGIBLE but for mergeability", out)
+        self.assertEqual(([c for c in calls if c[:2] == ("pr", "merge")], packets, events), ([], [], []))
+
+    def test_precheck_refuses_every_non_mergeability_gate_without_a_packet(self):  # 11.1-r5-01
+        for name, o, says in (("unregistered pane", {"herdr": "unregistered"}, "driver"),
+                              ("DO NOT SHIP", {"herdr": "driver", "verdict": "DO NOT SHIP"}, "verdict"),
+                              ("floor hit", {"herdr": "driver", "floor": True}, "floor")):
+            with self.subTest(name):
+                rc, out, calls, packets, events = self.run_case("precheck", dict(o, state="BLOCKED"))
+                self.assertIs(rc, False, out)
+                self.assertIn(f"REFUSED — {says}", out)
+                self.assertEqual((packets, events), ([], []))
+                self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
 
     def test_before_merge_runs_after_every_gate_and_its_raise_stops_the_merge(self):  # 11.1-r4-04
         class Lost(Exception):

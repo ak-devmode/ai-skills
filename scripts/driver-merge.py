@@ -731,6 +731,29 @@ def engine_merge(repo, pr, scope, unit, method, before_merge=None):
     return rc, buf.getvalue()
 
 
+def engine_precheck(repo, pr, scope, unit):
+    """Every gate `merge` runs except mergeability, with no side effects (no packet, no merge):
+    `ship.py sources` runs it before the reviewer App approves, so an approval is never issued
+    for a PR the gate would refuse — driver row, verdict, floor and CI-definition edits included
+    (11.1-r5-01). Mergeability is left out because a missing review is exactly what the approval
+    is for; engine_merge re-runs every gate after it. (ok, printed lines)."""
+    a = argparse.Namespace(cmd="check", repo=os.path.abspath(os.path.expanduser(repo)), pr=int(pr), scope=scope,
+                           unit=unit, driver=True, no_admin=True, method=None)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        try:
+            rows, facts = evaluate(a)
+        except Refuse as e:
+            print(f"driver-merge: precheck #{a.pr}: could not evaluate — {e}")
+            return False, buf.getvalue()
+        failed = [(n, d) for n, ok, d in rows if not ok and n != "mergeable"]
+        for name, ok, detail in rows:
+            print(f"  [{'ok' if ok else 'FAIL'}] {name}: {detail}")
+        print("precheck: " + ("ELIGIBLE but for mergeability" if not failed
+                              else "REFUSED — " + "; ".join(f"{n}: {d}" for n, d in failed)))
+    return not failed, buf.getvalue()
+
+
 def gate(a, before_merge=None):
     """Evaluate every condition, print the table and verdict, merge when eligible (cmd merge).
     `before_merge` runs after every condition and immediately before the merge."""

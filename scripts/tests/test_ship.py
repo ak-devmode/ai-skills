@@ -159,6 +159,10 @@ class FakeGH:
     def login(self):
         return "alex"
 
+    def develop_precheck(self, repo_path, pr, scope, unit):
+        self.calls.append(("precheck", pr))
+        return getattr(self, "precheck", (True, "precheck: ELIGIBLE but for mergeability"))
+
     def develop_merge(self, repo_path, pr, scope, unit, before_merge=None):
         self.dm_calls.append((repo_path, pr, git(repo_path, "rev-parse", "HEAD")))
         if before_merge:
@@ -1615,6 +1619,42 @@ class Sources(Fixture):
             self.assertEqual(self.sources(), 0, self.out)
         self.assertIn(("approve", "org/svc", 1), self.gh.calls)
         self.assertEqual(self.gh.prs[("org/svc", 1)]["state"], "MERGED")
+
+    def test_no_approval_is_issued_for_a_pr_the_gate_refuses(self):  # 11.1-r5-01
+        self.gh.mstate[("org/svc", 1)] = "BLOCKED"
+        self.gh.precheck = (False, "precheck: REFUSED — driver: not a registered driver pane")
+        with mock.patch.object(sl, "reviewer_token", lambda cfg, slug: "tok"):
+            self.assertEqual(self.sources(), 1, self.out)
+        self.assertIn("before any approval", self.stop())
+        self.assertIn(("precheck", 1), self.gh.calls)
+        self.assertNotIn(("approve", "org/svc", 1), self.gh.calls)
+        self.assertEqual(self.gh.dm_calls, [])
+
+    def test_driver_merge_packets_land_in_the_repos_outbox_not_the_worktree(self):  # 11.1-r5-02
+        seen = []
+        real = self.gh.develop_merge
+
+        def dm(path, *a, **k):
+            seen.append(os.environ.get("PACKET_OUTBOX"))
+            return real(path, *a, **k)
+        self.gh.develop_merge = dm
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PACKET_OUTBOX", None)
+            self.assertEqual(self.sources(), 0, self.out)
+            self.assertNotIn("PACKET_OUTBOX", os.environ, "restored after the run")
+        self.assertEqual(seen, [os.path.join(os.path.realpath(self.src["svc"]), ".decision-queue", "outbox")])
+
+    def test_a_repos_own_gh_account_is_checked(self):  # 11.1-r5-03
+        self.config({"svc": 'gh_account = "kalpa-bot"'})
+        self.assertEqual(self.sources(), 1, self.out)
+        self.assertIn("svc needs kalpa-bot", self.stop())
+        self.assertEqual(self.gh.dm_calls, [])
+
+    def test_an_owned_lock_that_does_not_release_is_a_stop(self):  # 11.1-r5-04
+        with mock.patch.object(sl, "lock_release", lambda g, oid: False):
+            self.assertEqual(self.sources(), 1, self.out)
+        self.assertIn("did not release", self.stop())
+        self.assertIn("ship.py unlock", self.stop())
 
     def test_nothing_open_is_a_no_op(self):
         self.gh.prs[("org/svc", 1)]["state"] = "MERGED"

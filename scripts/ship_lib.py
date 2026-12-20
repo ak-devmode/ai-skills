@@ -1055,6 +1055,16 @@ class GitHub:
         rows = self.checks(slug, n)
         return bool(rows) and all(r["state"] in ("SUCCESS", "SKIPPED", "NEUTRAL") for r in rows)
 
+    def develop_precheck(self, repo_path, pr, scope, unit):
+        """driver-merge's gates minus mergeability, side-effect free — run before the reviewer
+        App approves (11.1-r5-01). (ok, last line); a crash is a refusal (fail closed)."""
+        try:
+            ok, text = load_driver_merge().engine_precheck(repo_path, pr, scope, unit)
+        except Exception as e:
+            return False, f"driver-merge raised {type(e).__name__}: {clip(str(e), 200)}"
+        tail = (text or "").strip().splitlines()[-1:]
+        return bool(ok), (clip(tail[0], 300) if tail else "no output")
+
     def develop_merge(self, repo_path, pr, scope, unit, before_merge=None):
         """feature->develop through driver-merge.py's gates (D43) as a library call from
         `ship.py sources` in the registered driver pane: the driver row is the pane's own

@@ -1000,7 +1000,8 @@ def sources(cfg, gh, scopes, out, wait=60):
     `merge` does, the driver row included (11.1-r4-05), never --admin (D64). Under this command's
     own refs/ship/lock on each repo, each open PR-block row is fetched at its head, checked to be
     the head GitHub reports, gated in a disposable worktree at that head (11.1-r4-08), approved
-    by the reviewer identity when only a review blocks it, and merged with the lock re-read
+    by the reviewer identity only when a review is all that blocks it and driver-merge's other
+    gates already pass (11.1-r5-01), and merged with the lock re-read
     immediately before gh pr merge (11.1-r4-04). Exit 0 all merged, 1 STOP."""
     first = cfg["ladder"][0]
     pending = []
@@ -1015,13 +1016,18 @@ def sources(cfg, gh, scopes, out, wait=60):
     if not pending:
         out("sources: every PR-block row is merged")
         return 0
-    want = cfg.get("gh_account")
-    if want and gh.login() != want:
-        raise Stop(f"gh is not logged in as {want} — gh auth switch -u {want}")
-    run = "sources-" + time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
     repos = sorted({row["repo"] for _, row in pending})
+    login = None
+    for r in repos:  # Engine.preflight's rule: the repo's own account wins (11.1-r5-03)
+        want = cfg["repos"][r].get("gh_account") or cfg.get("gh_account")
+        if want:
+            login = gh.login() if login is None else login
+            if login != want:
+                raise Stop(f"gh is logged in as {login or 'nobody'}, {r} needs {want} — gh auth switch -u {want}")
+    run = "sources-" + time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
     gits = {r: sl.Git(cfg["repos"][r]["path"], cfg["push_timeout"]) for r in repos}
-    locks, wts = {}, []
+    locks, wts, stuck = {}, [], []
+    saved_outbox = os.environ.get("PACKET_OUTBOX")
 
     def check_locks():
         for r, oid in locks.items():
@@ -1044,7 +1050,14 @@ def sources(cfg, gh, scopes, out, wait=60):
             os.makedirs(os.path.dirname(wt), exist_ok=True)
             g.run("worktree", "add", "-q", "--detach", wt, head)
             wts.append((g, wt))
+            # driver-merge's packets and merged event land in the repo's own outbox, never in the
+            # disposable worktree removed below (11.1-r5-02)
+            os.environ["PACKET_OUTBOX"] = saved_outbox or os.path.join(
+                os.path.realpath(os.path.expanduser(rc["path"])), ".decision-queue", "outbox")
             if pr.get("mergeStateStatus") == "BLOCKED" and pr.get("reviewDecision") == "REVIEW_REQUIRED":
+                ok, why = gh.develop_precheck(wt, n, os.path.dirname(path), row["unit"])
+                if not ok:  # never approve what the gate refuses (11.1-r5-01)
+                    raise Stop(f"driver-merge refuses {row['repo']} #{n} before any approval: {why}")
                 token = sl.reviewer_token(cfg.get("reviewer") or {}, rc["slug"])
                 check_locks()
                 ok, err = gh.approve(rc["slug"], n, token)
@@ -1060,11 +1073,19 @@ def sources(cfg, gh, scopes, out, wait=60):
                 raise Stop(f"driver-merge refused {row['repo']} #{n}: {why}")
             out(f"sources {row['repo']} #{n} merged into {first}")
     finally:
+        if saved_outbox is None:
+            os.environ.pop("PACKET_OUTBOX", None)
+        else:
+            os.environ["PACKET_OUTBOX"] = saved_outbox
         for g, wt in wts:
             g.run("worktree", "remove", "--force", wt, check=False)
         for r, oid in locks.items():
             if not sl.lock_release(gits[r], oid) and sl.lock_read(gits[r])[0] == oid:  # still ours
+                stuck.append(r)
                 out(f"sources: the lock on {r} did not release — ship.py unlock --config {cfg['_path']} --force {r}")
+    if stuck:  # a held lock blocks the next `run`: never report success over it (11.1-r5-04)
+        raise Stop(f"merged, but this run's lock on {', '.join(stuck)} did not release — "
+                   f"ship.py unlock --config {cfg['_path']} --force {' '.join(stuck)}")
     return 0
 
 

@@ -90,6 +90,10 @@ CLASSIC_REVIEWS = {"url": str, "dismiss_stale_reviews": bool, "require_code_owne
                    "require_last_push_approval": bool, "required_approving_review_count": int,
                    "dismissal_restrictions": dict, "bypass_pull_request_allowances": dict}
 RULE_KEYS = {"type", "parameters", "ruleset_source_type", "ruleset_source", "ruleset_id"}
+# Rules GitHub sends with no parameters (absent, or null) that forbid only a force push or a branch
+# deletion: they neither gate a merge nor require a check, so they are inside the shape. Any other
+# parameterless type stays outside (Kalpa-Health's org rulesets, 11.1 driver item 6).
+BARE_RULES = {"non_fast_forward", "deletion"}
 # required_status_checks rule: strict policy must be present and false; do_not_enforce_on_create
 # only relaxes the rule when the branch is created, never a merge into it
 RULE_CHECKS = {"required_status_checks": list, "strict_required_status_checks_policy": bool,
@@ -186,6 +190,8 @@ def protection(gh, slug, base, strict_ok=False):
     for r in rules:
         kind = r.get("type") if isinstance(r, dict) else None
         params = r.get("parameters") if isinstance(r, dict) else None
+        if kind in BARE_RULES and params is None and not set(r) - RULE_KEYS:
+            continue
         if not isinstance(params, dict) or set(r) - RULE_KEYS:
             outside.append(f"ruleset {kind or 'rule'} not the modelled shape")
         elif kind == "required_status_checks":

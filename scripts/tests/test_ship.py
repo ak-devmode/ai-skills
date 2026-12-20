@@ -1247,6 +1247,27 @@ class FailClosed(Clocked):
         self.assertIsNone(req)
         self.assertTrue(why)
 
+    # gh api repos/kalpa-health/wellmed-assistant/rules/branches/develop, 2026-12-20: the org's
+    # non_fast_forward and deletion rules carry no parameters at all (driver item 6)
+    LIVE_KALPA_RULES = json.loads("""[{"type":"required_status_checks","parameters":{"strict_required_status_checks_policy":true,"do_not_enforce_on_create":false,"required_status_checks":[{"context":"ci / Lint","integration_id":15368},{"context":"ci / Unit Test","integration_id":15368},{"context":"ci / govulncheck","integration_id":15368},{"context":"gitleaks / Gitleaks","integration_id":15368}]},"ruleset_source_type":"Organization","ruleset_source":"Kalpa-Health","ruleset_id":26825895},{"type":"pull_request","parameters":{"required_approving_review_count":1,"dismiss_stale_reviews_on_push":false,"required_reviewers":[],"require_code_owner_review":true,"require_last_push_approval":false,"required_review_thread_resolution":false,"require_extra_approval_for_unattributed_changes":true,"allowed_merge_methods":["merge","squash","rebase"]},"ruleset_source_type":"Organization","ruleset_source":"Kalpa-Health","ruleset_id":26825890},{"type":"non_fast_forward","ruleset_source_type":"Organization","ruleset_source":"Kalpa-Health","ruleset_id":20640804},{"type":"deletion","ruleset_source_type":"Organization","ruleset_source":"Kalpa-Health","ruleset_id":20640804}]""")
+
+    def test_parameterless_non_fast_forward_and_deletion_rules_are_modelled(self):  # driver item 6
+        slug = "Kalpa-Health/wellmed-assistant"
+        self.gh.rules[(slug, "develop")] = (None, self.LIVE_KALPA_RULES)
+        req, why = ship.rules_lib.required_contexts(self.gh.gh, slug, "develop")
+        self.assertEqual((req, why), (["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"], ""))
+        _, outside, _ = ship.rules_lib.protection(self.gh.gh, slug, "develop", strict_ok=True)
+        self.assertEqual([o for o in outside if "non_fast_forward" in o or "deletion" in o], [],
+                         "neither rule is outside the --admin allowlist")
+        for r in ({"type": "non_fast_forward", "parameters": None}, {"type": "deletion", "parameters": None}):
+            self.gh.rules[(slug, "develop")] = (None, self.LIVE_KALPA_RULES[:2] + [dict(r, ruleset_id=1)])
+            self.assertEqual(ship.rules_lib.required_contexts(self.gh.gh, slug, "develop")[1], "", r)
+        for r in ({"type": "creation"}, {"type": "update", "parameters": None}, {"type": "mystery"},
+                  {"type": "deletion", "parameters": None, "extra": 1}):  # any other parameterless rule stays outside
+            self.gh.rules[(slug, "develop")] = (None, self.LIVE_KALPA_RULES[:2] + [r])
+            _, outside, _ = ship.rules_lib.protection(self.gh.gh, slug, "develop", strict_ok=True)
+            self.assertTrue([o for o in outside if r["type"] in o], r)
+
     def test_no_serving_read_after_cd_waits_then_stops(self):  # r1-34
         self.cd_repo()
         self.feature("svc", 1, [("b.txt", "", "pr1\n")])

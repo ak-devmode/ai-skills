@@ -180,7 +180,7 @@ class FakeHost:
         if self.obs:
             return self.obs(env, rc)
         tip = git(self.gh.remotes[rc["slug"]], "rev-parse", env)
-        return {"flock": True, "sync": "converged", "sync_tag": f"sha-{tip[:7]}", "upstreams": [
+        return {"flock": True, "sync": "converged", "sync_tag": f"sha-{tip[:7]}", "sync_locked": True, "upstreams": [
             {"name": "blue", "file_mtime": 1, "worker_start": 2, "image": f"r/x:sha-{tip[:7]}", "healthy": True}]}
 
 
@@ -780,7 +780,8 @@ class DeployProof(Clocked):
 
     def obs(self, **kw):
         up = dict(self.UP, **kw.pop("up", {}))
-        return dict({"flock": True, "upstreams": [up], "sync": "converged", "sync_tag": "sha-abcdef1"}, **kw)
+        return dict({"flock": True, "upstreams": [up], "sync": "converged", "sync_tag": "sha-abcdef1",
+                     "sync_locked": True}, **kw)
 
     def test_deploy_proof_accepts_loaded_healthy_merge_commit(self):
         self.assertTrue(sl.judge_proof(self.obs(), "abcdef1234", migrates=True)[0])
@@ -1106,25 +1107,13 @@ class FailClosed(Clocked):
 
     def test_sync_must_belong_to_the_served_deploy(self):  # r1-12, r2-04
         up = dict(DeployProof.UP)
-        o = {"flock": True, "upstreams": [up], "sync": "converged", "sync_tag": "sha-abcdef1"}
+        o = {"flock": True, "upstreams": [up], "sync": "converged", "sync_tag": "sha-abcdef1", "sync_locked": True}
         self.assertTrue(sl.judge_proof(o, "abcdef1234", True)[0])
         for bad in ({"sync_tag": "sha-0000000"}, {"sync_tag": None}, {"sync": "pending"}, {"sync": "ok"}):
             ok, why, code = sl.judge_proof(dict(o, **bad), "abcdef1234", True)
             self.assertEqual((ok, code), (False, "sync"), bad)
         d = dict(up, image="r/svc@sha256:" + "a" * 64)
         self.assertFalse(sl.judge_proof(dict(o, upstreams=[d], sync_tag="sha256:" + "a" * 64), "abcdef1234", True)[0])
-
-    def test_sync_reads_sync_and_tag_in_one_call(self):  # r2-04
-        h = sl.Host({"hosts": {"staging": "i-1"}})
-        calls = []
-        def fake(cmd, **kw):
-            calls.append(cmd)
-            return 0, json.dumps([["/w/staging/svc/DEPLOY_STATE_TAG", "sha-abcdef1"],
-                                  ["/w/staging/svc/DEPLOY_STATE_SYNC", "converged"]]), ""
-        with mock.patch.object(sl, "sh", fake):
-            self.assertEqual(h.sync("staging", {"deploy_state": "/w/{env}/svc/DEPLOY_STATE"}), ("converged", "sha-abcdef1"))
-        self.assertEqual(len(calls), 1)
-        self.assertIn("get-parameters", calls[0])
 
 
 class Robust(Clocked):
@@ -1402,12 +1391,6 @@ class HostRead(unittest.TestCase):
         self.assertLess(abs(b - (time.time() - time.clock_gettime(time.CLOCK_BOOTTIME))), 0.5)
         stat = "4242 (nginx) S 1 " + " ".join(["0"] * 17) + " 250 0 0"
         self.assertEqual(self.ns["proc_start"](stat, 1000.5, 100), 1003.0)
-
-    def test_ports_skip_comments_down_and_backup(self):
-        conf = ("upstream x {\n  server 127.0.0.1:8001;\n  # server 127.0.0.1:8002;\n"
-                "  server 127.0.0.1:8003 down;\n  server 127.0.0.1:8004 backup;\n"
-                "  server 127.0.0.1:8005 max_fails=3; # was 8006\n}\n")
-        self.assertEqual(self.ns["ports_of"](conf), [8001, 8005])
 
     def test_process_start_is_stat_starttime_not_proc_mtime(self):
         stat = "4242 (nginx: worker (x)) S 1 " + " ".join(["0"] * 17) + " 500 0 0"

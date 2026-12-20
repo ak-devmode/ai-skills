@@ -516,13 +516,16 @@ def deploy_expected(filters, branch, files):
 def judge_proof(obs, merge_sha, migrates):
     """(ok, reason, code) for a serving-state observation:
       {"flock": bool, "upstreams": [{"name", "port", "file_mtime", "worker_start", "images",
-       "healthy"}], "sync": str|None, "sync_tag": str|None}
+       "healthy"}], "sync": str|None, "sync_tag": str|None, "sync_locked": bool}
     Proven only when read under the nginx-edit flock, every upstream's file is loaded (the
     oldest live nginx worker started after the file's mtime), and exactly one container behind
     its port runs the merge commit's `sha-<7>` tag and is healthy; a migrating service also needs
     DEPLOY_STATE_SYNC `converged` with DEPLOY_STATE_TAG naming the image being served. The deploy
     resets SYNC to `pending` before it starts and writes TAG once per deploy, so a TAG that matches
-    the served image binds the SYNC to the deploy that put it there (11.1-r2-04). code (11.1-r1-09)
+    the served image binds the SYNC to the deploy that put it there (11.1-r2-04) — but only when
+    the pair was read on the host under the deploy's per-service lock (`sync_locked`), which the
+    deploy holds across its whole SYNC -> TAG -> SYNC sequence; any other pair is unbound
+    evidence and refused (11.1-r3-02). code (11.1-r1-09)
     names what is missing:
     flock | mid-swap | image | unhealthy | sync | none — the engine waits on every one until its
     deadline and only then STOPs; `image` may also be a later deploy that superseded this one."""
@@ -544,6 +547,8 @@ def judge_proof(obs, merge_sha, migrates):
         if not u.get("healthy"):
             return False, f"upstream {u.get('name')} ({want}) fails its health check", "unhealthy"
     if migrates:
+        if obs.get("sync_locked") is not True:
+            return False, "DEPLOY_STATE not read under the deploy's per-service lock (unbound evidence)", "sync"
         if obs.get("sync") != "converged":
             return False, f"DEPLOY_STATE_SYNC is {obs.get('sync') or 'unread'}, not converged (tenant migration sync)", \
                 "sync"
@@ -558,17 +563,100 @@ def judge_proof(obs, merge_sha, migrates):
 # JSON object. Process start is /proc/<pid>/stat starttime (field 22) + btime, never the
 # /proc/<pid> inode mtime; draining (`shutting down`) workers are not the serving config.
 HOST_PY = r"""
-import glob, json, os, re, subprocess, sys, time, urllib.request
+import glob, json, os, re, shlex, subprocess, sys, time, urllib.request
 
 
-def ports_of(conf):
-    out = []
-    for ln in conf.splitlines():
-        ln = ln.split("#", 1)[0]
-        m = re.match(r"\s*server\s+(\S+):(\d+)(?=[\s;])([^;]*);", ln)
-        if m and not re.search(r"\b(down|backup)\b", m.group(3)):
-            out.append(int(m.group(2)))
+def tokens(conf):
+    # nginx's lexer, reduced: [(kind, text)], kind "p" for { } ; and "w" for a word. Quoted strings
+    # are one word, `${var}` stays inside its word, `#` opens a comment only at a token start.
+    # Anything it cannot close raises ValueError: never a partial inventory (11.1-r3-03).
+    out, i, n = [], 0, len(conf)
+    while i < n:
+        c = conf[i]
+        if c.isspace():
+            i += 1
+        elif c == "#":
+            j = conf.find("\n", i)
+            i = n if j < 0 else j
+        elif c in "{};":
+            out.append(("p", c))
+            i += 1
+        elif c in "\"'":
+            j = i + 1
+            while j < n and conf[j] != c:
+                j += 2 if conf[j] == "\\" else 1
+            if j >= n:
+                raise ValueError(f"unterminated quote at offset {i}")
+            out.append(("w", conf[i + 1:j]))
+            i = j + 1
+        else:
+            j = i
+            while j < n and not conf[j].isspace() and conf[j] not in "{};":
+                if conf.startswith("${", j):
+                    k = conf.find("}", j)
+                    if k < 0:
+                        raise ValueError(f"unterminated ${{ at offset {j}")
+                    j = k + 1
+                else:
+                    j += 2 if conf[j] == "\\" else 1
+            out.append(("w", conf[i:j]))
+            i = j
     return out
+
+
+def servers_of(conf, default):
+    # [(upstream, port)] of every active `server host:port` directive: inside `upstream NAME {}`,
+    # or at top level of an include file (named `default`, the file's basename). A server
+    # directive anywhere else, one whose address is not host:port, or unbalanced braces raise
+    # ValueError. `down` and `backup` servers do not serve.
+    stack, stmt, out = [], [], []
+    for kind, t in tokens(conf):
+        if kind == "w":
+            stmt.append(t)
+        elif t == ";":
+            if stmt and stmt[0] == "server":
+                where = stack[-1] if stack else ("upstream", default)
+                if where[0] != "upstream":
+                    raise ValueError(f"server {' '.join(stmt[1:2])} inside `{where[1]}`, not an upstream block")
+                m = re.fullmatch(r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9_.-]+):(\d+)", stmt[1] if len(stmt) > 1 else "")
+                if not m:
+                    raise ValueError(f"server {' '.join(stmt[1:2]) or '(none)'} in {where[1]}: not host:port")
+                if not {"down", "backup"} & set(stmt[2:]):
+                    out.append((where[1], int(m.group(1))))
+            stmt = []
+        elif t == "{":
+            stack.append(("upstream", stmt[1]) if stmt[:1] == ["upstream"] and len(stmt) == 2
+                         else ("block", " ".join(stmt) or "{"))
+            stmt = []
+        else:
+            if stmt or not stack:
+                raise ValueError("unbalanced `}`")
+            stack.pop()
+    if stack or stmt:
+        raise ValueError("unterminated block or directive at end of file")
+    return out
+
+
+def probe(port, how):
+    if how == "grpc":
+        return subprocess.run(["grpc_health_probe", f"-addr=127.0.0.1:{port}"], capture_output=True).returncode == 0
+    try:
+        return urllib.request.urlopen(f"http://127.0.0.1:{port}{how}", timeout=5).status == 200
+    except Exception:
+        return False
+
+
+def read_sync(names, region):
+    # DEPLOY_STATE_SYNC and _TAG in ONE call, on the host, while the script holds the deploy's
+    # per-service lock shared — production-deploy.sh writes both under it exclusively (11.1-r3-02)
+    cmd = ("aws ssm get-parameters --names " + " ".join(shlex.quote(x) for x in names)
+           + " --query 'Parameters[].[Name,Value]' --output json"
+           + (" --region " + shlex.quote(region) if region else ""))
+    try:
+        got = dict(json.loads(sh(cmd) or "[]"))
+    except (ValueError, TypeError):
+        return None, None
+    return (got.get(names[0]) or None), (got.get(names[1]) or None)
 
 
 def proc_start(stat, btime, hz):
@@ -620,30 +708,48 @@ def main(a):
             procs[w] = (read(f"/proc/{w}/cmdline").replace("\0", " "), proc_start(stat, btime, hz))
     wstart = serving_since(procs)
     ps = sh("docker ps --format '{{.Image}}|{{.Ports}}'").splitlines()
-    ups = []
-    for f in glob.glob(a["conf"]):
+    health = a["health"]  # one probe for every upstream, or {upstream: "grpc" | "/path"} (11.1-r3-08)
+    files = sorted(glob.glob(a["conf"]))
+    if not files:
+        raise ValueError(f"upstream_conf {a['conf']} matches no file")
+    found = []
+    for f in files:
         with open(f) as fh:  # unreadable upstream config aborts the read, never "no ports" (11.1-r2-05)
             conf = fh.read()
-        for port in ports_of(conf):
-            imgs = images_on(ps, port)
-            if a["health"] == "grpc":
-                ok = subprocess.run(["grpc_health_probe", f"-addr=127.0.0.1:{port}"],
-                                    capture_output=True).returncode == 0
-            else:
-                try:
-                    ok = urllib.request.urlopen(f"http://127.0.0.1:{port}{a['health']}", timeout=5).status == 200
-                except Exception:
-                    ok = False
-            ups.append({"name": f"{os.path.basename(f)}:{port}", "port": port, "file_mtime": os.stat(f).st_mtime,
-                        "worker_start": wstart, "images": imgs, "healthy": ok})
-    print(json.dumps({"flock": True, "upstreams": ups}))
+        found += [(f, name, port) for name, port in servers_of(conf, os.path.basename(f))]
+    if isinstance(health, dict):  # the table selects: legacy nginx.conf holds other services' upstreams
+        missing = sorted(u for u in health if not any(nm == u for _, nm, _ in found))
+        if missing:
+            raise ValueError(f"no active server for upstream(s) {', '.join(missing)} in {a['conf']}")
+        found = [x for x in found if x[1] in health]
+    if not found:
+        raise ValueError(f"no active upstream server in {a['conf']}")
+    ups = []
+    for f, name, port in found:
+        ups.append({"name": f"{name}:{port}", "port": port, "file_mtime": os.stat(f).st_mtime,
+                    "worker_start": wstart, "images": images_on(ps, port),
+                    "healthy": probe(port, health[name] if isinstance(health, dict) else health)})
+    obs = {"flock": True, "upstreams": ups}
+    if a.get("sync"):  # present only when the script holds the deploy's per-service lock
+        obs["sync"], obs["sync_tag"] = read_sync(a["sync"]["names"], a["sync"].get("region"))
+        obs["sync_locked"] = True
+    print(json.dumps(obs))
 
 
 if __name__ == "__main__":
-    main(json.loads(sys.argv[1]))
+    try:
+        main(json.loads(sys.argv[1]))
+    except (OSError, ValueError) as e:  # an incomplete read is an error, never a partial inventory
+        print(json.dumps({"error": f"{type(e).__name__}: {e}"}))
 """
 
-HOST_SCRIPT = """exec 9>__LOCK__
+# The deploy takes its per-service lock, then nginx-edit; this read takes them in the same order
+# (the first shared), so it never deadlocks a deploy and never sees one half-written (11.1-r3-02).
+DEPLOY_LOCK = """exec 8>__DLOCK__
+flock -s -w 300 8 || { echo '{"flock": false}'; exit 0; }
+"""
+
+HOST_SCRIPT = """__DEPLOY_LOCK__exec 9>__LOCK__
 flock -w 120 9 || { echo '{"flock": false}'; exit 0; }
 python3 - __ARGS__ <<'SHIP_PY'
 __PY__
@@ -681,7 +787,17 @@ class Host:
             raise Stop(f"no deploy host for {env} in ship.toml [deploy.hosts]")
         args = {"pidfile": self.cfg.get("nginx_pid", "/run/nginx.pid"), "conf": repo_cfg.get("upstream_conf", ""),
                 "health": repo_cfg.get("health", "/health")}
-        script = (HOST_SCRIPT.replace("__LOCK__", shlex.quote(self.cfg.get("flock", "/var/lock/nginx-edit.lock")))
+        dlock = ""
+        prefix, lock = repo_cfg.get("deploy_state"), repo_cfg.get("deploy_lock")
+        if repo_cfg.get("migrates") and not (prefix and lock):
+            raise Stop("a migrating repo needs deploy_state and deploy_lock in ship.toml [repos.<name>] — "
+                       "SYNC/TAG are only evidence read under the deploy's own lock (11.1-r3-02)")
+        if prefix and lock:
+            args["sync"] = {"names": [f"{prefix.format(env=env)}_{k}" for k in ("SYNC", "TAG")],
+                            "region": self.cfg.get("region")}
+            dlock = DEPLOY_LOCK.replace("__DLOCK__", shlex.quote(lock))
+        script = (HOST_SCRIPT.replace("__DEPLOY_LOCK__", dlock)
+                  .replace("__LOCK__", shlex.quote(self.cfg.get("flock", "/var/lock/nginx-edit.lock")))
                   .replace("__ARGS__", shlex.quote(json.dumps(args))).replace("__PY__", HOST_PY.strip("\n")))
         rc, cid, err = sh(["aws", "ssm", "send-command", "--instance-ids", host, "--document-name",
                            "AWS-RunShellScript", "--parameters", json.dumps({"commands": [script]}),
@@ -701,25 +817,11 @@ class Host:
                         raise Stop(f"serving read on {host} returned no JSON ({status})") from None
                     if not isinstance(obs, dict):
                         raise Stop(f"serving read on {host} returned {clip(text, -80)!r} ({status})")
-                    obs["sync"], obs["sync_tag"] = self.sync(env, repo_cfg)
+                    if obs.get("error"):
+                        raise Stop(f"serving read on {host}: {clip(str(obs['error']), 300)} — fix upstream_conf / "
+                                   "health in ship.toml [repos.<name>]")
                     return obs
         raise Stop(f"serving read on {host} did not finish")
-
-    def sync(self, env, repo_cfg):
-        """(DEPLOY_STATE_SYNC, DEPLOY_STATE_TAG) read in ONE get-parameters call, or (None, None).
-        `deploy_state` is production-deploy.sh's SSM prefix, e.g. /wellmed/{env}/svc/DEPLOY_STATE;
-        it writes `<prefix>_SYNC` (pending|converged|failed|...) and `<prefix>_TAG` per deploy."""
-        prefix = repo_cfg.get("deploy_state")
-        if not prefix:
-            return None, None
-        names = [f"{prefix.format(env=env)}_{k}" for k in ("SYNC", "TAG")]
-        rc, out, _ = sh(["aws", "ssm", "get-parameters", "--names", *names, "--query",
-                         "Parameters[].[Name,Value]", "--output", "json"])
-        try:
-            got = dict(json.loads(out)) if rc == 0 else {}
-        except (ValueError, TypeError):
-            return None, None
-        return (got.get(names[0]) or None), (got.get(names[1]) or None)
 
 
 def _epoch(v):

@@ -9,7 +9,9 @@ place a test reaches inside the script.
 import io
 import json
 import os
+import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -332,6 +334,7 @@ class TestPin(RunnerTest):
         self.assertEqual(recs["b"]["sha"], self.later)
         self.assertIn("B=" + "a" * 40, recs["a"]["output_tail"])
         self.assertIn("B=" + self.reviewed, recs["b"]["output_tail"])
+        self.assertEqual((recs["a"]["env"]["VERIFY_UNIT"], recs["b"]["env"]["VERIFY_UNIT"]), ("5.1", "5.2"))
 
     def test_dirty_is_read_not_assumed(self):
         # a row that changes a tracked file leaves the next row's checkout dirty (review adhoc-06)
@@ -340,12 +343,36 @@ class TestPin(RunnerTest):
         self.assertIs(self.pending("write")["dirty"], False)
         self.assertIs(self.pending("after")["dirty"], True)
 
-    def test_retry_line_recreates_the_pin(self):
-        # the run's worktree is gone by the time anyone reads the failure (review adhoc-05)
-        p = self.go([row("bad", "exit 1")], self.reviewed)
+    def test_retry_line_reruns_the_runner_at_the_pin(self):
+        # the run's worktree is gone by the time anyone reads the failure: the next line re-runs
+        # the runner pinned by --range, rebuilding worktree, deps and env (review adhoc-05, r2-06)
+        table = self.env.table([row("bad", "test \"$VERIFY_BASE\" = BASE-OK")])
+        self.review_log(table, self.reviewed)
+        with open(os.path.join(os.path.dirname(table), "closeout-prep.md"), "w") as fh:
+            fh.write(f"- base: 5.1 svc {self.reviewed}\n")
+        p = run("verify-run.py", "run", "--table", table, "--log", self.env.priv_log, "--projects",
+                self.env.projects, "--owner", "5.1")
         self.assertEqual(p.returncode, 1)
-        self.assertIn(f"worktree add --detach /tmp/pin-{self.reviewed[:10]} {self.reviewed} && "
-                      f"cd /tmp/pin-{self.reviewed[:10]}/sub && exit 1", p.stdout)
+        line = [ln for ln in p.stdout.splitlines() if "next" in ln and "verify-run.py" in ln][0]
+        self.assertIn(f"--range svc={self.reviewed}..{self.reviewed}", line)
+        argv = shlex.split(line.split("·", 1)[1])
+        again = subprocess.run([sys.executable, *argv], capture_output=True, text=True)
+        self.assertEqual(again.returncode, 1, again.stdout + again.stderr)
+        rec = self.pending("bad")
+        self.assertEqual((rec["sha"], rec["env"]["VERIFY_BASE"]), (self.reviewed, self.reviewed))
+
+    def test_provisioning_error_blocks_the_row_not_the_run(self):
+        # an OSError making the worktree is a blocked row, never an aborted run (review r2-05)
+        mod = load("verify-run.py")
+        pins = mod.Pins()
+        real, mod.tempfile.mkdtemp = mod.tempfile.mkdtemp, lambda **k: (_ for _ in ()).throw(PermissionError("no"))
+        try:
+            path, pin, _, blocked = pins.resolve(self.svc, self.reviewed, "review 5.1-r2")
+        finally:
+            mod.tempfile.mkdtemp = real
+            pins.close()
+        self.assertEqual((path, pin["sha"]), (self.svc, None))
+        self.assertIn("provisioning a worktree", blocked)
 
     def test_cleanup_failure_is_reported(self):
         # a worktree git will not remove is named on stderr, never dropped silently (adhoc-07)

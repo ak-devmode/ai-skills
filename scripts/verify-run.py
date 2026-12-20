@@ -35,6 +35,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -233,6 +234,15 @@ class Pins:
         return self.made[key]
 
     def _resolve(self, repo_path, want, source):
+        try:
+            return self._provision(repo_path, want, source)
+        except OSError as exc:
+            # a filesystem failure making the worktree or its deps blocks the row, never the run;
+            # a worktree already added is in self.trees and still removed by close()
+            pin = {"sha": None, "source": f"{source} head {want[:10]}: provisioning failed"}
+            return repo_path, pin, {}, f"not executable: provisioning a worktree at {want[:10]} failed ({exc})"
+
+    def _provision(self, repo_path, want, source):
         rc, now_sha = git(repo_path, "rev-parse", "HEAD")
         ok, full = git(repo_path, "rev-parse", "--verify", "-q", f"{want}^{{commit}}")
         if rc != 0 or ok != 0:
@@ -294,7 +304,7 @@ def is_dirty(path, lent=()):
 def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None, head=(None, None)):
     # §4.3: the unit's base SHA for this repo (from the ledger) is exported as VERIFY_BASE, so a
     # static command can name the unit's range — `resolve-identifiers.py --range $VERIFY_BASE..HEAD`.
-    overlay = dict(row["env"], VERIFY_UNIT=unit)
+    overlay = dict(row["env"], VERIFY_UNIT=row["owner"].split("/")[0] or unit)  # its own unit (§4.3a)
     if (bases or {}).get(row["repo"]):
         overlay["VERIFY_BASE"] = bases[row["repo"]]
     row = dict(row, env=overlay)
@@ -375,15 +385,17 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
     return rec
 
 
-def retry(rec, projects, scope):
-    """The §10 `next` line: the row's command where it ran — for a pinned row, in a fresh
-    worktree at the pin, since the run's own was removed."""
+def retry(rec, a, own):
+    """The §10 `next` line. A pinned row's worktree is gone after the run, so the line re-runs
+    the runner for its unit, pinned to the same head through --range, which rebuilds the
+    worktree, its deps and the row's env (VERIFY_BASE included)."""
     pin = rec.get("pin") or {}
     if pin.get("sha") and "detached worktree" in pin.get("source", ""):
-        repo = vl.repo_root(projects, rec["repo"], scope)
-        return (f"git -C {repo} worktree add --detach /tmp/pin-{pin['sha'][:10]} {pin['sha']} && "
-                f"cd /tmp/pin-{pin['sha'][:10]}/{rec['dir']} && {rec['command']}")
-    return f"cd {rec['cwd']} && {rec['command']}"
+        base = rec["env"].get("VERIFY_BASE", "")
+        argv = [os.path.abspath(__file__), "run", "--table", a.table, "--log", a.log, "--owner", own,
+                "--projects", a.projects, "--range", f"{rec['repo']}={base}..{pin['sha']}"]
+        return " ".join(shlex.quote(x) for x in argv)
+    return f"cd {shlex.quote(rec['cwd'])} && {rec['command']}"
 
 
 def cmd_run(a):
@@ -444,7 +456,7 @@ def cmd_run(a):
             print(vl.message("FAIL", f"`{r['check_id']}` did not pass", "exit 0 from the row's command",
                              f"{r['result']}: {r['reason']}", f"{r['repo']}/{r['dir']} @ {r['sha']} — "
                              f"`{r['command']}`", cause,
-                             retry(r, a.projects, scope), DOCS))
+                             retry(r, a, r["env"].get("VERIFY_UNIT", unit)), DOCS))
     print(f"run_id: {run_id}  ({len(recs)} pending record(s) -> {a.log}; not a verdict until finalize + gate)")
     return vl.EXIT_FAIL if failed else vl.EXIT_PASS
 

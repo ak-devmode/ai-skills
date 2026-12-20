@@ -110,7 +110,17 @@ def cmd_prepare(a):
                    "none", p["log"], f"verify-run.py run --table {p['table']} --log {p['log']} --owner {a.unit}")
     overrides = dict(r.split("=", 1) for r in a.range)
     base = vl.scope_bases(a.scope, a.unit)
-    reviewed = vl.unit_heads(a.scope, a.unit, a.projects)  # the head the runner pinned to (§4.3a)
+    # §4.3a: the judge reads up to the head this run's rows ran at — the pins the runner
+    # recorded, never a fresh lookup a later review could move; the reviewed head only for a
+    # repo with judge rows alone
+    reviewed = vl.unit_heads(a.scope, a.unit, a.projects)
+    pinned = {}
+    for r in pend:
+        sha = (r.get("pin") or {}).get("sha")
+        if sha and pinned.setdefault(r["repo"], sha) != sha:
+            return err(f"this run pinned {r['repo']} to two heads", "one head per repo in a run",
+                       f"{pinned[r['repo']][:10]} and {sha[:10]}", p["log"], "re-run verify-run.py for one unit",
+                       cause="tooling")
     repos = sorted({r["repo"] for r in pend})
     vl.require_at_matches(a.projects, repos)
     ranges, stats, judged = [], [], []   # judged: (repo, path, range) with commits, for a lean bundle
@@ -120,14 +130,23 @@ def cmd_prepare(a):
         if head is None:
             return err(f"cannot read repo {repo}", f"a git repo at {path}", "not readable", repo,
                        f"git -C {path} status", cause="environment")
-        want, source = reviewed.get(vl.canonical_key(repo, a.projects), (None, None))
-        if want and repo not in overrides:
-            pinned = subprocess.run(["git", "-C", path, "rev-parse", "--verify", "-q", f"{want}^{{commit}}"],
-                                    capture_output=True, text=True)
-            if pinned.returncode != 0:
+        want, source = (pinned[repo], "this run's pin") if repo in pinned else \
+            reviewed.get(vl.canonical_key(repo, a.projects), (None, None))
+        if want:
+            got = subprocess.run(["git", "-C", path, "rev-parse", "--verify", "-q", f"{want}^{{commit}}"],
+                                 capture_output=True, text=True)
+            if got.returncode != 0:
                 return err(f"the unit's reviewed head is not in {repo}", f"{want[:10]} ({source}) in the clone",
                            "missing", path, f"git -C {path} fetch, then re-run", cause="environment")
-            head = pinned.stdout.strip()
+            head = got.stdout.strip()
+        if repo in overrides and want and repo in pinned:
+            end = subprocess.run(["git", "-C", path, "rev-parse", "--verify", "-q",
+                                  f"{overrides[repo].partition('..')[2] or 'HEAD'}^{{commit}}"],
+                                 capture_output=True, text=True).stdout.strip()
+            if end != head:
+                return err(f"--range for {repo} ends where this run did not run", f"a range ending at {head[:10]}",
+                           overrides[repo], "--range", f"judge.py prepare ... --range {repo}=<base>..{head}",
+                           cause="tooling")
         if repo in overrides:
             rng = overrides[repo]
         elif repo in base:

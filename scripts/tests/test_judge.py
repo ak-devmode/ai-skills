@@ -117,6 +117,31 @@ class TestJudge(unittest.TestCase):
                 got = read(p.stdout.split("prompt: ")[1].split()[0]) if code == 0 else p.stdout + p.stderr
                 self.assertIn(want, got)
 
+    def test_prepare_reads_the_runs_pin_over_a_later_review(self):
+        # the pending records' pin decides the range; a review recorded after the run, or a
+        # --range ending elsewhere, never moves the judge onto other code (review r2-02)
+        self.ledger(self.base)
+        work = git(self.svc, "rev-parse", "HEAD")
+        git(self.svc, "commit", "-q", "--allow-empty", "-m", "later review's head")
+        later = git(self.svc, "rev-parse", "HEAD")
+        with open(self.log) as fh:
+            recs = [json.loads(x) for x in fh]
+        for r in recs:
+            if r["run_state"] == "pending" and r["command"] != "judge":
+                r["pin"] = {"sha": work, "source": "review 9.1-r1 (detached worktree)"}
+        with open(self.log, "w") as fh:
+            fh.writelines(json.dumps(r) + "\n" for r in recs)
+        with open(os.path.join(self.scope, "artifacts", "review-9.1.jsonl"), "w") as fh:
+            fh.write(json.dumps({"record": "review", "review_id": "9.1-r2", "range": {"svc": f"{work}..{later}"}}) + "\n")
+        cases = [("pin wins", (), 0, f"`{self.base}..{work}` (1 commits)"),
+                 ("conflicting --range refused", ("--range", f"svc={self.base}..{later}"), 3, "ends where this run")]
+        for name, extra, code, want in cases:
+            with self.subTest(case=name):
+                p = self.judge("prepare", "--out-dir", os.path.join(self.tmp.name, name.replace(" ", "-")), *extra)
+                self.assertEqual(p.returncode, code, p.stdout + p.stderr)
+                got = read(p.stdout.split("prompt: ")[1].split()[0]) if code == 0 else p.stdout + p.stderr
+                self.assertIn(want, got)
+
     # ---- prepare --lean (plan 7)
     def commit_file(self, name, lines):
         with open(os.path.join(self.svc, name), "w") as fh:

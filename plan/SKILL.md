@@ -1,6 +1,6 @@
 ---
 name: plan
-version: 3.17.0
+version: 3.18.0
 description: |
   Execute tasks from a structured plan document step by step, logging progress and
   stopping at human checkpoints. Plan files follow the naming convention *-PLAN.md
@@ -526,6 +526,11 @@ on a direct-to-main repo a branch diff is empty by construction.
    not know refuses it (`--admin` would bypass it unread), and every required check of the base is present on the head with every entry of its name SUCCESS (a required job
    skipped by `if:` counts, as on GitHub; one that never reported does not). Any other
    BLOCKED is a two-way packet. Each merge posts a `merged` event (repo, PR, sha).
+   - **Every PR goes in the scope's PR block first** — lane or driver, merged or not:
+     `~/Projects/ai-skills/scripts/ship.py prblock add <scope>/progress.md --repo <repo dir
+     name> --pr <n> --unit {N}.{P} --title "<PR title>"` (idempotent; never hand-edit the
+     block). `/promote` ships exactly the PRs this block lists; a PR missing from it is not
+     promoted.
    - **A repo with no CI never auto-merges.** pmg-docs and ai-skills have no workflow
      today, so their PRs always refuse on vacuous green and park as a two-way packet:
      Alex merges by hand. That is by design — an empty check list is never green; do not

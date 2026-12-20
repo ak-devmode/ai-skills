@@ -290,3 +290,43 @@ disagrees with where its folder sits on disk. Everything else — un-numbered
 program rows (`catalog-program`, `roadmap`), per-plan rows, long descriptions — is
 a NOTE. A validator that cries wolf is a validator that gets ignored, which is the
 same failure as a rule nobody obeys.
+
+## ship.py, ship_lib.py, rules_lib.py — the /promote engine (scope 11)
+
+`ship.py` promotes exactly a list of scopes' PRs up a project's ladder (develop → staging →
+main), heals the ladder back down and proves every deploy. `/promote` is its thin skill
+(Claude Code reserves `/ship`). `ship_lib.py` holds the adapters (git, gh, SSM host, lock,
+TOML subset, PR block); `rules_lib.py` is the branch-ruleset reader shared with
+`driver-merge.py`. Stdlib only.
+
+```
+ship.py init    --docs D --project P [--org O] [--gh-account A] [--check] REPO_PATH...
+ship.py plan    --config ship.toml --to LEVEL [--fast] [--whole-tip] SCOPE...
+ship.py run     --config ship.toml --to LEVEL [--fast] [--whole-tip] SCOPE...
+ship.py resume  RUN
+ship.py prblock add|set|show PROGRESS.md --repo R --pr N [--unit U --title T | --level L --value V]
+ship.py unlock  --config ship.toml --force [REPO...]
+```
+
+Output is one line per step — `<env> <repo> #<pr> <step> ok|fail|n/a` — then `DONE <run>`
+or `STOP <run>: <reason> — then: ship.py resume <run>`. `plan` prefixes its lines `plan `.
+Exit: 0 done · 1 STOP (or drift under `init --check`) · 2 usage. Runs journal to `$SHIP_HOME/runs/<run>/` (default
+`~/.cache/ship`).
+
+`ship.toml` (in the project's docs repo; `init` writes it and never removes a gate or tier):
+
+| Key | Meaning |
+|---|---|
+| `ladder` | Branch order, default `["develop","staging","main"]` |
+| `tiers` | List of repo-name lists, promoted in order (go.mod requires checked) |
+| `go_module_prefix` | Module prefix that marks an intra-project go.mod require |
+| `flake_signatures` | Regexes on a failed log that allow a rerun (max 2) |
+| `report_checks` | Check names that never gate |
+| `envs` | Level → host env name for deploy proof |
+| `deploy` | `hosts`, `upstream_conf`, `nginx_pid`, `health`, `flock` for the SSM proof |
+| `repos.<name>` | `slug`, `path`, `module`, `cd_workflow`, `migrates`, `gh_account`, `script` |
+| `repos.<name>.levels.<lv>` | `gating = [...]` (explicit, never inferred at run time) or `ci = "none"` |
+
+Paths are relative to the docs repo; `~/.config/ship/local.toml` `[paths]` overrides them
+per machine. The PR block lives between `<!-- ship:prblock:begin -->` and
+`<!-- ship:prblock:end -->` in a scope's `progress.md`; only `ship.py prblock` writes it.

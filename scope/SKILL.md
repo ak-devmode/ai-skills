@@ -1,6 +1,6 @@
 ---
 name: scope
-version: 3.13.0
+version: 3.14.0
 description: |
   Task scoping, skill router, and progress tracker. Reads current context (git diff,
   branch, CLAUDE.md, open files), eliminates assumptions via two rounds of open-ended
@@ -612,6 +612,9 @@ resume — it holds the ground rules agreed at kickoff (execution posture, misma
 handling, check-in cadence), numbered so they can be cited. Seed it with the template's
 three defaults if none were stated. The **Resume Context** block is the only
 overwritable section in the file; everything else is append-only.
+The **PR block** is the exception to both: it is script-owned (`ship.py prblock`), filled by
+`/plan` as PRs open and by `/promote` as they reach each level — keep the template's empty
+block, never edit it by hand.
 
 ### 5.6 Create the artifacts/ subdirectory alongside scope.md and progress.md.
 

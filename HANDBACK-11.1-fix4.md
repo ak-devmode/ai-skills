@@ -142,18 +142,18 @@ Round 5 was not run. Every remaining blocking finding depends on the parked deci
   - Before the merge, when `reviewDecision` is `REVIEW_REQUIRED`, run `gh pr review --approve` with `GH_TOKEN` set to the bot token. The token goes in the child env only; it is redacted and never echoed.
   - Missing config or an empty token: STOP with "configure [reviewer] (bot account: a human setup step)".
   - An approval rejected because it came from the PR author: STOP.
-- [ ] **r4-05.** `engine_merge` drops the forced driver row. **The original plan is corrected below (§6.3).**
+- [x] **r4-05.** `engine_merge` drops the forced driver row (a723c09). **The original plan is corrected below (§6.3).**
   - The engine's develop merge runs the normal `cond_driver` with `--driver`, so /promote's pane must hold an open driver registration (`dispatch-log.py --status driver`).
   - Without one, STOP: "register this pane as driver".
   - The engine path never adds `--admin`: it passes `no_admin`, and BLOCKED on a review refuses.
   - The driver-merge CLI's own `--admin` predates 11.1 and is left unchanged; that is outside this unit.
-- [ ] **r4-04.** `engine_merge` takes a `before_merge` callback. `gate` calls it immediately before `gh pr merge`, and the engine passes `check_locks`.
-- [ ] **D65.** Replace the locked SYNC/TAG read with the completion record `<deploy_state>_COMPLETE` = JSON `{tag, sync, epoch}`, read on the host in one `get-parameter` call.
+- [x] **r4-04.** `engine_merge` takes a `before_merge` callback (a723c09). `gate` calls it immediately before `gh pr merge`, and the engine passes `check_locks`.
+- [x] **D65.** Replace the locked SYNC/TAG read (af4b22e) with the completion record `<deploy_state>_COMPLETE` = JSON `{tag, sync, epoch}`, read on the host in one `get-parameter` call.
   - `judge_proof` for a migrating repo requires: the record is present, `sync == "converged"`, and `tag` is the served image.
   - An absent or unparseable record is a STOP, not a retry.
   - Drop `deploy_lock` and its 300 s shared flock. That also removes r4-07: there is no wait longer than the poll budget.
-- [ ] **r4-08.** The source merge evaluates the run's worktree, not the configured primary checkout.
-- [ ] Update the README config table, then run the full suite red to green.
+- [x] **r4-08.** The source merge evaluates the run's worktree, not the configured primary checkout.
+- [x] Update the README config table, then run the full suite red to green.
 - [ ] **Fresh lineage.** `/review --full` over the rebuild range, in a new helper pane.
 
 ### 6.3 Handoff — source merges (r4-04, r4-05, r4-08): the design for the next session
@@ -182,12 +182,59 @@ Round 5 was not run. Every remaining blocking finding depends on the parked deci
   - Delete `test_develop_merge_runs_driver_merge_gates_as_a_library` and `test_engine_merge_from_an_unregistered_pane_runs_every_other_gate`; the new tests supersede them.
 
 **Remaining after that, in order:**
-- [ ] D65: the completion record `<deploy_state>_COMPLETE` replaces the locked SYNC/TAG read, and `deploy_lock` and its flock go away (this also resolves r4-07). See §6.2.
-- [ ] README config table: `[reviewer]`, `_COMPLETE`, no `deploy_lock`.
-- [ ] Dispose the r4 findings:
+- [x] D65: the completion record `<deploy_state>_COMPLETE` replaces the locked SYNC/TAG read, and `deploy_lock` and its flock go away (this also resolves r4-07). See §6.2.
+- [x] README config table: `[reviewer]`, `_COMPLETE`, no `deploy_lock`.
+- [x] Dispose the r4 findings (see §7.4):
   - r4-01 and r4-05: `--reframed` with `--commit` and `--by user` (Alex's packet reply).
   - r4-02: `--reframed` (D65).
   - r4-04, r4-07, r4-08: `--fixed`.
 - [ ] Run the fresh-lineage `/review --full` over the rebuild range (`fa3a0ce..HEAD`) in a new helper pane; codex must run.
 
 The suite is green at the handoff commit: `test_ship.py` 116 passed. All four files: 152 passed, 238 subtests (the 9 superseded --admin tests were removed, 6 reviewer tests added).
+
+## 7. Session fix4b (2026-12-20) — rebuild finished
+
+### 7.1 Commits
+
+- 5a1eb12 — D64 reviewer identity is the `promote` GitHub App (replaces `token_env`/`token_cmd` from d60899f).
+- a723c09 — r4-04, r4-05, r4-08: `ship.py sources` from the driver pane; the engine only verifies.
+- af4b22e — D65 completion record; `deploy_lock` and its flock removed (r4-07).
+
+### 7.2 Decisions (delegated implementation choices)
+
+- **Reviewer identity per the driver's contract.**
+  - `app.json` lives in `[reviewer] app_dir`, default `~/.config/promote`.
+  - The key comes from the keychain `promote-github-app`/`promote` on darwin. When the value does not start with `-----` it is hex, and is decoded. Elsewhere it is `app.pem`, which must be mode 600.
+  - The JWT is RS256, signed by `openssl dgst -sign /dev/stdin`, so the key never touches disk or argv.
+  - The installation is looked up with `GET /orgs/{org}/installation`. The token comes from `POST /app/installations/{id}/access_tokens`, scoped to one repo and `pull_requests: write`.
+  - The token is cached in memory only. HTTP uses urllib, so the bearer never appears in argv.
+  - Every gap is a STOP with a one-line hint. Nothing falls back to `--admin`.
+  - Assumes the App was granted Pull requests: write. If it was not, the token request returns 422 and the run STOPs.
+- **`ship.py sources` takes its own `refs/ship/lock`** (run id `sources-<ts>`) on each repo it merges into. It re-reads the lock in `before_merge` and releases it in `finally`.
+  - It prints an unlock hint only when the lock is still its own, so it never advises force-unlocking another run's lock.
+  - Between `sources` and `run`, another run can take the lock. The engine then STOPs on the lock as before.
+- **After an approval, `sources` polls `reviewDecision` for up to 60 s.** If GitHub has not counted the approval by then, driver-merge refuses with "needs --admin, which /promote never uses" and `sources` STOPs. Re-running is safe.
+- **D65 record contract (this side; the wellmed-infrastructure lane must match it).**
+  - SSM parameter `<deploy_state>_COMPLETE`, for example `/wellmed/{env}/svc/DEPLOY_STATE_COMPLETE`.
+  - Value is JSON `{"tag": "sha-<7>" | image digest, "sync": "converged" | <other>, "epoch": <int>}`, written in one atomic put after the tenant sync. The deploy fails if the put fails.
+  - Absent or malformed → code `record`: an immediate STOP, never a wait.
+  - `sync` not converged, or a tag that is not the served image → code `sync`: waits until the deadline.
+
+### 7.3 Red → green
+
+- Reviewer App: 7 failed on d60899f's lib. Green: 159 passed.
+- Source merges: driver-merge 3 failed (forced row, `--admin`, `before_merge`); `test_ship` 7 failed. Green: 168 passed, 240 subtests.
+- D65: 7 failed. Green: 169 passed, 248 subtests (all four files).
+
+### 7.4 Dispositions
+
+- 11.1-r4-01 reframed d60899f (by user, D64-A)
+- 11.1-r4-02 reframed af4b22e (by user, D65-A)
+- 11.1-r4-04 fixed a723c09
+- 11.1-r4-05 fixed a723c09. The finding's own suggested fix (keep the driver row, use the registration lifecycle) was implemented, so this is a fix rather than a reframe.
+- 11.1-r4-07 fixed af4b22e
+- 11.1-r4-08 fixed a723c09
+
+### 7.5 Fresh-lineage review
+
+See §7.6 once it runs.

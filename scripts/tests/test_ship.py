@@ -532,6 +532,48 @@ class Heals(Fixture):
         self.assertEqual(self.run_to("main", "s1"), 1)
         self.assertIn(f"heal would drop hotfix {evil[:10]}", self.stop())
 
+    def test_content_changing_heal_waits_for_and_proves_its_deploy(self):  # 11.1-efix item 3
+        self.tearDown()
+        self.setUp_cd()
+        self.hotfix("svc", "main", "a.txt", "line 25\n", "line 25 hot\n")
+        cd, real_cd = [], self.gh.cd_run
+
+        def cd_run(slug, branch, sha, workflow):  # each CD is pending once: the run must wait for it
+            cd.append((branch, sha))
+            return "pending" if cd.count((branch, sha)) == 1 else real_cd(slug, branch, sha, workflow)
+        self.gh.cd_run = cd_run
+        served, real_serving = [], self.host.serving
+
+        def serving(env, rc):
+            o = real_serving(env, rc)
+            served.append((env, o["upstreams"][0]["image"]))
+            return o
+        self.host.serving = serving
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        heals = {p["baseRefName"]: p for (_, n), p in self.gh.prs.items() if p["headRefName"].startswith("ship/")
+                 and "/heal-" in p["headRefName"]}
+        self.assertEqual(set(heals), {"staging", "develop"}, heals)
+        steps = self.steps()
+        for lv, pr in heals.items():
+            sha, n = pr["mergeCommit"], pr["number"]
+            self.assertTrue(git(self.gh.remotes["org/svc"], "diff", "--name-only", f"{sha}^1", sha),
+                            f"the {lv} heal must change content")
+            self.assertGreaterEqual(cd.count((lv, sha)), 2, f"{lv} heal CD not waited on: {cd}")
+            self.assertIn((lv, f"r/x:sha-{sha[:7]}"), served, f"{lv} heal deploy not proven on its merge sha")
+            for st in ("backmerge ok", "cd ok", "deploy ok"):
+                self.assertIn(f"{lv} svc #{n} {st}", steps)
+        # staging's heal deploy is proven before the develop heal starts
+        self.assertLess(steps.index(f"staging svc #{heals['staging']['number']} deploy ok"),
+                        steps.index(f"develop svc #{heals['develop']['number']} ci ok"), steps)
+
+    def setUp_cd(self):
+        Fixture.setUp(self)
+        self.repo("svc", {"a.txt": "".join(f"line {i}\n" for i in range(30)),
+                          ".github/workflows/cd.yml": "on:\n  push:\n    branches: [develop, staging, main]\njobs: {}\n"})
+        self.config({"svc": 'cd_workflow = ".github/workflows/cd.yml"'})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+
     def test_reverted_hotfix_on_higher_is_not_a_stop(self):
         self.hotfix("svc", "main", "a.txt", "line 25\n", "line 25 main\n")
         self.hotfix("svc", "main", "a.txt", "line 25 main\n", "line 25\n", "revert")

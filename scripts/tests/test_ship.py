@@ -1634,6 +1634,19 @@ class Round3Upstreams(unittest.TestCase):
                 "upstream gateway_http {\n  server 127.0.0.1:8001; server 127.0.0.1:8002 max_fails=3;\n}\n")
         self.assertEqual(self.servers(conf), [("gateway_grpc", 9001), ("gateway_http", 8001), ("gateway_http", 8002)])
 
+    def test_include_directives_are_refused(self):  # 11.1-r4-03: an include hides servers from the inventory
+        for conf in ("upstream svc { server 127.0.0.1:8001; include /etc/nginx/svc-extra.conf; }",
+                     "include /opt/wellmed/nginx/upstream-*.conf;\n",
+                     "http { include upstreams.conf; }"):
+            with self.subTest(conf=conf), self.assertRaises(ValueError):
+                self.servers(conf)
+
+    def test_outer_include_is_allowed_when_health_names_the_upstreams(self):  # 11.1-r4-03
+        conf = "http { include mime.types; upstream svc { server 127.0.0.1:8001; } }"
+        self.assertEqual(self.ns["servers_of"](conf, "nginx.conf", True), [("svc", 8001)])
+        with self.assertRaises(ValueError):
+            self.ns["servers_of"]("upstream svc { include x.conf; }", "nginx.conf", True)
+
     def test_include_mode_bare_server_takes_the_file_name(self):
         self.assertEqual(self.servers("server 127.0.0.1:8001;\n"), [("upstream-svc.conf", 8001)])
 

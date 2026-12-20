@@ -399,6 +399,12 @@ class DriverMergeTest(unittest.TestCase):
         got = dm.first_err("fatal: https://user:" + "p" * 300 + "@github.com/o/x\n", 1)
         self.assertNotIn("ppppp", got)
 
+    def test_malformed_credentialed_origin_is_not_echoed(self):  # 11.1-r4-06
+        with mock.patch.object(dm, "git", return_value=(0, "https://u:s3cretpw@github.com\n", "")):
+            with self.assertRaises(dm.Refuse) as cm:
+                dm.repo_slug("/r")
+        self.assertNotIn("s3cretpw", str(cm.exception))
+
     def test_engine_merge_from_an_unregistered_pane_runs_every_other_gate(self):  # 11.1-r3-07
         rc, out, calls, packets, events = self.run_case("engine", {"herdr": "unregistered", "driver": False})
         self.assertEqual(rc, 0, out)

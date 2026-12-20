@@ -604,16 +604,24 @@ def tokens(conf):
     return out
 
 
-def servers_of(conf, default):
+def servers_of(conf, default, outer_include=False):
     # [(upstream, port)] of every active `server host:port` directive: inside `upstream NAME {}`,
     # or at top level of an include file (named `default`, the file's basename). A server
     # directive anywhere else, one whose address is not host:port, or unbalanced braces raise
-    # ValueError. `down` and `backup` servers do not serve.
+    # ValueError. `down` and `backup` servers do not serve. An `include` inside an upstream hides
+    # servers and always raises; elsewhere it raises unless the caller names its upstreams
+    # (`outer_include`) — nginx refuses a duplicate upstream name, so an outer include cannot add
+    # servers to a named one (11.1-r4-03).
     stack, stmt, out = [], [], []
     for kind, t in tokens(conf):
         if kind == "w":
             stmt.append(t)
         elif t == ";":
+            if stmt[:1] == ["include"]:
+                where = stack[-1] if stack else ("upstream", default)
+                if where[0] == "upstream" or not outer_include:
+                    raise ValueError(f"include {' '.join(stmt[1:2])} in {where[1]}: the inventory would miss its "
+                                     "servers — point upstream_conf at the server-bearing files")
             if stmt and stmt[0] == "server":
                 where = stack[-1] if stack else ("upstream", default)
                 if where[0] != "upstream":
@@ -716,7 +724,7 @@ def main(a):
     for f in files:
         with open(f) as fh:  # unreadable upstream config aborts the read, never "no ports" (11.1-r2-05)
             conf = fh.read()
-        found += [(f, name, port) for name, port in servers_of(conf, os.path.basename(f))]
+        found += [(f, name, port) for name, port in servers_of(conf, os.path.basename(f), isinstance(health, dict))]
     if isinstance(health, dict):  # the table selects: legacy nginx.conf holds other services' upstreams
         missing = sorted(u for u in health if not any(nm == u for _, nm, _ in found))
         if missing:

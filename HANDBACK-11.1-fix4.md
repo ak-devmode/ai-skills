@@ -91,4 +91,30 @@ Five earlier tests changed with the contract:
 
 ## 5. Re-review
 
-Round 4: pending (§5.1 is appended when it lands).
+### 5.1 Round 4 — DO NOT SHIP (codex gpt-6.1-sol, full mode; codex ran, no fallback)
+
+The artifact is `plans/11-ship-skill-engine/artifacts/review-11.1-r4.md` (committed in 4ea0810). It found 6 blocking and 2 should-fix.
+
+The /review session appended an artifact line to `progress.md`. The driver owns that file, so I reverted the line. Add it back yourself:
+
+```
+- artifacts/review-11.1-r4.md — 11.1 codex review round 4 (0c132c0..fa3a0ce): DO NOT SHIP, 6 blocking + 2 should-fix; [CONVERGENCE] ship.py + ship_lib.py, 7 [CASCADE], [CHAIN] r4-02→r1-12; same reframe (drop --admin, review-only identity) accepted again by the judge, overturns D40 — Alex's call
+```
+
+Fixed in this lane: r4-03 and r4-06, in 0b958c7.
+- Red: `test_include_directives_are_refused` failed 3 subtests, and `test_malformed_credentialed_origin_is_not_echoed` failed with "'s3cretpw' unexpectedly found".
+- Green: `155 passed, 238 subtests passed`.
+- r4-03 decision: an `include` inside an `upstream` block is always refused. An `include` elsewhere is allowed only when `health` is a table that names the upstreams, because nginx refuses a duplicate upstream name. A blanket refusal would make every legacy nginx.conf unreadable, since each one includes mime.types.
+
+Dispositions:
+- 11.1-r4-03 fixed 0b958c7
+- 11.1-r4-06 fixed 0b958c7
+
+Parked for Alex (a one-way door):
+- r4-01: the reframe versus --admin. Taking the reframe overturns D40.
+- r4-02: either a completion record in production-deploy.sh (another repo), or cut the migration-success claim.
+- r4-04 and r4-05: decided together with the reframe.
+- Whether to start a fresh review lineage.
+- r4-07 and r4-08 (should-fix) carry to the rebuild.
+
+Round 5 was not run. Every remaining blocking finding depends on the parked decision.

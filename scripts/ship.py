@@ -147,6 +147,10 @@ def scope_rows(cfg, gh, scopes):
                                      f"--title {json.dumps(c['title'])}")
             raise Stop(f"scope {name} has no PR block — confirm its PRs and write them:\n  " +
                        ("\n  ".join(cands) or "(no candidate PRs found; add rows by hand with ship.py prblock add)"))
+        short = [lv for lv in cfg["ladder"] if lv not in parsed[0]]
+        if short:  # checked before anything moves, not at the first publish (11.1-r1-24)
+            raise Stop(f"{p}: PR block has levels {', '.join(parsed[0])}, ladder needs {', '.join(short)} too — "
+                       "fix the block's header row")
         for row in parsed[1]:
             if row["repo"] not in cfg["repos"]:
                 raise Stop(f"scope {s}: PR block names repo {row['repo']}, not in ship.toml")

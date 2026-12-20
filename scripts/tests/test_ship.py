@@ -1162,6 +1162,17 @@ class Robust(Clocked):
         self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
         self.assertFalse(os.path.exists(os.path.join(self.t, "ship", "wt", self.run_id(), "svc")))
 
+    def test_block_missing_a_ladder_level_stops_before_anything_moves(self):  # r1-24
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        p = self.scope("s1", [])
+        with open(p, "w") as fh:
+            fh.write(sl.prblock_add("# s1\n", ["develop", "staging"], "svc", 1, "1.1", "pr 1"))
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("ladder needs main", self.stop())
+        self.assertEqual(self.gh.merges, [])
+
     def test_dash_unit_reads_back_empty(self):  # r1-32
         t = sl.prblock_add("# s\n", ["develop"], "svc", 1, "", "")
         self.assertEqual(sl.prblock_parse(t)[1][0]["unit"], "")

@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.4.0
+version: 0.4.1
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -110,7 +110,7 @@ PR-block row whose PR is still OPEN.
       removed worktree (the 11.1-r6-02 loss):
 
 ```
-PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <checkout at the PR head> --pr <n> --scope <scope folder> --unit <unit> --driver
+PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <checkout at the PR head> --pr <n> --scope <scope folder> --unit <unit> --driver --method merge
 ```
 
 - [ ] **A refusal is a STOP.** Exit non-zero: quote driver-merge's `[FAIL]` lines and its

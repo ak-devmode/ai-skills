@@ -87,7 +87,9 @@ Failure stances (fail closed: every one of these is "no merge" with the reason):
     read back), the ticker gap is reported rather than hidden
 
 Usage:  driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P
-                        [--driver] [--method squash|merge|rebase]
+                        [--driver --method squash|merge|rebase]
+        --driver requires --method: no silent default (a squash drops the PR's history, and
+        /promote's picks need develop's PR merge commits — 11.1-gfix item 2)
 Output: one `[ok]`/`[FAIL]` line per condition, then `verdict: ELIGIBLE|REFUSED …`;
         merge adds `MERGED <owner/repo>#N <sha>` + the EVENT line, or the PACKET + `NOT MERGED`
 Exit:   0 eligible (check) / merged and event written (merge) · 1 refused / not merged ·
@@ -886,7 +888,7 @@ def merge(a, facts):
     return sha, "", (f"⚠ {gh_err} — read back MERGED" if gh_err else ""), ""
 
 
-def main(argv):
+def arg_parser():
     ap = argparse.ArgumentParser(prog="driver-merge.py")
     ap.add_argument("cmd", choices=["check", "merge"])
     ap.add_argument("--repo", required=True)
@@ -894,11 +896,19 @@ def main(argv):
     ap.add_argument("--scope", required=True)
     ap.add_argument("--unit", required=True)
     ap.add_argument("--driver", action="store_true")
-    ap.add_argument("--method", default="squash", choices=["squash", "merge", "rebase"])
+    ap.add_argument("--method", choices=["squash", "merge", "rebase"])  # no default (11.1-gfix item 2)
+    return ap
+
+
+def main(argv):
     try:
-        a = ap.parse_args(argv)
+        a = arg_parser().parse_args(argv)
     except SystemExit as e:
         return EXIT_USAGE if e.code else EXIT_OK
+    if a.driver and not a.method:
+        print("driver-merge: refused — --driver needs an explicit --method squash|merge|rebase "
+              "(no default: a silent squash drops the PR's history)")
+        return EXIT_USAGE
     a.repo = os.path.abspath(os.path.expanduser(a.repo))
     pk = _load("packet", PACKET)
     dok, ddetail = cond_driver(a, pk)

@@ -95,7 +95,7 @@ by `test_entrypoint.py`'s compile check.
       closed: bad range, unresolved ref, git error, unreadable defaults/base file = one-way.
       Callers treat a non-zero exit as one-way.
 
-    driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P [--driver] [--method squash|merge|rebase]
+    driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P [--driver --method squash|merge|rebase]
       stdout: one `[ok]`/`[FAIL]` line per condition, `verdict: ELIGIBLE|REFUSED …`; merge adds
       `MERGED <owner/repo>#N <sha>` + `EVENT … merged`, or `PACKET <id>` + `NOT MERGED — <why>`, or
       `MERGED-ELSEWHERE <owner/repo>#N <sha>` + `PACKET <id>` (merged, but not at the checked head)

@@ -1,6 +1,6 @@
 ---
 name: plan
-version: 3.18.0
+version: 3.18.1
 description: |
   Execute tasks from a structured plan document step by step, logging progress and
   stopping at human checkpoints. Plan files follow the naming convention *-PLAN.md
@@ -511,8 +511,9 @@ on a direct-to-main repo a branch diff is empty by construction.
 4. **Merge your own PR — drivers only.** Once the unit is Done, a driver (a session Alex
    drives directly, or a `/concurrency` driver) merges each repo's PR for it without asking:
    `~/Projects/ai-skills/scripts/driver-merge.py merge --repo <repo> --pr <n> --scope <scope
-   folder> --unit {N}.{P} --driver`. Run `check` first if you want the conditions without
-   acting. The script decides, not you: it merges only when CI is green with real runs (no
+   folder> --unit {N}.{P} --driver --method merge` (never squash: `/promote` picks each
+   develop PR's merge commit, and `--driver` without `--method` is refused).
+   Run `check` first if you want the conditions without acting. The script decides, not you: it merges only when CI is green with real runs (no
    checks, or skipped-only, is not green), the review is SHIP or accepted and saw the PR's
    head, every code commit in the PR sits in one of the unit's review ranges, the gate
    (run `--blocking`) reads `pass`, `door.py` finds no floor path, no CI definition is touched

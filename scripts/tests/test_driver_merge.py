@@ -11,6 +11,7 @@ it) — so run_gate's own reading of that answer is what the table exercises.
 import contextlib
 import io
 import json
+import re
 import os
 import subprocess
 import tempfile
@@ -311,6 +312,10 @@ CASES = [
                                 ("merge with an extra edit in a base-changed file", "content", "its content is not the merge"),
                                 ("conflicting merge resolved by hand", "conflict", "merging the judged head with"),
                                 ("head not fetchable", "unfetchable", "its commits could not be fetched")]],
+    # 11.1-gfix item 2: --driver without --method is refused — no silent squash
+    ("driver without --method -> usage refusal", {"method": None}, 2,
+     {"merged": False, "no_gh": True, "packet": None, "says": "needs an explicit --method"}),
+    ("explicit --method squash still honoured", {"method": "squash"}, 0, {"merged": True, "squash": True}),
     ("app: config missing on an org -> refuse, never --admin", {"state": "BLOCKED", "owner_type": "Organization"},
      1, {"merged": False, "says": "never falls back to --admin"}),
     ("app: config missing, owner unreadable -> refuse", {"state": "BLOCKED", "owner_type": None},
@@ -481,6 +486,8 @@ class DriverMergeTest(unittest.TestCase):
         argv = [cmd, "--repo", repo, "--pr", "7", "--scope", scope, "--unit", "10.3"]
         if o.get("driver", True):
             argv.append("--driver")
+        if o.get("method", "merge"):
+            argv += ["--method", o.get("method", "merge")]
         out = io.StringIO()
         real_sh, gates = dm.sh, []
         app_dir = os.path.join(repo + "-app")  # absent: the App config is missing unless the case installs it
@@ -564,6 +571,7 @@ class DriverMergeTest(unittest.TestCase):
                 if want["merged"]:
                     self.assertEqual(len(merges), 1, out)
                     self.assertIn("--match-head-commit", merges[0])
+                    self.assertIn("--squash" if want.get("squash") else "--merge", merges[0])  # 11.1-gfix item 2
                     self.assertEqual("--admin" in merges[0], bool(want.get("admin")), merges[0])
                     self.assertIn("MERGED Owner/", out)
                     self.assertEqual([e["kind"] for e in events], ["merged"], out)
@@ -589,13 +597,28 @@ class DriverMergeTest(unittest.TestCase):
                             self.assertIn(o["path"], packets[0]["evidence"])
                             self.assertIn("CI change", json.dumps(packets[0]))
 
+    def test_skill_commands_merge_with_merge_commits(self):  # 11.1-gfix item 2
+        """The commands /promote §3.2 and /plan run parse to --method merge — the CLI path itself,
+        not the engine adapter (which always passes --merge)."""
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        for skill in ("promote", "plan"):
+            with self.subTest(skill), open(os.path.join(root, skill, "SKILL.md")) as f:
+                text = re.sub(r"\s*\n\s*", " ", f.read())  # commands wrap across lines in prose
+            cmds = re.findall(r"driver-merge\.py merge [^`\n]*?--driver[^`\n]*?(?=`|$|\s\()", text)
+            self.assertTrue(cmds, skill)
+            for cmd in cmds:
+                argv = re.sub(r"<[^>]+>|\{N\}\.\{P\}", "1", cmd).split()[1:]
+                a = dm.arg_parser().parse_args(argv)
+                self.assertTrue(a.driver, cmd)
+                self.assertEqual(a.method, "merge", cmd)
+
     def test_check_never_merges_or_writes(self):
         for name, o, want_rc, _ in CASES:
             if o.get("merge_rc") or o.get("readback") or "readback_head" in o or o.get("merge_only"):
                 continue  # merge-only failures: check is eligible there
             with self.subTest(name):
                 rc, out, calls, packets, events = self.run_case("check", o)
-                want = 1 if want_rc else 0
+                want = want_rc if want_rc in (0, 2) else 1
                 self.assertEqual(rc, want, out)
                 self.assertEqual([c for c in calls if c[:2] == ("pr", "merge") or c[0] == "AS"
                                   or "-X" in c], [], "check approves, updates and merges nothing")

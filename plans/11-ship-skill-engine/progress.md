@@ -49,6 +49,10 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 - (2026-12-20) Skill name = `/promote` (dir `promote/`), not `/ship`: Claude Code reserves `/ship` as a built-in and refuses to load a custom skill of that name ("Not loaded: a custom /ship", seen on homelab2026). Engine stays `scripts/ship.py`. Implementation call under Operating Contract rule 5.
 
+- (2026-12-20) Alex 64 A: no `--admin` anywhere — a review-only bot identity approves /promote's PRs so GitHub enforces checks and up-to-date (supersedes the self-approval `--admin` rule; closes r4-01/04/05).
+- (2026-12-20) Alex 65 A: `production-deploy.sh` writes one atomic completion record (tag + sync + epoch) and fails the deploy if the write fails — wellmed-infrastructure lane; /promote gates on it (closes r4-02).
+- (2026-12-20) Driver: 11.1 review cap raised past 3 (convergence 35→14→9); fresh review lineage for the rebuilt engine after round 4 (reviewer's recommendation).
+
 ---
 
 ## Progress Log
@@ -67,6 +71,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 |------|--------|-------|
 | Review `ship init` output for Kalpa + PMG and the dry-run plans | [ ] Pending | 11.1 exit |
 | Confirm each live prod run | [ ] Pending | 11.2 |
+| Create the review-only bot identity (GitHub machine user or App) with approve rights on wellmed repos + PMG; token into each machine's keychain | [ ] Pending | 64 A — engine STOPs cleanly until configured |
 
 ---
 

@@ -27,10 +27,19 @@ eligible only when ALL hold:
                the workflows invoke (`run: ./scripts/ci.sh`, `make test`) are not on the list —
                the review range covers those edits, not this condition. CI edits are reversible, so this is a two-way "CI change" packet — Alex
                reviews and merges by hand — not a floor path (10.3-r2-04)
-  * mergeable — mergeStateStatus CLEAN / HAS_HOOKS merges; BLOCKED merges with --admin (what
-               Alex does by hand) ONLY when GitHub says a review approval is missing
-               (reviewDecision REVIEW_REQUIRED), the base's protection is EXACTLY the modelled
-               shape (Alex 97 allowlist): required checks with strict off + required reviews,
+  * mergeable — mergeStateStatus CLEAN / HAS_HOOKS merges. BLOCKED with reviewDecision
+               REVIEW_REQUIRED and every required check satisfied (below) clears WITHOUT --admin
+               where the promote GitHub App (D64, app_lib.py) is installed for the repo's owner
+               (Alex 74 A, superseding 68 A): `merge` has the App approve the judged head (pinned:
+               head read before and after posting commit_id), updates the branch when the base
+               moved (develop requires up-to-date on every Kalpa repo and pmg-chatwoot), re-waits
+               the required checks on the new head, and merges it — GitHub enforces everything
+               else. App config missing on an org owner refuses: never --admin where the App
+               reviews. Only where the App is not installed for the owner (ak-devmode personal
+               repos), or no App is configured and the owner is a personal account, does BLOCKED
+               merge with --admin (what Alex does by hand), and ONLY when GitHub says a review
+               approval is missing (reviewDecision REVIEW_REQUIRED), the base's protection is
+               EXACTLY the modelled shape (Alex 97 allowlist): required checks with strict off + required reviews,
                every other classic setting off or absent, no ruleset rule but a non-strict
                required_status_checks or a pull_request without thread resolution, no unknown
                key at any level — AND every required check of the base branch
@@ -50,6 +59,11 @@ and prints why.
 Failure stances (fail closed: every one of these is "no merge" with the reason):
   * gh error, unparseable gh JSON, unknown check type/state, mergeStateStatus still UNKNOWN
   * BLOCKED with reviewDecision other than REVIEW_REQUIRED (missing included) -> no --admin
+  * BLOCKED, App config missing and the owner an org or unreadable, or the App's installation
+    lookup failing other than 404 -> no merge, never --admin (Alex 74 A)
+  * App path: the head moved before or after the approval, base freshness unreadable,
+    update-branch failed, a required check failed on the updated head, or the re-wait timed
+    out (CHECK_WAIT) -> not merged, a packet
   * BLOCKED and the base's protection or rulesets unreadable -> no --admin, no merge
   * BLOCKED and the base's protection is not exactly the modelled shape — a setting on, strict
     checks, an unknown key or mistyped value at any level, another ruleset rule type, or no
@@ -247,6 +261,21 @@ def cond_checks(rollup):
 # The ruleset reader lives in rules_lib.py (scope 11 D34), shared with /ship. These wrappers send
 # its gh calls through this module's `gh` — the seam the tests replace — at call time.
 rules_lib = _load("rules_lib", os.path.join(HERE, "rules_lib.py"))
+# The promote GitHub App (scope 11 D64; Alex 74 A) is app_lib.py, shared with /ship's engine.
+app_lib = _load("app_lib", os.path.join(HERE, "app_lib.py"))
+APP_DIR = app_lib.APP_DIR
+CHECK_WAIT, CHECK_POLL = 1800, 20  # the re-wait on an updated head (seconds)
+
+
+def gh_as(token, *args):
+    """gh as the promote App: the token rides only in gh's env (GH_TOKEN wins over the stored
+    login), never argv. Tests replace this seam."""
+    try:
+        p = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=120,
+                           env=dict(os.environ, GH_TOKEN=token))
+    except (OSError, subprocess.SubprocessError) as e:
+        return 127, "", str(e)
+    return p.returncode, p.stdout, p.stderr
 (CLASSIC_OFF, CLASSIC_CHECKS, CLASSIC_REVIEWS, RULE_KEYS, RULE_CHECKS, RULE_REVIEWS, URLS) = (
     rules_lib.CLASSIC_OFF, rules_lib.CLASSIC_CHECKS, rules_lib.CLASSIC_REVIEWS, rules_lib.RULE_KEYS,
     rules_lib.RULE_CHECKS, rules_lib.RULE_REVIEWS, rules_lib.URLS)
@@ -269,18 +298,82 @@ def protection(slug, base):
     return rules_lib.protection(lambda *a: gh(*a), slug, base)
 
 
+def reviewer_mode(slug):
+    """Who clears a BLOCKED-on-review PR (Alex 74 A): ("app", '') when the promote GitHub App is
+    configured and installed for the repo's owner — it approves and the merge runs WITHOUT
+    --admin; ("admin", why) when the App is not installed for the owner (404 — ak-devmode
+    personal repos) or no App is configured and the owner is a personal account — today's --admin
+    allowlist; (None, why) otherwise. A missing App config on an org owner, or an installation
+    lookup that fails any other way, refuses: never --admin where the App reviews."""
+    owner = slug.split("/", 1)[0]
+    try:
+        app_lib.load_meta(APP_DIR)
+    except app_lib.AppError:
+        doc, why = gh_json(f"users/{owner}")
+        kind = doc.get("type") if isinstance(doc, dict) else None
+        if kind == "User":
+            return "admin", f"no promote App configured and {owner} is a personal account"
+        return None, (f"no promote App config at {APP_DIR}/app.json (app_id, slug, owner — a setup step) and "
+                      f"{owner} is {kind or 'unreadable (' + (why or 'no type') + ')'}; "
+                      f"driver-merge {app_lib.NO_ADMIN} where the App reviews")
+    try:
+        app_lib.installation(APP_DIR, slug)
+    except app_lib.AppError as e:
+        if e.status == 404:
+            return "admin", f"the promote App is not installed for {owner}"
+        return None, f"{e}; driver-merge {app_lib.NO_ADMIN} where the App reviews"
+    return "app", ""
+
+
+def pending(c, rollup=True):
+    """A check entry still running (or expected), as opposed to finished and failed."""
+    if rollup and c.get("__typename") == "StatusContext":
+        return str(c.get("state") or "").upper() in {"PENDING", "EXPECTED"}
+    return str(c.get("status") or "").upper() != "COMPLETED"
+
+
+def required_unmet(slug, req, rollup, head):
+    """(unmet, waiting, why) for the base's required (check, app) set on `head`. A required check
+    is met when at least one entry exists — for a check bound to an app, a check run FROM that app,
+    read from the head's check-runs since the rollup carries no app (10.3-r2-03) — and EVERY entry
+    of that name, rollup or check run, any source, is satisfied (Alex 83, 10.3-r3-01). `waiting`:
+    every unmet one is absent or still running, none failed. `why` set: unreadable."""
+    if not (isinstance(rollup, list) and all(isinstance(c, dict) for c in rollup)):
+        return None, False, "the head's check list unreadable"
+    runs = []
+    if any(app for _, app in req):
+        runs, why = gh_pages(f"repos/{slug}/commits/{head}/check-runs?per_page=100", key="check_runs")
+        if runs is None or not all(isinstance(r, dict) for r in runs):
+            return None, False, (f"the head's check runs unreadable ({why or 'bad entry'}) — a required "
+                                 "check's app binding cannot be verified")
+    unmet, waiting = [], True
+    for ctx, app in sorted(req, key=lambda x: (x[0], x[1] or 0)):
+        rolled = [c for c in rollup if (c.get("name") or c.get("context")) == ctx]
+        mine = [r for r in runs if r.get("name") == ctx]
+        named = [entry_ok(c) for c in rolled] + [entry_ok(r, rollup=False) for r in mine]
+        present = (any(entry_ok(r, rollup=False) for r in mine if (r.get("app") or {}).get("id") == app)
+                   if app else bool(named))
+        if not (present and all(named)):
+            unmet.append(f"{ctx} (app {app})" if app else ctx)
+            waiting = waiting and all(entry_ok(c) or pending(c) for c in rolled) and \
+                all(entry_ok(r, rollup=False) or pending(r, rollup=False) for r in mine)
+    return unmet, waiting, ""
+
+
 def cond_mergeable(state, slug=None, base=None, rollup=None, head=None, review=None):
-    """(ok, detail, admin). BLOCKED earns --admin ONLY when GitHub says a review approval is
-    missing (reviewDecision REVIEW_REQUIRED), the base's protection is exactly the modelled
-    shape (Alex 97 allowlist — REVIEW_REQUIRED does not say the review is the ONLY thing missing:
-    strict checks, an unresolved conversation or a signature rule also hold BLOCKED), AND every required (check, app) of the base
-    (classic protection and rulesets) is satisfied on the head (Alex 83, 10.3-r3-01): at least
-    one entry exists — for a check bound to an app, a check run FROM that app, read from the
-    head's check-runs since the rollup carries no app (10.3-r2-03) — and EVERY entry of that
-    name, rollup or check run, any source, is satisfied. A failing status beside a green check
-    run, or one failing run of two, is not satisfied: GitHub requires both. Any other BLOCKED
-    (reviewDecision APPROVED / none / unreadable) is something this script cannot see: no
-    --admin. Protection, rulesets, the rollup or the check runs unreadable -> no --admin."""
+    """(ok, detail, mode). mode is False, "admin" or "app". BLOCKED clears ONLY when GitHub says
+    a review approval is missing (reviewDecision REVIEW_REQUIRED) AND every required (check, app)
+    of the base (classic protection and rulesets) is satisfied on the head (required_unmet). Then
+    reviewer_mode decides who clears it (Alex 74 A, superseding 68 A):
+      * "app" — the promote App approves the judged head and the merge runs WITHOUT --admin, so
+        GitHub enforces everything else itself (strict up-to-date included: merge updates the
+        branch and re-waits the checks); the modelled-shape allowlist is not needed
+      * "admin" — the App is not installed for the owner: --admin, and only when the base's
+        protection is exactly the modelled shape (Alex 97 allowlist — REVIEW_REQUIRED does not say
+        the review is the ONLY thing missing: strict checks, an unresolved conversation or a
+        signature rule also hold BLOCKED)
+    Any other BLOCKED (reviewDecision APPROVED / none / unreadable) is something this script cannot
+    see: refused. Protection, rulesets, the rollup or the check runs unreadable -> refused."""
     if state in MERGE_OK:
         return True, state, False
     if state != "BLOCKED":
@@ -288,35 +381,27 @@ def cond_mergeable(state, slug=None, base=None, rollup=None, head=None, review=N
     if review != "REVIEW_REQUIRED":
         return False, (f"BLOCKED with reviewDecision {review or 'none'} — something other than a missing "
                        "review approval blocks; no --admin"), False
+    mode, mwhy = reviewer_mode(slug)
+    if mode is None:
+        return False, f"BLOCKED on a missing review and {mwhy}", False
     req, outside, why = protection(slug, base)
     if req is None:
         return False, f"BLOCKED and {why} — no --admin without the base's protection", False
-    if outside:
+    if outside and mode == "admin":
         return False, (f"BLOCKED and the base's protection is not the modelled shape: {', '.join(outside[:6])}"
                        " — --admin would bypass it unread; no --admin"), False
-    if not (isinstance(rollup, list) and all(isinstance(c, dict) for c in rollup)):
-        return False, "BLOCKED and the head's check list unreadable — no --admin", False
-    runs = []
-    if any(app for _, app in req):
-        runs, why = gh_pages(f"repos/{slug}/commits/{head}/check-runs?per_page=100", key="check_runs")
-        if runs is None or not all(isinstance(r, dict) for r in runs):
-            return False, (f"BLOCKED and the head's check runs unreadable ({why or 'bad entry'}) — a required "
-                           "check's app binding cannot be verified; no --admin"), False
-    unmet = []
-    for ctx, app in sorted(req, key=lambda x: (x[0], x[1] or 0)):
-        named = [entry_ok(c) for c in rollup if (c.get("name") or c.get("context")) == ctx]
-        mine = [r for r in runs if r.get("name") == ctx]
-        named += [entry_ok(r, rollup=False) for r in mine]
-        present = (any(entry_ok(r, rollup=False) for r in mine if (r.get("app") or {}).get("id") == app)
-                   if app else bool(named))
-        if not (present and all(named)):
-            unmet.append(f"{ctx} (app {app})" if app else ctx)
+    unmet, _, why = required_unmet(slug, req, rollup, head)
+    if why:
+        return False, f"BLOCKED and {why}; no --admin", False
     if unmet:
         return False, (f"BLOCKED and required check(s) not satisfied on the head: {', '.join(unmet[:6])}"
                        " — missing, pending, failed, not from the bound app, or one entry of that name"
                        " not satisfied; no --admin"), False
+    if mode == "app":
+        return True, (f"BLOCKED only on a missing review approval — {len(req)} required check(s) satisfied; "
+                      "the promote App approves the head and it merges without --admin (Alex 74 A)"), "app"
     return True, (f"BLOCKED only on a missing review approval — {len(req)} required check(s) satisfied; "
-                  "merges with --admin when every other condition holds"), True
+                  f"merges with --admin when every other condition holds ({mwhy})"), "admin"
 
 
 def ensure_commits(repo, n, base_ref, shas):
@@ -650,12 +735,70 @@ def evaluate(a):
     fok, fdetail, hits, rng = cond_floor(a.repo, base_oid, head_oid)
     rows.append(("floor", fok, fdetail))
     rows.append(("ci",) + cond_ci(a.repo, rng))
-    mok, mdetail, admin = cond_mergeable(doc.get("mergeStateStatus"), slug, base, doc.get("statusCheckRollup"),
+    mok, mdetail, mode = cond_mergeable(doc.get("mergeStateStatus"), slug, base, doc.get("statusCheckRollup"),
                                          head_oid, doc.get("reviewDecision"))
     rows.append(("mergeable", mok, mdetail))
-    facts = {"slug": slug, "label": f"{slug}#{a.pr}", "base": base, "head": head_oid, "admin": admin,
+    facts = {"slug": slug, "label": f"{slug}#{a.pr}", "base": base, "head": head_oid, "admin": mode == "admin",
+             "app": mode == "app", "pr": a.pr, "updated": "",
              "degraded": degraded, "marker": marker, "hits": hits, "range": rng}
     return rows, facts
+
+
+def app_clear(a, facts):
+    """Alex 74 A — clear a BLOCKED-on-review PR without --admin. (ok, why). The promote App
+    approves the judged head (app_lib.approve_pinned: head read before and after posting
+    commit_id=head). If the base moved (compare behind_by > 0 — develop requires up-to-date on every
+    Kalpa repo and pmg-chatwoot) the branch is updated (expected_head_sha pins it to the judged head)
+    and every required check is re-waited on the NEW head (required_unmet; a failed one refuses at
+    once, CHECK_WAIT bounds the rest). facts["head"] becomes the head the merge pins. An approval
+    GitHub dismisses on the update (dismiss_stale_reviews) leaves the merge blocked: the read-back
+    reports it, never --admin."""
+    slug, n, judged = facts["slug"], a.pr, facts["head"]
+    try:
+        token = app_lib.reviewer_token(APP_DIR, slug)
+    except app_lib.AppError as e:
+        return False, f"{e}; driver-merge {app_lib.NO_ADMIN}"
+
+    def head_of():
+        try:
+            return pr_view(slug, n, "headRefOid").get("headRefOid")
+        except Refuse:
+            return None
+    ok, why = app_lib.approve_pinned(lambda args: gh_as(token, *args), head_of, slug, n, token, judged,
+                                     body="driver-merge: the gate judged this head; review-only approval (Alex 74 A)")
+    if not ok:
+        return False, f"promote App approval: {why}"
+    cmp, why = gh_json(f"repos/{slug}/compare/{facts['base']}...{judged}")
+    if not (isinstance(cmp, dict) and isinstance(cmp.get("behind_by"), int)):
+        return False, f"approved, but whether {facts['base']} moved is unreadable ({why or 'no behind_by'})"
+    if cmp["behind_by"] == 0:
+        return True, ""
+    rc, _, err = gh("api", "-X", "PUT", f"repos/{slug}/pulls/{n}/update-branch", "-f", f"expected_head_sha={judged}")
+    if rc:
+        return False, f"approved, but update-branch failed: {first_err(err, rc)}"
+    req, _, why = protection(slug, facts["base"])
+    if req is None:
+        return False, f"branch updated, but {why}"
+    deadline = time.time() + CHECK_WAIT
+    while True:
+        try:
+            doc = pr_view(slug, n, "headRefOid,statusCheckRollup")
+        except Refuse as e:
+            return False, f"branch updated, but the PR is unreadable: {e}"
+        head = doc.get("headRefOid")
+        if isinstance(head, str) and head and head != judged:
+            unmet, waiting, why = required_unmet(slug, req, doc.get("statusCheckRollup"), head)
+            if why:
+                return False, f"{why} on the updated head {head[:12]}"
+            if not unmet:
+                facts["head"] = facts["updated"] = head
+                return True, ""
+            if not waiting:
+                return False, (f"required check(s) not satisfied on the updated head {head[:12]}: "
+                               f"{', '.join(unmet[:6])}")
+        if time.time() >= deadline:
+            return False, f"branch updated, but the required checks did not finish on the new head within {CHECK_WAIT}s"
+        time.sleep(CHECK_POLL)
 
 
 def merge(a, facts):
@@ -666,6 +809,10 @@ def merge(a, facts):
     the head moved and someone else merged it there (10.3-r2-02). MERGED at another or an
     unreadable head is `elsewhere` (no `merged` event); unreadable or not MERGED with a merge
     commit is not merged, whatever gh said."""
+    if facts["app"]:
+        ok, why = app_clear(a, facts)
+        if not ok:
+            return None, why, "", ""
     cmd = ["pr", "merge", str(a.pr), "-R", facts["slug"], f"--{a.method}", "--match-head-commit", facts["head"]]
     if facts["admin"]:
         cmd.append("--admin")
@@ -721,7 +868,8 @@ def main(argv):
         print(f"  [{'ok' if ok else 'FAIL'}] {name}: {detail}")
     failed = [(n, d) for n, ok, d in rows if not ok]
     flags = ([f"degraded review: {facts['degraded']}"] if facts["degraded"] else []) + \
-        (["admin: branch protection"] if facts["admin"] and not failed else []) + ([facts["marker"]] if facts["marker"] else [])
+        (["admin: branch protection"] if facts["admin"] and not failed else []) + \
+        (["promote App approval (no --admin)"] if facts["app"] and not failed else []) + ([facts["marker"]] if facts["marker"] else [])
     print(f"verdict: {'ELIGIBLE' if not failed else f'REFUSED ({len(failed)} failed)'}"
           + "".join(f" · {f}" for f in flags))
     if a.cmd == "check":
@@ -739,6 +887,7 @@ def main(argv):
             return EXIT_REFUSED
         if sha:
             flags += [gh_flag] if gh_flag else []
+            flags += [f"branch updated to {facts['updated'][:12]}"] if facts["updated"] else []
             print(f"MERGED {facts['label']} {sha}" + (f" · {gh_flag}" if gh_flag else ""))
             body = f"repo={facts['slug']} pr={a.pr} base={facts['base']} sha={sha}" + "".join(f" · {f}" for f in flags)
             return EXIT_OK if post_event(a.repo, body) else EXIT_NO_EVENT

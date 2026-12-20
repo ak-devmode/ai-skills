@@ -69,6 +69,9 @@ LIVE_CLASSIC = {"url": "u", "required_pull_request_reviews": {
                 "required_conversation_resolution": {"enabled": False}, "lock_branch": {"enabled": False},
                 "allow_fork_syncing": {"enabled": False}}
 NOT_PROTECTED = (1, "Branch not protected (HTTP 404)")
+PENDING = [{"__typename": "CheckRun", "name": "ci", "status": "IN_PROGRESS"}]
+FAILED = [{"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "FAILURE"}]
+NEW_HEAD = "d" * 40  # the head update-branch makes
 SKIPPED = [{"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SKIPPED"},
            {"__typename": "StatusContext", "context": "x", "state": "NEUTRAL"}]
 
@@ -273,6 +276,34 @@ CASES = [
      {"merged": False, "packet": "two-way", "says": "not the checked head"}),
     ("read-back head unreadable", {"merge_rc": 1, "readback_head": None}, 1,
      {"merged": False, "packet": "two-way", "says": "an unreadable head"}),
+    # Alex 74 A (11.1-cfix item 4): no --admin where the promote App is installed for the owner —
+    # the App approves the judged head, the branch is updated when the base moved, the required
+    # checks are re-waited on the new head, and the merge runs without --admin
+    ("app: review missing -> App approves, no --admin", {"state": "BLOCKED", "app": "installed"}, 0,
+     {"merged": True, "admin": False, "approved": True, "event": "promote App approval"}),
+    ("app: strict develop is not refused, no --admin", {"state": "BLOCKED", "app": "installed",
+                                                     "protection": (0, dict(BOUND_CI, strict=True)),
+                                                     "check_runs": (0, [run("ci", APP)])},
+     0, {"merged": True, "admin": False, "approved": True}),
+    ("app: base moved -> update, re-wait, merge the new head", {"state": "BLOCKED", "app": "installed", "behind": 2,
+                                                             "wait": [[], PENDING, GREEN]},
+     0, {"merged": True, "admin": False, "approved": True, "updated": True, "event": "branch updated"}),
+    ("app: check fails on the updated head", {"state": "BLOCKED", "app": "installed", "behind": 1, "merge_only": True,
+                                            "wait": [FAILED]},
+     1, {"merged": False, "approved": True, "updated": True, "says": "not satisfied on the updated head"}),
+    ("app: head moved before approval", {"state": "BLOCKED", "app": "installed", "merge_only": True,
+                                       "head_moves": True},
+     1, {"merged": False, "says": "nothing approved"}),
+    ("app: config missing on an org -> refuse, never --admin", {"state": "BLOCKED", "owner_type": "Organization"},
+     1, {"merged": False, "says": "never falls back to --admin"}),
+    ("app: config missing, owner unreadable -> refuse", {"state": "BLOCKED", "owner_type": None},
+     1, {"merged": False, "says": "never falls back to --admin"}),
+    ("app: lookup fails -> refuse", {"state": "BLOCKED", "app": "error"}, 1, {"merged": False, "says": "HTTP 500"}),
+    # not installed for the owner (ak-devmode personal repos): today's --admin allowlist
+    ("app: not installed for the owner -> today's --admin", {"state": "BLOCKED", "app": "not-installed"}, 0,
+     {"merged": True, "admin": True}),
+    ("app: config missing, personal owner -> today's --admin", {"state": "BLOCKED", "owner_type": "User"}, 0,
+     {"merged": True, "admin": True}),
 ]
 
 
@@ -324,6 +355,8 @@ class DriverMergeTest(unittest.TestCase):
               "headRefName": "feature/x", "baseRefOid": base, "headRefOid": head,
               "mergeStateStatus": o.get("state", "CLEAN"), "reviewDecision": o.get("review", "REVIEW_REQUIRED"), "url": "u", "statusCheckRollup": o.get("checks", GREEN)}
 
+        now = {"head": head, "wait": list(o.get("wait", [GREEN]))}
+
         def gh(*args):
             calls.append(args)
             if args[:2] == ("pr", "view"):
@@ -332,10 +365,23 @@ class DriverMergeTest(unittest.TestCase):
                 if "state,mergeCommit,headRefOid" in args:
                     st = o.get("readback", "MERGED")
                     return 0, json.dumps({"state": st, "mergeCommit": {"oid": "f" * 40} if st == "MERGED" else None,
-                                          "headRefOid": o.get("readback_head", head)}), ""
+                                          "headRefOid": o.get("readback_head", now["head"])}), ""
+                if "headRefOid" in args:  # the App path's head reads
+                    return 0, json.dumps({"headRefOid": "c" * 40 if o.get("head_moves") else now["head"]}), ""
+                if "headRefOid,statusCheckRollup" in args:  # the re-wait on the updated head
+                    rollup = now["wait"].pop(0) if len(now["wait"]) > 1 else now["wait"][0]
+                    return 0, json.dumps({"headRefOid": now["head"], "statusCheckRollup": rollup}), ""
                 return 0, json.dumps(pr), ""
             if args[0] == "api":
-                path = args[-1]
+                path = next((x for x in reversed(args) if x.startswith(("repos/", "users/"))), args[-1])
+                if path.startswith("users/"):
+                    t = o.get("owner_type", "User")
+                    return (0, json.dumps({"login": "Owner", "type": t}), "") if t else (1, "", "HTTP 502")
+                if "/compare/" in path:
+                    return 0, json.dumps({"behind_by": o.get("behind", 0), "ahead_by": 1}), ""
+                if path.endswith("/update-branch"):
+                    now["head"] = NEW_HEAD
+                    return 0, json.dumps({"message": "Updating pull request branch."}), ""
                 if "/check-runs" in path:  # one page, as --paginate --slurp serves it
                     crc, runs = o.get("check_runs", (0, []))
                     if crc:
@@ -371,6 +417,21 @@ class DriverMergeTest(unittest.TestCase):
             argv.append("--driver")
         out = io.StringIO()
         real_sh, gates = dm.sh, []
+        app_dir = os.path.join(repo + "-app")  # absent: the App config is missing unless the case installs it
+        if o.get("app"):
+            os.makedirs(app_dir)
+            with open(os.path.join(app_dir, "app.json"), "w") as f:
+                json.dump({"app_id": 4242, "slug": "promote-reviewer", "owner": "Owner"}, f)
+
+        def installation(d, slug, **kw):
+            st = {"installed": 200, "not-installed": 404, "error": 500}[o["app"]]
+            if st != 200:
+                raise dm.app_lib.AppError(f"reviewer identity: the promote App is not installed on Owner (HTTP {st})", st)
+            return 77
+
+        def gh_as(token, *args):
+            calls.append(("AS", token) + args)
+            return 0, "{}", ""
 
         def fake_sh(cmd, cwd=None, timeout=120):
             if dm.VERDICT_GATE not in cmd:
@@ -380,9 +441,14 @@ class DriverMergeTest(unittest.TestCase):
             return grc, gdoc if isinstance(gdoc, str) else json.dumps(gdoc) + "\n", ""
         with mock.patch.dict(os.environ, env, clear=True), \
                 mock.patch.object(dm, "gh", self.fake_gh(o, base, head, calls)), \
-                mock.patch.object(dm, "sh", fake_sh), \
+                mock.patch.object(dm, "sh", fake_sh), mock.patch.object(dm, "APP_DIR", app_dir), \
+                mock.patch.object(dm, "CHECK_POLL", 0), mock.patch.object(dm, "CHECK_WAIT", 2), mock.patch.object(dm, "gh_as", gh_as), \
+                mock.patch.object(dm.app_lib, "installation", installation), \
+                mock.patch.object(dm.app_lib, "reviewer_token", lambda d, slug, **kw: "ghs_TOKEN"), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             rc = dm.main(argv)
+        self.assertTrue(all("ghs_TOKEN" not in " ".join(map(str, c)) for c in calls if c[0] != "AS"), calls)
+        self.assertNotIn("ghs_TOKEN", out.getvalue())
         self.assertTrue(all("--blocking" in g for g in gates), gates)
         outbox = os.path.join(repo, ".decision-queue", "outbox")
         files = sorted(os.listdir(outbox)) if os.path.isdir(outbox) else []
@@ -406,7 +472,20 @@ class DriverMergeTest(unittest.TestCase):
             with self.subTest(name):
                 rc, out, calls, packets, events = self.run_case("merge", o)
                 merges = [c for c in calls if c[:2] == ("pr", "merge")]
+                approvals = [c for c in calls if c[0] == "AS"]
+                updates = [c for c in calls if c[0] == "api" and any(str(x).endswith("/update-branch") for x in c)]
                 self.assertEqual(rc, want_rc, out)
+                self.assertEqual(bool(approvals), bool(want.get("approved")), approvals)
+                if approvals:  # pinned to the judged head, by the App's token only
+                    (approval,) = approvals
+                    self.assertEqual(approval[1], "ghs_TOKEN")
+                    self.assertIn("event=APPROVE", approval)
+                    self.assertTrue(any(str(x).startswith("commit_id=") and len(x) == 50 for x in approval), approval)
+                self.assertEqual(bool(updates), bool(want.get("updated")), updates)
+                if updates:
+                    self.assertTrue(any(str(x).startswith("expected_head_sha=") for x in updates[0]), updates)
+                    if want["merged"]:
+                        self.assertIn(NEW_HEAD, merges[0])
                 self.assertTrue(all("--auto" not in c for c in calls), "auto-merge must never be set")
                 if want.get("says"):
                     self.assertIn(want["says"], out)
@@ -442,13 +521,14 @@ class DriverMergeTest(unittest.TestCase):
 
     def test_check_never_merges_or_writes(self):
         for name, o, want_rc, _ in CASES:
-            if o.get("merge_rc") or o.get("readback") or "readback_head" in o:
+            if o.get("merge_rc") or o.get("readback") or "readback_head" in o or o.get("merge_only"):
                 continue  # merge-only failures: check is eligible there
             with self.subTest(name):
                 rc, out, calls, packets, events = self.run_case("check", o)
                 want = 1 if want_rc else 0
                 self.assertEqual(rc, want, out)
-                self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
+                self.assertEqual([c for c in calls if c[:2] == ("pr", "merge") or c[0] == "AS"
+                                  or "-X" in c], [], "check approves, updates and merges nothing")
                 self.assertEqual((packets, events), ([], []))
 
     def test_refusal_then_merged_elsewhere_is_a_second_packet(self):  # 10.3-r3-03

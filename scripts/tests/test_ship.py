@@ -1980,7 +1980,7 @@ class ReviewerApp(unittest.TestCase):
         tok = sl.reviewer_token(self.cfg, "org/svc", platform="linux", http=self.http())
         self.assertEqual(tok, "ghs_" + "T" * 36)
         (m1, u1, jwt, _), (m2, u2, jwt2, body) = self.calls
-        self.assertEqual((m1, u1), ("GET", "https://api.github.com/orgs/org/installation"))
+        self.assertEqual((m1, u1), ("GET", "https://api.github.com/repos/org/svc/installation"))
         self.assertEqual((m2, u2), ("POST", "https://api.github.com/app/installations/77/access_tokens"))
         self.assertEqual(body, {"repositories": ["svc"], "permissions": {"pull_requests": "write"}})
         self.assertEqual(jwt, jwt2)

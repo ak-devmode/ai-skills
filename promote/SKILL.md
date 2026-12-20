@@ -28,7 +28,11 @@ CI is green, when the reviewer identity approves, whether a deploy is proven, wh
 hotfix) is the engine's, and its STOP reason is the diagnosis to start from. The engine's
 staging and main merges never take `--admin` (D64): a review-only GitHub App approves the head
 it judged, and GitHub enforces the checks and freshness. The develop merges before it (§3.2)
-are driver-merge's, under driver-merge's own rules (Alex 68).
+are driver-merge's, under driver-merge's own rules — and since Alex 74 A (2026-12-20,
+superseding 68 A) they take no `--admin` either wherever the App is installed for the repo's
+owner: driver-merge has the same App approve the judged head, updates the branch when develop
+moved, re-waits the required checks and merges without `--admin`. Only an owner without the App
+(ak-devmode personal repos) keeps driver-merge's narrow `--admin` case.
 
 Prod is gated in the engine, not here: before any `main` merge it asks for `yes` on its own
 TTY, bound to the plan's intent hash (scopes, PRs, repos, migrations). The main leg is Alex's
@@ -111,7 +115,9 @@ PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scri
 
 - [ ] **A refusal is a STOP.** Exit non-zero: quote driver-merge's `[FAIL]` lines and its
       `NOT MERGED` / `PACKET` line to Alex and stop. Do not launch the run. driver-merge's rules
-      (its narrow `--admin` case included) are its own; this skill never works around them.
+      (the App approval, and the narrow `--admin` case where no App is installed) are its own;
+      this skill never works around them. A refusal naming the App config is a setup step for
+      Alex, never a reason to merge by hand with `--admin`.
 - [ ] **All merged** (re-run §3.1: no `plan develop … needs its develop merge` line) → §3.3.
 
 3.3 Launch the run in a visible pane. **`--to staging`** runs as below. **`--to main`** runs

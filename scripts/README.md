@@ -112,7 +112,12 @@ by `test_entrypoint.py`'s compile check.
       review's base..head for the repo in the unit (else "unreviewed commits", named), verdict-gate.py
       --blocking reads `pass` (advisory, not-judged, predates or unknown = no merge), door.py finds no floor path on
       merge-base..head, no CI definition touched (workflows, actions, CODEOWNERS… — a two-way "CI change"
-      packet, Alex merges by hand; not floor: CI edits are reversible), mergeStateStatus CLEAN/HAS_HOOKS (BLOCKED → `--admin` only when
+      packet, Alex merges by hand; not floor: CI edits are reversible), mergeStateStatus CLEAN/HAS_HOOKS (BLOCKED on
+      reviewDecision REVIEW_REQUIRED with every required check satisfied, Alex 74 A: where the promote GitHub App
+      (`app_lib.py`, D64) is installed for the owner, the App approves the judged head, the branch is updated when
+      the base moved, the required checks are re-waited on the new head and the merge runs WITHOUT `--admin`; App
+      config missing on an org owner refuses, never `--admin`. Only where the App is not installed for the owner, or
+      no App is configured and the owner is a personal account: `--admin` only when
       reviewDecision is REVIEW_REQUIRED, the base's protection is EXACTLY the modelled shape — an allowlist
       (Alex 97): required checks with strict off + required reviews, every other classic setting off or
       absent, no ruleset rule but a non-strict required_status_checks or a pull_request without thread
@@ -296,8 +301,9 @@ same failure as a rule nobody obeys.
 `ship.py` promotes exactly a list of scopes' PRs up a project's ladder (develop → staging →
 main), heals the ladder back down and proves every deploy. `/promote` is its thin skill
 (Claude Code reserves `/ship`). `ship_lib.py` holds the adapters (git, gh, SSM host, lock,
-TOML subset, PR block); `rules_lib.py` is the branch-ruleset reader shared with
-`driver-merge.py`. Stdlib only.
+TOML subset, PR block); `rules_lib.py` is the branch-ruleset reader and `app_lib.py` the
+promote GitHub App (reviewer identity, D64: key, JWT, installation, token, pinned approve),
+both shared with `driver-merge.py`. Stdlib only.
 
 ```
 ship.py init    --docs D --project P [--org O] [--gh-account A] [--check] REPO_PATH...

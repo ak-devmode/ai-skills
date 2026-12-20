@@ -50,6 +50,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-20) Alex 75: Kalpa tiers T0 infrastructure · T1 12 services · T2 backbone · T3 gateway-go · T4 fe hq-fe.
 - (2026-12-20) Alex 76 (task 1.6): APPROVED kalpa-docs/ship.toml (cc34bda0) and pmg-docs/ship.toml (914e0c3), both `init --check` 0 drift against the live repos, plus the real dry-run plan `ship.py plan --to main 245` (all PRs landed, tiers ordered, intent cf0a5bbc7ad9).
 - (2026-12-20) Alex 77: review outcome accepted at round 8 (last finding r8-01 fixed 3247821); post-r8 commits are checked by /verify run 2's judge, no further review round.
+- (2026-12-20) Alex 78 A: verify run 2 (cap STOP, 3 blocks) -> one narrow run 3, then stop whatever it says. Fix lane 11.1-efix: driver-merge update-wait accepts an unrelated new head (pin the update result), workflow_run CD read as deploy n/a (fail closed), content-changing heal deploy test. Driver: fetch docs on the box + evidence bundle (both ship.toml, init --check, plan output). Deferred to 11.2 TO-DO: pmg-integrations workflow-only deploy proof (scope 4.1 allows it; today it fails closed with no deploy host).
 
 ---
 

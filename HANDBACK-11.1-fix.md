@@ -2,7 +2,8 @@
 
 **Header.** Round 1 (`11.1-r1`) was DEGRADED: codex timed out, and the Claude fallback ran instead.
 Round 2 (`11.1-r2`) ran on codex `gpt-6.1-sol` and was NOT degraded. It returned DO NOT SHIP with 14
-findings, and all 14 are now fixed. Round 3 status is in §5.
+findings, and all 14 are now fixed. Round 3 (`11.1-r3`) also ran on codex (NOT degraded) and returned DO NOT SHIP with 9 open findings. That round is the
+cap: the lane ends **without SHIP** (§5).
 
 ## 1. Path audit — every read of gating data, and what it does when the read fails
 
@@ -219,7 +220,36 @@ disposition lines are in §6.
 
 ## 5. Re-review
 
-Pending.
+- r1: DEGRADED (codex timeout, Claude fallback). 35 findings, all fixed.
+- r2: codex `gpt-6.1-sol`. DO NOT SHIP, 14 findings, all fixed (§3.3, §3.4).
+- r3: codex `gpt-6.1-sol`, range `b59c595..0c132c0`. DO NOT SHIP, 9 findings
+  (`plans/11-ship-skill-engine/artifacts/review-11.1-r3.md`). This is the round cap, so they are
+  **open**. `review.py` refuses to defer a blocking finding, and refuses to defer any finding while
+  the round is ≤ 3, so none has a disposition yet.
+
+Open at the cap:
+
+- [ ] 11.1-r3-01 BLOCKING: `rules_lib.first_err` truncates raw gh stderr before redaction.
+  Fix: route it through `ship_lib.clip`.
+- [ ] 11.1-r3-02 BLOCKING: SYNC and TAG are read outside the host flock and are not bound to one
+  deploy. Fix: read them under the flock together with DEPLOY_STATE_EPOCH, or have the host report
+  its own deploy id.
+- [ ] 11.1-r3-03 BLOCKING: `ports_of` skips one-line upstream blocks
+  (`upstream x { server …; }`). Fix: parse braces, not lines.
+- [ ] 11.1-r3-04 BLOCKING: `strict_ok` authorizes `--admin`, which skips GitHub's strict base
+  freshness. Fix: re-check base ancestry at merge time, or refuse `--admin` under strict.
+- [ ] 11.1-r3-05 BLOCKING: the fresh protection read drops unbound required contexts. Fix: add
+  newly required checks to `ci()` gating.
+- [ ] 11.1-r3-06 BLOCKING: lock ownership is not rechecked before `develop_merges`. Fix: call
+  `check_locks` there.
+- [ ] 11.1-r3-07 SHOULD FIX: pending feature→develop PRs cannot merge through /promote's helper
+  pane, because of driver-merge pane registration.
+- [ ] 11.1-r3-08 SHOULD FIX: one repo-wide health setting is applied to every upstream port (an
+  HTTP + gRPC gateway).
+- [ ] 11.1-r3-09 SHOULD FIX: the README puts `upstream_conf`/`health` under `deploy`, but the
+  code reads them from `repos.<name>`.
+
+Next: a fresh lane (or Alex) fixes r3-01…09 and runs a round-4 review. That needs the cap raised.
 
 ## 6. Disposition lines
 

@@ -391,6 +391,16 @@ class DriverMergeTest(unittest.TestCase):
         events = [readj(os.path.join(outbox, f)) for f in files if f.startswith("evt-")]
         return rc, out.getvalue(), calls, packets, events
 
+    def test_first_err_redacts_before_clipping(self):  # 11.1-r3-01
+        got = dm.first_err("fatal: https://user:" + "p" * 300 + "@github.com/o/x\n", 1)
+        self.assertNotIn("ppppp", got)
+
+    def test_malformed_credentialed_origin_is_not_echoed(self):  # 11.1-r4-06
+        with mock.patch.object(dm, "git", return_value=(0, "https://u:s3cretpw@github.com\n", "")):
+            with self.assertRaises(dm.Refuse) as cm:
+                dm.repo_slug("/r")
+        self.assertNotIn("s3cretpw", str(cm.exception))
+
     def test_merge_table(self):
         for name, o, want_rc, want in CASES:
             with self.subTest(name):

@@ -459,7 +459,7 @@ class Engine:
             return self.wait(("mergeable", lv, repo, n), f"{repo} #{n} mergeability")
         if pr.get("mergeStateStatus") not in MERGE_OK:  # no --admin, ever (D64): GitHub enforces checks
             if pr.get("mergeStateStatus") == "BLOCKED" and pr.get("reviewDecision") == "REVIEW_REQUIRED":
-                return self.approve(lv, repo, pr)       # and freshness; the reviewer identity approves
+                return self.approve(lv, repo, pr, judged)  # and freshness; the reviewer identity approves
             raise Stop(f"{repo} #{n} into {lv} is {pr.get('mergeStateStatus') or 'unreadable'} (review "
                        f"{pr.get('reviewDecision') or 'none'}) — GitHub refuses the merge and /ship never uses --admin")
         if not self.baseline(lv, repo, pr):
@@ -500,15 +500,16 @@ class Engine:
         raise Stop(f"{repo} #{n} gating check(s) failed: {', '.join(sorted({r['name'] for r in bad}))}"
                    + (" (flake reruns used up)" if flake else ""))
 
-    def approve(self, lv, repo, pr):
+    def approve(self, lv, repo, pr, judged):
         """D64: a review-only bot identity approves /promote's PR once per judged head, then the
-        merge waits for GitHub to count it. The token is read here, lives only in gh's env, and
-        is never printed; no reviewer configured is a clean STOP."""
-        rc, n, head = self.rc(repo), pr["number"], pr["headRefOid"]
+        merge waits for GitHub to count it. The approval is pinned to `judged` (commit_id) and the
+        adapter refuses a head that moved before or while it posts (11.1-r6-01). The token is read
+        here, lives only in gh's env, and is never printed; no reviewer configured is a clean STOP."""
+        rc, n, head = self.rc(repo), pr["number"], judged
         if (lv, repo, n, head) not in self.approved:
             token = sl.reviewer_token(self.cfg.get("reviewer") or {}, rc["slug"])
             self.check_locks()
-            ok, err = self.gh.approve(rc["slug"], n, token)
+            ok, err = self.gh.approve(rc["slug"], n, token, head)
             if not ok:
                 self.emit(lv, repo, n, "approve", "fail", ref=head)
                 raise Stop(f"{repo} #{n}: the reviewer identity could not approve: {err}")

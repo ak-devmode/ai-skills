@@ -1023,13 +1023,24 @@ class GitHub:
                              *(["--match-head-commit", head] if head else []))
         return rc == 0, clip(err, 200)
 
-    def approve(self, slug, n, token):
-        """The reviewer identity's approval (D64). The token goes only into gh's env (GH_TOKEN
-        wins over the stored login) and is scrubbed from any error before it is returned."""
-        rc, _, err = sh(["gh", "pr", "review", str(n), "-R", slug, "--approve", "--body",
-                         "/ship: CI judged this head; review-only approval (D64)"],
+    def approve(self, slug, n, token, sha):
+        """The reviewer identity's approval (D64), pinned to the judged head `sha`: the review is
+        posted with commit_id=sha, and the PR head is read immediately before and after posting —
+        a head that is not `sha` either time is a refusal (11.1-r6-01). The token goes only into
+        gh's env (GH_TOKEN wins over the stored login) and is scrubbed from any error returned."""
+        head = (self.pr_view(slug, n) or {}).get("headRefOid")
+        if head != sha:
+            return False, f"the head is {str(head)[:12]}, not the judged {sha[:12]} — nothing approved; re-run"
+        rc, _, err = sh(["gh", "api", "-X", "POST", f"repos/{slug}/pulls/{n}/reviews", "-f", f"commit_id={sha}",
+                         "-f", "event=APPROVE", "-f", "body=/ship: CI judged this head; review-only approval (D64)"],
                         env=dict(os.environ, GH_TOKEN=token))
-        return rc == 0, clip(redact((err or "").replace(token, "[token]")), 200)
+        if rc:
+            return False, clip(redact((err or "").replace(token, "[token]")), 200)
+        head = (self.pr_view(slug, n) or {}).get("headRefOid")
+        if head != sha:
+            return False, (f"the head moved to {str(head)[:12]} while {sha[:12]} was approved — the approval "
+                           "covers only the judged commit; re-run")
+        return True, ""
 
     def cd_run(self, slug, branch, sha, workflow):
         rows = self._json("run", "list", "-R", slug, "--branch", branch, "-w", os.path.basename(workflow), "-L", "20",

@@ -62,7 +62,7 @@ class FakeGH:
         self.checks_of, self.mstate, self.rules = {}, {}, {}
         self.check_runs = {}
         self.merges, self.reruns, self.updates, self.calls = [], [], [], []
-        self.approve_err = ""
+        self.approve_err, self.approvals = "", []
         self.cd, self.flake_log, self.merge_err, self.crash_on, self.on_merge = "success", "", None, None, None
         self.before_merge, self.rerun_rc = None, 0
 
@@ -118,10 +118,17 @@ class FakeGH:
         bare_merge(self.remotes[slug], p["headRefName"], p["baseRefName"], f"Merge {p['baseRefName']} into head")
         self.updates.append((slug, n))
 
-    def approve(self, slug, n, token):
+    def approve(self, slug, n, token, sha=None):
+        """GitHub's semantics for the real adapter: a review posted with commit_id=sha approves
+        sha, and the adapter refuses a head that is not sha; without one gh approves whatever
+        the head is at call time (11.1-r6-01)."""
         self.calls.append(("approve", slug, n))
         if self.approve_err:
             return False, self.approve_err
+        head = self._view(slug, n)["headRefOid"]
+        if sha is not None and head != sha:
+            return False, f"the head moved to {head[:12]}, not the judged {sha[:12]}"
+        self.approvals.append((slug, n, sha or head))
         if self.mstate.get((slug, n)) == "BLOCKED":
             self.mstate[(slug, n)] = "CLEAN"  # the bot's approval satisfies the review rule
         return True, ""
@@ -581,6 +588,24 @@ class Gates(Fixture):
         self.assertIn(("merge", "org/svc", 101), self.gh.calls)
         self.assertIn("staging svc #101 approve ok", self.steps())
 
+    def test_a_push_after_judging_is_never_approved(self):  # 11.1-r6-01
+        self.blocked_on_review(token=None)
+        moved = []
+
+        def token_then_push(cfg, slug):  # a push lands while the token is minted
+            bare, p = self.gh.remotes["org/svc"], self.gh.prs[("org/svc", 101)]
+            tip = git(bare, "rev-parse", p["headRefName"])
+            c = git(bare, "commit-tree", tip + "^{tree}", "-p", tip, "-m", "late push")
+            git(bare, "update-ref", "refs/heads/" + p["headRefName"], c)
+            moved.append(c)
+            return "tok"
+        with mock.patch.object(sl, "reviewer_token", token_then_push):
+            self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
+        self.assertTrue(moved)
+        self.assertNotIn(moved[0], [sha for _, _, sha in self.gh.approvals], "approved an unjudged head")
+        self.assertIn("could not approve", self.stop())
+        self.assertFalse([c for c in self.gh.calls if c[0] == "merge"])
+
     def test_no_reviewer_identity_stops_cleanly(self):
         self.blocked_on_review(token=None)
         self.assertEqual(self.run_to("staging", "s1"), 1)
@@ -610,17 +635,47 @@ class Gates(Fixture):
         self.assertIn("never uses --admin", self.stop())
         self.assertFalse([c for c in self.gh.calls if c[0] == "merge"])
 
-    def test_approve_puts_the_token_only_in_gh_env(self):
-        seen = {}
+    @staticmethod
+    def approve_adapter(heads, post_rc=0, post_err=""):
+        """The real GitHub.approve over a fake gh: `heads` are the PR heads successive views
+        return; the review POST answers post_rc/post_err. (ok, err, posts)."""
+        posts, heads = [], list(heads)
+
         def fake(cmd, timeout=300, env=None):
-            seen.update(cmd=cmd, env=env)
-            return 1, "", "bad credentials for tok-S3CRET"
+            if cmd[1:3] == ["pr", "view"]:
+                return 0, json.dumps({"number": 5, "state": "OPEN", "headRefOid": heads.pop(0)}), ""
+            posts.append((cmd, env))
+            return post_rc, "", post_err
         with mock.patch.object(sl, "sh", fake):
-            ok, err = sl.GitHub().approve("org/svc", 5, "tok-S3CRET")
+            ok, err = sl.GitHub().approve("org/svc", 5, "tok-S3CRET", "a" * 40)
+        return ok, err, posts
+
+    def test_approve_puts_the_token_only_in_gh_env(self):
+        ok, err, posts = self.approve_adapter(["a" * 40], 1, "bad credentials for tok-S3CRET")
         self.assertFalse(ok)
-        self.assertNotIn("tok-S3CRET", " ".join(seen["cmd"]) + err)
-        self.assertEqual(seen["env"]["GH_TOKEN"], "tok-S3CRET")
-        self.assertIn("--approve", seen["cmd"])
+        (cmd, env), = posts
+        self.assertNotIn("tok-S3CRET", " ".join(cmd) + err)
+        self.assertEqual(env["GH_TOKEN"], "tok-S3CRET")
+        self.assertIn("event=APPROVE", cmd)
+
+    def test_approve_is_pinned_to_the_judged_sha(self):  # 11.1-r6-01
+        ok, err, posts = self.approve_adapter(["a" * 40, "a" * 40])
+        self.assertEqual((ok, err), (True, ""))
+        (cmd, _), = posts
+        self.assertIn("commit_id=" + "a" * 40, cmd)
+        self.assertIn("repos/org/svc/pulls/5/reviews", cmd)
+
+    def test_approve_refuses_a_head_that_moved_before_posting(self):  # 11.1-r6-01
+        ok, err, posts = self.approve_adapter(["b" * 40])
+        self.assertFalse(ok)
+        self.assertIn("nothing approved", err)
+        self.assertEqual(posts, [])
+
+    def test_approve_refuses_a_head_that_moved_while_posting(self):  # 11.1-r6-01
+        ok, err, posts = self.approve_adapter(["a" * 40, "b" * 40])
+        self.assertFalse(ok)
+        self.assertIn("moved to bbbbbbbbbbbb", err)
+        self.assertEqual(len(posts), 1)
 
     def test_merge_502_rereads_the_pr_and_continues(self):
         self.gh.merge_err = "HTTP 502"

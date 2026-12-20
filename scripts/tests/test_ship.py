@@ -154,8 +154,12 @@ class FakeGH:
     def login(self):
         return "alex"
 
-    def develop_merge(self, repo_path, pr, scope, unit, authority=""):
-        slug = self.paths[os.path.realpath(repo_path)]
+    def develop_merge(self, repo_path, pr, scope, unit, before_merge=None):
+        self.dm_calls.append((repo_path, pr, git(repo_path, "rev-parse", "HEAD")))
+        if before_merge:
+            before_merge()
+        slug = next(v for k, v in self.paths.items() if k == os.path.realpath(repo_path)
+                    or os.path.realpath(git(repo_path, "rev-parse", "--git-common-dir")).startswith(k))
         p = self.prs[(slug, pr)]
         c = bare_merge(self.remotes[slug], p["baseRefName"], p["headRefName"], f"Merge pull request #{pr}")
         p.update(state="MERGED", mergeCommit=c)
@@ -1472,13 +1476,12 @@ class Round3(Clocked):
         self.assertIn("STOP", "\n".join(self.out))
         self.assertNotIn("tok123secretvalue", "\n".join(self.out))
 
-    # r3-04
-    def test_develop_merge_after_lock_takeover_stops(self):
+    # 11.1-r4-05: the engine never merges a source PR; `ship.py sources` does, from the driver pane
+    def test_engine_with_an_unmerged_source_pr_stops_and_names_sources(self):
         self.gh.prs[("org/svc", 1)]["state"] = "OPEN"
         self.gh.develop_merge = mock.Mock(return_value=(True, "merged"))
-        with self.stolen_after_take():
-            self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
-        self.assertIn("no longer this run's", self.stop())
+        self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
+        self.assertIn("ship.py sources", self.stop())
         self.gh.develop_merge.assert_not_called()
 
     def test_build_push_after_lock_takeover_stops(self):
@@ -1509,17 +1512,91 @@ class Round3(Clocked):
         self.assertIn("no longer this run's", self.stop())
         self.assertEqual([c for c in self.gh.calls if c[0] == "merge"], [])
 
-    # r3-07
-    def test_develop_merge_runs_driver_merge_gates_as_a_library(self):
-        seen = []
-        stub = type("DM", (), {"engine_merge": staticmethod(
-            lambda *a, **k: (seen.append((a, k)), (0, "MERGED org/svc#1 abc"))[1])})
-        with mock.patch.object(sl, "load_driver_merge", lambda: stub, create=True), \
-                mock.patch.object(sl, "sh", side_effect=AssertionError("no driver-merge CLI")):
+    def test_develop_merge_lets_a_lock_stop_through(self):  # 11.1-r4-04
+        def em(repo, pr, scope, unit, method, before_merge):
+            before_merge()
+            return 0, "MERGED"
+        stub = type("DM", (), {"engine_merge": staticmethod(em)})
+
+        def lost():
+            raise sl.Stop("lock on svc is no longer this run's")
+        with mock.patch.object(sl, "load_driver_merge", lambda: stub):
+            with self.assertRaises(sl.Stop):
+                sl.GitHub().develop_merge("/r", 1, "/s", "11.1", before_merge=lost)
+        crash = type("DM", (), {"engine_merge": staticmethod(lambda *a, **k: 1 / 0)})
+        with mock.patch.object(sl, "load_driver_merge", lambda: crash):
             ok, why = sl.GitHub().develop_merge("/r", 1, "/s", "11.1")
-        self.assertTrue(ok)
-        self.assertEqual(why, "MERGED org/svc#1 abc")
-        self.assertEqual(len(seen), 1)
+        self.assertFalse(ok)
+        self.assertIn("ZeroDivisionError", why)
+
+
+class Sources(Fixture):
+    """`ship.py sources` (D43, 11.1-r4-04/05/08): open PR-block rows merged from the driver pane,
+    gated in a worktree at the PR head, under this command's own lock."""
+
+    def setUp(self):
+        super().setUp()
+        self.gh.dm_calls = []
+        self.repo("svc", {"a.txt": "a\n"})
+        self.config({"svc": ""})
+        w = self.src["svc"]
+        git(w, "fetch", "-q", "origin")
+        git(w, "checkout", "-q", "-B", "f1", "origin/develop")
+        self.edit("svc", "b.txt", "", "pr1\n")
+        git(w, "add", "-A")
+        git(w, "commit", "-qm", "pr1")
+        git(w, "push", "-q", "-f", "origin", "HEAD:refs/heads/f1")
+        self.head = git(w, "rev-parse", "HEAD")
+        git(w, "checkout", "-q", "--detach", "origin/develop")  # the primary checkout is NOT at the PR head
+        self.gh.prs[("org/svc", 1)] = {"number": 1, "state": "OPEN", "headRefName": "f1", "baseRefName": "develop",
+                                       "mergeCommit": None, "title": "pr 1", "headRefOid": self.head,
+                                       "mergeStateStatus": "CLEAN", "reviewDecision": "APPROVED"}
+        self.scope("s1", [("svc", 1)])
+
+    def sources(self):
+        return self.ship("sources", "--config", self.cfg, "s1")
+
+    def test_merges_in_a_worktree_at_the_pr_head_not_the_primary_checkout(self):  # 11.1-r4-08
+        self.assertEqual(self.sources(), 0, self.out)
+        (path, pr, at), = self.gh.dm_calls
+        self.assertEqual(at, self.head)
+        self.assertNotEqual(os.path.realpath(path), os.path.realpath(self.src["svc"]))
+        self.assertEqual(self.gh.prs[("org/svc", 1)]["state"], "MERGED")
+        self.assertFalse(os.path.exists(path), "the gate worktree is removed")
+        self.assertEqual(git(self.gh.remotes["org/svc"], "for-each-ref", "refs/ship/lock"), "", "lock released")
+
+    def test_lock_taken_over_before_the_merge_stops_and_nothing_merges(self):  # 11.1-r4-04
+        real = sl.lock_take
+
+        def take(g, *a, **k):
+            oid = real(g, *a, **k)
+            bare = self.gh.remotes["org/svc"]
+            git(bare, "update-ref", "refs/ship/lock", git(bare, "rev-parse", "develop"))
+            return oid
+        with mock.patch.object(sl, "lock_take", take):
+            self.assertEqual(self.sources(), 1, self.out)
+        self.assertIn("no longer this run's", self.stop())
+        self.assertEqual(self.gh.prs[("org/svc", 1)]["state"], "OPEN")
+        self.assertFalse(any("ship.py unlock" in ln for ln in self.out), "never advise unlocking another run's lock")
+
+    def test_branch_moved_past_githubs_head_stops(self):
+        real = self.gh.pr_view
+        self.gh.pr_view = lambda slug, n: dict(real(slug, n), headRefOid="0" * 40)  # GitHub saw a newer push
+        self.assertEqual(self.sources(), 1, self.out)
+        self.assertIn("the branch moved", self.stop())
+        self.assertEqual(self.gh.dm_calls, [])
+
+    def test_review_required_is_approved_by_the_reviewer_identity(self):
+        self.gh.mstate[("org/svc", 1)] = "BLOCKED"
+        with mock.patch.object(sl, "reviewer_token", lambda cfg, slug: "tok"):
+            self.assertEqual(self.sources(), 0, self.out)
+        self.assertIn(("approve", "org/svc", 1), self.gh.calls)
+        self.assertEqual(self.gh.prs[("org/svc", 1)]["state"], "MERGED")
+
+    def test_nothing_open_is_a_no_op(self):
+        self.gh.prs[("org/svc", 1)]["state"] = "MERGED"
+        self.assertEqual(self.sources(), 0, self.out)
+        self.assertEqual(self.gh.dm_calls, [])
 
 
 class Round3Proof(unittest.TestCase):
@@ -1758,16 +1835,29 @@ class ReviewerApp(unittest.TestCase):
         self.assertNotIn("PRIVATE KEY", msg)
         self.assertNotIn(self.calls[0][2], msg)  # the JWT
 
-    def test_darwin_reads_the_keychain_and_decodes_hex(self):
+    def test_darwin_reads_the_keychain_hex_or_plain(self):
+        for form, value in (("hex", self.pem.encode().hex()), ("plain", self.pem.strip())):
+            with self.subTest(form):
+                sl._TOKENS.clear()
+                self.calls.clear()
+                self.app(pem=False)
+                seen = {}
+                real = sl.sh
+
+                def fake(cmd, timeout=300, env=None):
+                    if cmd[0] == "security":
+                        seen["cmd"] = cmd
+                        return 0, value + "\n", ""
+                    return real(cmd, timeout, env)
+                with mock.patch.object(sl, "sh", fake):
+                    tok = sl.reviewer_token(self.cfg, "org/svc", platform="darwin", http=self.http())
+                self.assertTrue(tok.startswith("ghs_"))
+                self.assertEqual(seen["cmd"][1:6], ["find-generic-password", "-s", "promote-github-app", "-a", "promote"])
+
+    def test_darwin_garbage_keychain_value_stops_without_echo(self):
         self.app(pem=False)
-        seen = {}
-        real = sl.sh
-        def fake(cmd, timeout=300, env=None):
-            if cmd[0] == "security":
-                seen["cmd"] = cmd
-                return 0, self.pem.encode().hex() + "\n", ""
-            return real(cmd, timeout, env)
-        with mock.patch.object(sl, "sh", fake):
-            tok = sl.reviewer_token(self.cfg, "org/svc", platform="darwin", http=self.http())
-        self.assertTrue(tok.startswith("ghs_"))
-        self.assertEqual(seen["cmd"][1:6], ["find-generic-password", "-s", "promote-github-app", "-a", "promote"])
+        with mock.patch.object(sl, "sh", lambda cmd, timeout=300, env=None: (0, "zz-not-a-key-zz\n", "")):
+            with self.assertRaises(sl.Stop) as cm:
+                sl.reviewer_token(self.cfg, "org/svc", platform="darwin", http=self.http())
+        self.assertIn("no GitHub App private key", str(cm.exception))
+        self.assertNotIn("zz-not-a-key", str(cm.exception))

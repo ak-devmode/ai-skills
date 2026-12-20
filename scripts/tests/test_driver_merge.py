@@ -361,7 +361,7 @@ class DriverMergeTest(unittest.TestCase):
 
     def run_case(self, cmd, o):
         repo, scope, base, head = self.build(o)
-        calls = []
+        calls = o["calls"] if "calls" in o else []
         env = {k: v for k, v in os.environ.items() if k != "DECISION_QUEUE_URL" and not k.startswith("HERDR_")}
         env["CLAUDE_CODE_SESSION_ID"] = "test-session"
         if o.get("herdr"):
@@ -382,8 +382,8 @@ class DriverMergeTest(unittest.TestCase):
                 mock.patch.object(dm, "gh", self.fake_gh(o, base, head, calls)), \
                 mock.patch.object(dm, "sh", fake_sh), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            if cmd == "engine":  # /ship's library entry (11.1-r3-07): no --driver, no pane registration
-                rc, text = dm.engine_merge(repo, 7, scope, "10.3", "squash", "ship run r-test")
+            if cmd == "engine":  # `ship.py sources`' library entry: the pane's own registration decides
+                rc, text = dm.engine_merge(repo, 7, scope, "10.3", "squash", o.get("before_merge"))
                 print(text, end="")
             else:
                 rc = dm.main(argv)
@@ -405,14 +405,35 @@ class DriverMergeTest(unittest.TestCase):
                 dm.repo_slug("/r")
         self.assertNotIn("s3cretpw", str(cm.exception))
 
-    def test_engine_merge_from_an_unregistered_pane_runs_every_other_gate(self):  # 11.1-r3-07
-        rc, out, calls, packets, events = self.run_case("engine", {"herdr": "unregistered", "driver": False})
-        self.assertEqual(rc, 0, out)
-        self.assertIn("[ok] driver: engine", out)
-        self.assertEqual([e["kind"] for e in events], ["merged"], out)
-        red = [dict(GREEN[0], conclusion="FAILURE")]
-        rc, out, calls, packets, events = self.run_case("engine", {"herdr": "unregistered", "driver": False, "checks": red})
+    def test_engine_merge_from_an_unregistered_pane_is_refused(self):  # 11.1-r4-05
+        rc, out, calls, packets, events = self.run_case("engine", {"herdr": "unregistered"})
         self.assertEqual(rc, dm.EXIT_REFUSED, out)
+        self.assertIn("[FAIL] driver", out)
+        self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
+
+    def test_engine_merge_from_the_registered_driver_pane_merges(self):
+        rc, out, calls, packets, events = self.run_case("engine", {"herdr": "driver"})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([e["kind"] for e in events], ["merged"], out)
+
+    def test_engine_merge_never_uses_admin(self):  # D64
+        rc, out, calls, packets, events = self.run_case("engine", {"herdr": "driver", "state": "BLOCKED"})
+        self.assertEqual(rc, dm.EXIT_REFUSED, out)
+        self.assertIn("needs --admin, which /promote never uses", out)
+        self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
+
+    def test_before_merge_runs_after_every_gate_and_its_raise_stops_the_merge(self):  # 11.1-r4-04
+        class Lost(Exception):
+            pass
+        calls, seen = [], []
+
+        def lost():
+            seen.append(list(calls))
+            raise Lost("lock is no longer this run's")
+        with self.assertRaises(Lost):
+            self.run_case("engine", {"herdr": "driver", "calls": calls, "before_merge": lost})
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0], "before_merge ran before the PR was read")  # after evaluation
         self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
 
     def test_merge_cli_still_refuses_an_unregistered_pane(self):  # 11.1-r3-07: registration not weakened

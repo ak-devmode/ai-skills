@@ -808,8 +808,11 @@ def _app_key(app_dir, platform):
     if platform == "darwin":
         rc, out, _ = sh(["security", "find-generic-password", "-s", KEYCHAIN[0], "-a", KEYCHAIN[1], "-w"], timeout=30)
         pem = out.strip() if rc == 0 else ""
-        if re.fullmatch(r"(?:[0-9a-fA-F]{2})+", pem):  # `security -w` hex-encodes a multi-line secret
-            pem = bytes.fromhex(pem).decode("utf-8", "replace")
+        if pem and not pem.startswith("-----"):  # `security -w` hex-encodes a multi-line secret
+            try:
+                pem = bytes.fromhex(pem).decode("utf-8", "replace")
+            except ValueError:
+                pem = ""
         where = f"keychain service {KEYCHAIN[0]} account {KEYCHAIN[1]}"
     else:
         path = os.path.join(app_dir, "app.pem")
@@ -1054,13 +1057,16 @@ class GitHub:
         rows = self.checks(slug, n)
         return bool(rows) and all(r["state"] in ("SUCCESS", "SKIPPED", "NEUTRAL") for r in rows)
 
-    def develop_merge(self, repo_path, pr, scope, unit, authority="/ship engine"):
-        """feature->develop through driver-merge.py's gates (D43) as a library call: /promote runs
-        the engine in an unregistered helper pane, which the driver-only `merge` CLI refuses, so
-        the engine calls engine_merge() — every gate but the pane registration, whose place the
-        run lock takes (11.1-r3-07). (ok, last line); anything raised is a refusal."""
+    def develop_merge(self, repo_path, pr, scope, unit, before_merge=None):
+        """feature->develop through driver-merge.py's gates (D43) as a library call from
+        `ship.py sources` in the registered driver pane: the driver row is the pane's own
+        registration (11.1-r4-05), `before_merge` re-reads the locks immediately before gh pr
+        merge (11.1-r4-04). (ok, last line). A Stop from before_merge propagates; anything else
+        raised is a refusal (fail closed)."""
         try:
-            rc, text = load_driver_merge().engine_merge(repo_path, pr, scope, unit, "merge", authority)
+            rc, text = load_driver_merge().engine_merge(repo_path, pr, scope, unit, "merge", before_merge)
+        except Stop:
+            raise
         except Exception as e:  # fail closed: an engine_merge crash is never a merge
             return False, f"driver-merge raised {type(e).__name__}: {clip(str(e), 200)}"
         tail = (text or "").strip().splitlines()[-1:]

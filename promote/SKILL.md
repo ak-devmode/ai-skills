@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.1.1
+version: 0.2.0
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -24,8 +24,10 @@ allowed-tools:
 `scripts/ship.py` is the whole promotion: a reconcile loop that observes git, the PRs and
 the serving host, then takes one action at a time. Never re-implement a step here — no hand
 cherry-picks, no `gh pr merge`, no deploy checks by eye. Every decision (what to pick, when
-CI is green, whether `--admin` is allowed, whether a deploy is proven, whether a heal drops a
-hotfix) is the engine's, and its STOP reason is the diagnosis to start from.
+CI is green, when the reviewer identity approves, whether a deploy is proven, whether a heal drops a
+hotfix) is the engine's, and its STOP reason is the diagnosis to start from. Nothing here ever
+merges with `--admin` (D64): a review-only GitHub App approves, and GitHub enforces the checks
+and freshness.
 
 Prod is gated in the engine, not here: before any `main` merge it asks for `yes` on its own
 TTY, bound to the plan's intent hash (scopes, PRs, repos, migrations). Alex types it in the
@@ -48,6 +50,13 @@ to approve before the first run.
 `ship.py prblock add`). A scope without one STOPs with candidate `prblock add` commands —
 show them, let Alex confirm which PRs belong, then run the confirmed ones.
 
+2.3 The reviewer identity is the `promote` GitHub App, installed on each org. Its metadata is
+`~/.config/promote/app.json` (`app_id`, `slug`, `owner`); its private key is in the macOS
+keychain (service `promote-github-app`, account `promote`) or `~/.config/promote/app.pem` mode
+600 on Linux. The engine mints a short-lived, one-repo installation token in memory; never
+print, copy or log the key or a token. Missing config is a STOP — a setup step for Alex, never
+a reason to merge another way.
+
 ## 3. Run
 
 3.1 Plan first, inline — it is read-only:
@@ -60,7 +69,19 @@ Relay the `plan …` lines: picks and already-landed PRs per level and repo, tie
 hash, migrations. A plan STOP (prerequisite closure, partial landing, tier/go.mod mismatch,
 locked branch, held lock) is diagnosed per §4 before anything runs.
 
-3.2 Launch the run in a visible pane — the prod question needs a TTY Alex can type into:
+3.2 Merge the source PRs into develop from THIS pane, which is the driver (D43). Register it
+first, as `/plan` Phase 0 does (`dispatch-log.py --status driver`), then:
+
+```
+python3 ~/Projects/ai-skills/scripts/ship.py sources --config <docs>/ship.toml <scope>...
+```
+
+It runs driver-merge's every gate on each open PR-block row in a worktree at the PR head, has
+the reviewer identity approve when only a review blocks it, and merges under its own lock. A
+lane, helper or review pane is refused. The engine never merges a source PR: it STOPs on an
+unmerged row.
+
+3.3 Launch the run in a visible pane — the prod question needs a TTY Alex can type into:
 
 ```
 PANE=$(~/Projects/ai-skills/scripts/herdr-pane.sh helper)
@@ -72,12 +93,12 @@ herdr pane read "$PANE" --lines 60
 Flags: `--fast` drops the per-tier deploy waits; `--whole-tip` promotes the lower branch's
 whole tip instead of picks. Pass them only when Alex asks.
 
-3.3 Relay the engine's event lines as they are, one per step:
+3.4 Relay the engine's event lines as they are, one per step:
 `<env> <repo> #<pr> <step> ok|fail|n/a` (steps: pick, ci, rerun, update, approve, merge, cd, deploy,
 backmerge, script). Do not summarise them into prose. When the prod prompt appears, tell Alex
 to answer it in pane `$PANE`, then wait again.
 
-3.4 Resume is the same command shape: `ship.py resume <run>` in the same pane. The engine
+3.5 Resume is the same command shape: `ship.py resume <run>` in the same pane. The engine
 re-observes the world, so a resume after a crash or a STOP never repeats a done action.
 
 ## 4. Diagnose a STOP
@@ -89,7 +110,9 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 | `it needs #N … add scope S` / `requires <module> <ver>, not on …` (go.mod) | Add the named scope to the run, or ship it first |
 | `tiers in ship.toml disagree with go.mod` | Fix `tiers` in ship.toml, then re-plan |
 | `has no PR block` | Run the printed `ship.py prblock add` lines (Alex confirms the PRs), then re-plan |
-| `driver-merge refused …` | The develop merge gate said no; fix what it names, then resume |
+| `driver-merge refused …` | The develop merge gate said no; fix what it names, then re-run `ship.py sources` |
+| `not merged into develop — run ship.py sources` | Run §3.2 from the driver pane, then resume |
+| `no reviewer identity` / `not installed on <org>` / `must be mode 600` | §2.3 setup is incomplete — Alex's step; never work around it |
 | `needs Alex's yes on the engine's TTY` | Re-run in a herdr pane Alex can type into |
 | `prod merge declined` | Alex said no; nothing more to do unless Alex re-runs |
 | `… still pending after N min` | Check what is pending (CI, CD, mergeability, host); resume once it moves |

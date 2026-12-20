@@ -1094,7 +1094,7 @@ def main(argv=None, gh=None, host=None, ask=None, out=print):
         out(f"STOP: {e}")
         return 1
     except ValueError as e:  # a malformed PR block or config value: a STOP, not a traceback (11.1-r1-22)
-        out(f"STOP: {e}")
+        out(f"STOP: {sl.redact(str(e))}")  # same sanitizer as Stop (11.1-r3-01)
         return 1
 
 

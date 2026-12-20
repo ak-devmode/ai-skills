@@ -13,9 +13,19 @@ import urllib.parse
 
 INERT = {"SKIPPED", "NEUTRAL"}
 
+# Credentials git and gh echo: a URL's userinfo (`://user:pass@`) and GitHub token shapes. The
+# one sanitizer for rules_lib, driver-merge and /ship (11.1-r1-19, r3-01).
+SECRET = re.compile(r"(?<=://)[^/@\s]+@|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
+
+
+def redact(text):
+    return SECRET.sub(lambda m: "***@" if m.group(0).endswith("@") else "***", text)
+
 
 def first_err(err, rc):
-    return next((x.strip() for x in reversed(err.splitlines()) if x.strip()), f"exit {rc}")[:200]
+    """The last non-blank stderr line, redacted, THEN clipped to 200: clipping first can cut a
+    credential's closing `@` and leave the secret readable (11.1-r3-01)."""
+    return redact(next((x.strip() for x in reversed((err or "").splitlines()) if x.strip()), f"exit {rc}"))[:200]
 
 
 def gh_json(gh, path):

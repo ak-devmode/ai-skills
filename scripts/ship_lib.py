@@ -25,8 +25,12 @@ import re
 import shlex
 import socket
 import subprocess
+import sys
 import tempfile
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rules_lib  # noqa: E402 — the shared sanitizer (11.1-r3-01)
 
 LOCK_REF = "refs/ship/lock"
 PICKED = re.compile(r"\(cherry picked from commit ([0-9a-f]{40})\)")
@@ -42,11 +46,7 @@ class Stop(Exception):
         super().__init__(redact(str(msg)))
 
 
-SECRET = re.compile(r"(?<=://)[^/@\s]+@|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
-
-
-def redact(text):
-    return SECRET.sub(lambda m: "***@" if m.group(0).endswith("@") else "***", text)
+SECRET, redact = rules_lib.SECRET, rules_lib.redact
 
 
 def clip(text, n):

@@ -144,7 +144,7 @@ def git(repo, *args):
 
 
 def first_err(err, rc):
-    return next((x.strip() for x in reversed(err.splitlines()) if x.strip()), f"exit {rc}")[:200]
+    return rules_lib.first_err(err, rc)  # redacts before clipping (11.1-r3-01)
 
 
 def repo_slug(repo):

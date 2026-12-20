@@ -251,15 +251,28 @@ class Fixture(unittest.TestCase):
         text = open(p).read() if os.path.exists(p) else ""
         self.write(repo, f, text.replace(old, new) if old else text + new)
 
-    def feature(self, repo, n, commits, merge_develop_first=False):
-        """A PR #n of `commits` [(file, old, new)] branched off develop and merged into it."""
+    def feature(self, repo, n, commits, inner=None, resolve=None):
+        """A PR #n of `commits` [(file, old, new)] branched off develop and merged into it.
+        `inner`: after the first commit, call it (it advances develop) and merge develop into
+        the feature; a conflict there is resolved with `resolve` {file: text}."""
         w = self.src[repo]
         git(w, "fetch", "-q", "origin")
         git(w, "checkout", "-q", "-B", f"f{n}", "origin/develop")
         for i, (f, old, new) in enumerate(commits):
-            if merge_develop_first and i == 1:
+            if inner and i == 1:
+                git(w, "push", "-q", "-f", "origin", f"HEAD:refs/heads/f{n}")
+                inner()
+                git(w, "checkout", "-q", "-B", f"f{n}", f"origin/f{n}")
                 git(w, "fetch", "-q", "origin")
-                git(w, "merge", "-q", "--no-ff", "-m", "Merge develop into feature", "origin/develop")
+                p = subprocess.run(["git", "-C", w, "merge", "-q", "--no-ff", "-m", "Merge develop into feature",
+                                    "origin/develop"], capture_output=True, text=True)
+                if p.returncode:
+                    if not resolve:
+                        raise AssertionError(f"inner merge conflicts and no resolution given: {p.stdout}")
+                    for rf, text in resolve.items():
+                        self.write(repo, rf, text)
+                    git(w, "add", "-A")
+                    git(w, "commit", "-q", "--no-edit")
             self.edit(repo, f, old, new)
             git(w, "add", "-A")
             git(w, "commit", "-qm", f"pr{n} commit {i}")
@@ -321,20 +334,36 @@ class Fixture(unittest.TestCase):
 
 class Picks(Fixture):
     def test_m1_pick_of_pr_with_inner_develop_merge_carries_no_rider(self):
+        """PR2 branches, then develop moves (#1 listed, touching PR2's line; #3 an unlisted rider)
+        and PR2 merges develop in with a conflict resolution. The -m 1 pick of PR2 carries that
+        resolution onto staging/main and never the rider (verify 11.1 ship-unit-tests)."""
         self.repo("svc")
         self.config({"svc": ""})
-        self.feature("svc", 1, [("rider.txt", "", "unlisted\n")])
-        self.feature("svc", 2, [("a.txt", "line 3\n", "line 3 pr2\n"), ("b.txt", "", "pr2\n")],
-                     merge_develop_first=True)
-        self.scope("s1", [("svc", 2)])
+        lines = "".join(f"line {i}\n" for i in range(30))
+        resolved = lines.replace("line 5\n", "line 5 pr1 + pr2\n")
+
+        def advance():
+            self.feature("svc", 1, [("a.txt", "line 5\n", "line 5 pr1\n")])
+            self.feature("svc", 3, [("rider.txt", "", "unlisted\n")])
+        self.feature("svc", 2, [("a.txt", "line 5\n", "line 5 pr2\n"), ("b.txt", "", "pr2\n")],
+                     inner=advance, resolve={"a.txt": resolved})
+        bare = self.gh.remotes["org/svc"]
+        inner = git(bare, "rev-list", "--merges", "-n1", "--grep=Merge develop into feature", "f2")
+        self.assertTrue(inner, "a real inner merge commit exists")
+        self.assertEqual(len(git(bare, "rev-list", "--parents", "-n1", inner).split()), 3)
+        self.assertIn("line 5 pr1 + pr2", git(bare, "show", f"{inner}:a.txt"), "the merge carries a resolution")
+        self.scope("s1", [("svc", 1), ("svc", 2)])
         self.assertEqual(self.run_to("main", "s1"), 0, self.out)
         for lv in ("staging", "main"):
-            self.assertIn("line 3 pr2", self.read("svc", lv, "a.txt"))
+            self.assertEqual(self.read("svc", lv, "a.txt"), resolved.strip(), lv)
             self.assertEqual(self.read("svc", lv, "b.txt"), "pr2")
-        tree = git(self.gh.remotes["org/svc"], "ls-tree", "--name-only", "staging~1")  # before the heal
-        self.assertNotIn("rider.txt", tree.split())
-        msg = git(self.gh.remotes["org/svc"], "log", "-1", "--format=%B", "staging^1^2")
+        pick2 = git(bare, "log", "-1", "--format=%H", "-F", "--grep=(#2)", "main")
+        self.assertNotIn("rider.txt", git(bare, "diff", "--name-only", f"{pick2}^", pick2).split())
+        tree = git(bare, "ls-tree", "--name-only", pick2)
+        self.assertNotIn("rider.txt", tree.split(), "no rider on the target")
+        msg = git(bare, "log", "-1", "--format=%B", pick2)
         self.assertIn("pr2 commit 0", msg)
+        self.assertNotIn("Merge develop into feature", msg)
         self.assertIn("cherry picked from commit", msg)
 
     def test_already_landed_by_x_provenance_or_full_containment_is_skipped(self):

@@ -49,6 +49,13 @@ def redact(text):
     return SECRET.sub(lambda m: "***@" if m.group(0).endswith("@") else "***", text)
 
 
+def clip(text, n):
+    """Redact, THEN keep n chars (negative n keeps the tail). Truncating first can cut a
+    credential's `://` or `@` marker and leave the secret readable (11.1-r2-06)."""
+    t = redact((text or "").strip())
+    return t[n:] if n < 0 else t[:n]
+
+
 # ---------------------------------------------------------------- TOML subset
 
 
@@ -289,7 +296,7 @@ class Git:
         except subprocess.TimeoutExpired:
             raise Stop(f"git {args[0]} in {self.path} hung over {timeout}s") from None
         if check and p.returncode:
-            raise Stop(f"git {' '.join(args[:3])} failed in {self.path}: {(p.stderr or p.stdout).strip()[:300]}")
+            raise Stop(f"git {' '.join(args[:3])} failed in {self.path}: {clip(p.stderr or p.stdout, 300)}")
         return p if not check else p.stdout.strip()
 
     def ok(self, *args):
@@ -433,15 +440,23 @@ def cd_filters(workflow_text):
         return out if "push" in _flow_list(inline) else None
     body = []
     for ln in lines[on + 1:]:
-        if ln and not ln[0].isspace():
+        # an indentationless sequence (`on:` then `- push` at column 0) is still on:'s value (11.1-r2-03)
+        flat_item = re.match(r"-(\s|$)", ln) and all(not b.strip() or b.startswith("-") for b in body)
+        if ln and not ln[0].isspace() and not flat_item:
             break
         body.append(ln)
     kids = [ln for ln in body if ln.strip()]
+    if not kids:
+        raise _push_unreadable("on: with no events")
     if kids and kids[0].lstrip().startswith("- "):
         return out if "push" in [k.lstrip()[2:].strip().strip("'\"") for k in kids] else None
     ind = lambda ln: len(ln) - len(ln.lstrip())  # noqa: E731
     at = next((i for i, ln in enumerate(body) if re.match(r"""\s*(?:push|'push'|"push"):""", ln)), None)
-    if at is None:
+    if at is None:  # "no push" only when every event key at the top of on: reads as a plain key
+        top = min(ind(ln) for ln in kids)
+        odd = [ln for ln in kids if ind(ln) == top and not re.match(r"""\s*['"]?[\w-]+['"]?:(\s|$)""", ln)]
+        if odd:
+            raise _push_unreadable(f"event line {odd[0].strip()[:40]!r}")
         return None
     pind, v = ind(body[at]), body[at].split(":", 1)[1].strip()
     if v.startswith("{") and v.endswith("}"):
@@ -498,15 +513,17 @@ def deploy_expected(filters, branch, files):
 # ---------------------------------------------------------------- deploy proof (D45, D58)
 
 
-def judge_proof(obs, merge_sha, migrates, since=None):
+def judge_proof(obs, merge_sha, migrates):
     """(ok, reason, code) for a serving-state observation:
       {"flock": bool, "upstreams": [{"name", "port", "file_mtime", "worker_start", "images",
-       "healthy"}], "sync": "ok"|other|None, "sync_at": epoch|None}
+       "healthy"}], "sync": str|None, "sync_tag": str|None}
     Proven only when read under the nginx-edit flock, every upstream's file is loaded (the
     oldest live nginx worker started after the file's mtime), and exactly one container behind
     its port runs the merge commit's `sha-<7>` tag and is healthy; a migrating service also needs
-    DEPLOY_STATE SYNC ok, written after `since` (the merge's commit time — a SYNC=ok left by the
-    previous deploy is not this one's, 11.1-r1-12). code (11.1-r1-09) names what is missing:
+    DEPLOY_STATE_SYNC `converged` with DEPLOY_STATE_TAG naming the image being served. The deploy
+    resets SYNC to `pending` before it starts and writes TAG once per deploy, so a TAG that matches
+    the served image binds the SYNC to the deploy that put it there (11.1-r2-04). code (11.1-r1-09)
+    names what is missing:
     flock | mid-swap | image | unhealthy | sync | none — the engine waits on every one until its
     deadline and only then STOPs; `image` may also be a later deploy that superseded this one."""
     want = f"sha-{merge_sha[:7]}"
@@ -527,10 +544,12 @@ def judge_proof(obs, merge_sha, migrates, since=None):
         if not u.get("healthy"):
             return False, f"upstream {u.get('name')} ({want}) fails its health check", "unhealthy"
     if migrates:
-        if obs.get("sync") != "ok":
-            return False, f"DEPLOY_STATE SYNC is {obs.get('sync') or 'unread'}, not ok (tenant migration sync)", "sync"
-        if since is not None and not (obs.get("sync_at") or 0) > since:
-            return False, "DEPLOY_STATE SYNC=ok predates this merge (the previous deploy's)", "sync"
+        if obs.get("sync") != "converged":
+            return False, f"DEPLOY_STATE_SYNC is {obs.get('sync') or 'unread'}, not converged (tenant migration sync)", \
+                "sync"
+        served, tag = imgs[0], obs.get("sync_tag") or ""
+        if not tag or not (tag == served.split(":")[-1] or served.endswith("@" + tag)):
+            return False, f"DEPLOY_STATE_TAG {tag or 'unread'} is not the served {served} (another deploy's SYNC)", "sync"
     return True, f"{len(ups)} upstream(s) serve {want}, healthy", ""
 
 
@@ -539,7 +558,7 @@ def judge_proof(obs, merge_sha, migrates, since=None):
 # JSON object. Process start is /proc/<pid>/stat starttime (field 22) + btime, never the
 # /proc/<pid> inode mtime; draining (`shutting down`) workers are not the serving config.
 HOST_PY = r"""
-import glob, json, os, re, subprocess, sys, urllib.request
+import glob, json, os, re, subprocess, sys, time, urllib.request
 
 
 def ports_of(conf):
@@ -584,8 +603,14 @@ def read(path):
         return ""
 
 
+def boot_epoch():
+    # wall-clock time of boot to sub-second precision: /proc/stat btime is whole seconds, so a
+    # worker started in the same second as a config write would read older than it (11.1-r2-07)
+    return time.clock_gettime(time.CLOCK_REALTIME) - time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 def main(a):
-    btime = int(re.search(r"^btime (\d+)", read("/proc/stat"), re.M).group(1))
+    btime = boot_epoch()
     hz = os.sysconf("SC_CLK_TCK")
     pid = read(a["pidfile"]).strip()
     procs = {}
@@ -597,7 +622,9 @@ def main(a):
     ps = sh("docker ps --format '{{.Image}}|{{.Ports}}'").splitlines()
     ups = []
     for f in glob.glob(a["conf"]):
-        for port in ports_of(read(f)):
+        with open(f) as fh:  # unreadable upstream config aborts the read, never "no ports" (11.1-r2-05)
+            conf = fh.read()
+        for port in ports_of(conf):
             imgs = images_on(ps, port)
             if a["health"] == "grpc":
                 ok = subprocess.run(["grpc_health_probe", f"-addr=127.0.0.1:{port}"],
@@ -650,7 +677,7 @@ class Host:
                            "AWS-RunShellScript", "--parameters", json.dumps({"commands": [script]}),
                            "--query", "Command.CommandId", "--output", "text"])
         if rc:
-            raise Stop(f"ssm send-command to {host}: {err.strip()[:200]}")
+            raise Stop(f"ssm send-command to {host}: {clip(err, 200)}")
         for _ in range(60):
             time.sleep(3)
             rc, out, _ = sh(["aws", "ssm", "get-command-invocation", "--command-id", cid.strip(), "--instance-id",
@@ -663,25 +690,26 @@ class Host:
                     except (ValueError, IndexError):
                         raise Stop(f"serving read on {host} returned no JSON ({status})") from None
                     if not isinstance(obs, dict):
-                        raise Stop(f"serving read on {host} returned {text.strip()[-80:]!r} ({status})")
-                    obs["sync"], obs["sync_at"] = self.sync(env, repo_cfg)
+                        raise Stop(f"serving read on {host} returned {clip(text, -80)!r} ({status})")
+                    obs["sync"], obs["sync_tag"] = self.sync(env, repo_cfg)
                     return obs
         raise Stop(f"serving read on {host} did not finish")
 
     def sync(self, env, repo_cfg):
-        """(SYNC value lower-cased, parameter LastModifiedDate epoch) of DEPLOY_STATE, or
-        (None, None) unread — the judge ties the value to the merge by the date."""
-        name = repo_cfg.get("sync_param")
-        if not name:
+        """(DEPLOY_STATE_SYNC, DEPLOY_STATE_TAG) read in ONE get-parameters call, or (None, None).
+        `deploy_state` is production-deploy.sh's SSM prefix, e.g. /wellmed/{env}/svc/DEPLOY_STATE;
+        it writes `<prefix>_SYNC` (pending|converged|failed|...) and `<prefix>_TAG` per deploy."""
+        prefix = repo_cfg.get("deploy_state")
+        if not prefix:
             return None, None
-        rc, out, _ = sh(["aws", "ssm", "get-parameter", "--name", name.format(env=env), "--query",
-                         "Parameter.[Value,LastModifiedDate]", "--output", "json"])
+        names = [f"{prefix.format(env=env)}_{k}" for k in ("SYNC", "TAG")]
+        rc, out, _ = sh(["aws", "ssm", "get-parameters", "--names", *names, "--query",
+                         "Parameters[].[Name,Value]", "--output", "json"])
         try:
-            val, at = json.loads(out) if rc == 0 else (None, None)
-        except ValueError:
+            got = dict(json.loads(out)) if rc == 0 else {}
+        except (ValueError, TypeError):
             return None, None
-        m = re.search(r"SYNC=(\w+)", val or "")
-        return (m.group(1).lower() if m else None), _epoch(at)
+        return (got.get(names[0]) or None), (got.get(names[1]) or None)
 
 
 def _epoch(v):
@@ -708,7 +736,7 @@ class GitHub:
     def _json(self, *args):
         rc, out, err = self.gh(*args)
         if rc:
-            raise Stop(f"gh {' '.join(args[:3])}: {err.strip()[:200]}")
+            raise Stop(f"gh {' '.join(args[:3])}: {clip(err, 200)}")
         return json.loads(out or "null")
 
     def login(self):
@@ -738,7 +766,7 @@ class GitHub:
         rc, out, err = self.gh("pr", "create", "-R", slug, "--base", base, "--head", head, "--title", title,
                                "--body", body)
         if rc:
-            raise Stop(f"PR create {slug} {head}->{base}: {err.strip()[:200]}")
+            raise Stop(f"PR create {slug} {head}->{base}: {clip(err, 200)}")
         return int(out.strip().rstrip("/").rsplit("/", 1)[-1])
 
     def checks(self, slug, n):
@@ -747,7 +775,7 @@ class GitHub:
         if rc and not out.strip().startswith("["):
             if "no checks reported" in err:
                 return []
-            raise Stop(f"gh pr checks {slug}#{n}: {err.strip()[:200]}")
+            raise Stop(f"gh pr checks {slug}#{n}: {clip(err, 200)}")
         rows = json.loads(out or "[]")
         for r in rows:
             m = re.search(r"/actions/runs/(\d+)", r.get("link") or "")
@@ -761,18 +789,18 @@ class GitHub:
     def rerun(self, slug, run_id):
         rc, _, err = self.gh("run", "rerun", str(run_id), "-R", slug, "--failed")
         if rc:  # 11.1-r1-30: a failed rerun is not a spent try that "ran"
-            raise Stop(f"gh run rerun {slug} {run_id}: {err.strip()[:200]}")
+            raise Stop(f"gh run rerun {slug} {run_id}: {clip(err, 200)}")
 
     def update_branch(self, slug, n):
         rc, _, err = self.gh("api", "-X", "PUT", f"repos/{slug}/pulls/{n}/update-branch")
         if rc:
-            raise Stop(f"update-branch {slug}#{n}: {err.strip()[:200]}")
+            raise Stop(f"update-branch {slug}#{n}: {clip(err, 200)}")
 
     def merge(self, slug, n, admin, head=None):
         """--match-head-commit pins the merge to the head CI was judged on (11.1-r1-05)."""
         rc, _, err = self.gh("pr", "merge", str(n), "-R", slug, "--merge", *(["--admin"] if admin else []),
                              *(["--match-head-commit", head] if head else []))
-        return rc == 0, err.strip()[:200]
+        return rc == 0, clip(err, 200)
 
     def cd_run(self, slug, branch, sha, workflow):
         rows = self._json("run", "list", "-R", slug, "--branch", branch, "-w", os.path.basename(workflow), "-L", "20",

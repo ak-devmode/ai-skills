@@ -33,6 +33,7 @@ import contextlib
 import fcntl
 import glob
 import json
+import shlex
 import os
 import re
 import secrets
@@ -143,8 +144,9 @@ def scope_rows(cfg, gh, scopes):
             for r, rc in sorted(cfg["repos"].items()):
                 for c in gh.pr_search(rc["slug"], name.split("-")[0]) or []:
                     if c.get("baseRefName") == cfg["ladder"][0]:
-                        cands.append(f"ship.py prblock add {p} --repo {r} --pr {c['number']} --unit ? "
-                                     f"--title {json.dumps(c['title'])}")
+                        # shell-quoted whole: /promote runs the confirmed line, and a title can carry $(..) (11.1-r2-01)
+                        cands.append(shlex.join(["ship.py", "prblock", "add", p, "--repo", r, "--pr",
+                                                 str(c["number"]), "--unit", "?", "--title", c["title"]]))
             raise Stop(f"scope {name} has no PR block — confirm its PRs and write them:\n  " +
                        ("\n  ".join(cands) or "(no candidate PRs found; add rows by hand with ship.py prblock add)"))
         short = [lv for lv in cfg["ladder"] if lv not in parsed[0]]
@@ -390,7 +392,7 @@ class Engine:
             self.emit(lv, repo, u["pr"], "pick", "ok" if pick(g, u, self.cfg, self.plan) else "n/a", ref=u["merge"])
         ok, err = g.push(f"HEAD:refs/heads/{head}")
         if not ok:
-            raise Stop(f"push {repo} {head}: {err[:200]}")
+            raise Stop(f"push {repo} {head}: {sl.clip(err, 200)}")
 
     def pr_body(self, repo, lv):
         lines = [f"- #{u['pr']} {u['title']} ({u['scope']})" for u in self.plan["units"].get(repo, [])]
@@ -476,9 +478,29 @@ class Engine:
         if pr.get("mergeStateStatus") != "BLOCKED" or pr.get("reviewDecision") != "REVIEW_REQUIRED":
             raise Stop(f"{repo} #{pr['number']} is {pr.get('mergeStateStatus')} "
                        f"(review {pr.get('reviewDecision') or 'none'}) — not a missing self-approval; no --admin")
-        req, outside, why = rules_lib.protection(self.gh.gh, self.rc(repo)["slug"], lv, strict_ok=True)
+        slug = self.rc(repo)["slug"]
+        req, outside, why = rules_lib.protection(self.gh.gh, slug, lv, strict_ok=True)
         if req is None or outside:
             raise Stop(f"{repo} {lv}: {why or ', '.join(outside[:4])} — no --admin")
+        # --admin bypasses GitHub enforcing a required check's app binding, and ci() judged checks
+        # by name only — so a check bound to an app needs a passing run FROM that app on the judged
+        # head, and every run of that name passing (driver-merge's rule, 11.1-r2-02).
+        bound = sorted((c, a) for c, a in req if a)
+        if bound:
+            runs, why = rules_lib.gh_pages(self.gh.gh, f"repos/{slug}/commits/{pr['headRefOid']}/check-runs?per_page=100",
+                                           key="check_runs")
+            if runs is None or not all(isinstance(r, dict) for r in runs):
+                raise Stop(f"{repo} #{pr['number']}: head check runs unreadable ({why or 'bad entry'}) — "
+                           "a required check's app binding cannot be verified; no --admin")
+            unmet = []
+            for ctx, app in bound:
+                mine = [r for r in runs if r.get("name") == ctx]
+                if not (any((r.get("app") or {}).get("id") == app and rules_lib.entry_ok(r, rollup=False) for r in mine)
+                        and all(rules_lib.entry_ok(r, rollup=False) for r in mine)):
+                    unmet.append(f"{ctx} (app {app})")
+            if unmet:
+                raise Stop(f"{repo} #{pr['number']}: required check(s) not passed by their bound app on the head: "
+                           f"{', '.join(unmet[:6])} — no --admin")
         return True
 
     def prod_gate(self):
@@ -538,12 +560,11 @@ class Engine:
         if st != "success":
             raise Stop(f"{repo} {lv} CD failed for {sha[:8]}")
         obs = self.host.serving(self.cfg["envs"].get(lv, lv), rc)
-        since = int(g.run("log", "-1", "--format=%ct", sha))
-        ok, why, code = sl.judge_proof(obs, sha, rc.get("migrates", False), since)
+        ok, why, code = sl.judge_proof(obs, sha, rc.get("migrates", False))
         if not ok and code == "image":
             later = self.superseded(g, obs, sha)
             if later:
-                ok, why, code = sl.judge_proof(obs, later, rc.get("migrates", False), since)
+                ok, why, code = sl.judge_proof(obs, later, rc.get("migrates", False))
                 why = f"superseded by {later[:8]}: {why}"
         if not ok:  # every gap waits to its deadline, then STOPs (11.1-r1-09)
             try:
@@ -590,11 +611,11 @@ class Engine:
                 if p.returncode:
                     g.run("merge", "--abort", check=False)
                     raise Stop(f"{repo} heal {hi} -> {lo} does not merge even with -X ours: "
-                               f"{(p.stdout + p.stderr).strip()[:200]}")
+                               f"{sl.clip(p.stdout + p.stderr, 200)}")
             contain(g, f"origin/{lo}", f"origin/{hi}", "HEAD", f"origin/{self.cfg['ladder'][0]}")
             ok, err = g.push(f"HEAD:refs/heads/{head}")
             if not ok:
-                raise Stop(f"push {repo} {head}: {err[:200]}")
+                raise Stop(f"push {repo} {head}: {sl.clip(err, 200)}")
             n = self.gh.pr_create(rc["slug"], lo, head, f"ship: heal {hi} into {lo} ({self.run_id})",
                                   f"/ship run {self.run_id}: `merge -X ours {hi}` into {lo}; hotfix edits checked "
                                   "on the result tree.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")
@@ -611,10 +632,10 @@ class Engine:
             self.prod_gate()
         self.check_locks()
         rc, out, err = sl.sh([os.path.expanduser(self.rc(repo)["script"]), lv], timeout=7200)
-        self.journal(event="script", repo=repo, level=lv, rc=rc, out=out[-4000:], err=err[-2000:])
+        self.journal(event="script", repo=repo, level=lv, rc=rc, out=sl.clip(out, -4000), err=sl.clip(err, -2000))
         self.emit(lv, repo, 0, "script", "ok" if rc == 0 else "fail", ref=lv)
         if rc:
-            raise Stop(f"{repo} {self.rc(repo)['script']} {lv} exited {rc}: {(err or out).strip()[-200:]}")
+            raise Stop(f"{repo} {self.rc(repo)['script']} {lv} exited {rc}: {sl.clip(err or out, -200)}")
         return "done"
 
 
@@ -707,7 +728,7 @@ def contain(g, lower, higher, result, first):
         auto = p.stdout.split()[0] if p.returncode in (0, 1) and p.stdout.split() else None
         if not auto:
             raise Stop(f"git merge-tree --write-tree failed on {mc[:10]} (needs git >= 2.38): "
-                       f"{(p.stderr or p.stdout).strip()[:160]}")
+                       f"{sl.clip(p.stderr or p.stdout, 160)}")
         _check(g, auto, mc, higher, result, mc, base)
 
 
@@ -781,7 +802,7 @@ def make_plan(cfg, gh, spec, rows, gitf, out=None):
     plan = {"units": units, "pending": pending, "intent": intent, "hash": sl.intent_hash(intent), "repos": repos}
     levels = cfg["ladder"][1:cfg["ladder"].index(spec["to"]) + 1]
     for r in repos:
-        for lv in levels:
+        for lv in (x for x in levels if x in cfg["repos"][r]["levels"]):  # a repo may lack a level (11.1-r2-08)
             locked, why = rules_lib.branch_locked(gh.gh, cfg["repos"][r]["slug"], lv)
             if locked is None:  # unreadable is never "not locked" (11.1-r1-01)
                 raise Stop(f"{r} {lv}: lock state unreadable ({why}) — fix gh access, then re-plan")

@@ -53,6 +53,7 @@ class FakeGH:
     def __init__(self):
         self.remotes, self.paths, self.prs, self.n = {}, {}, {}, 100
         self.checks_of, self.mstate, self.rules = {}, {}, {}
+        self.check_runs = {}
         self.merges, self.reruns, self.updates, self.calls = [], [], [], []
         self.cd, self.flake_log, self.merge_err, self.crash_on, self.on_merge = "success", "", None, None, None
         self.before_merge, self.rerun_rc = None, 0
@@ -151,9 +152,17 @@ class FakeGH:
 
     def gh(self, *args):
         path = args[-1]
+        m = re.match(r"repos/([^/]+/[^/]+)/commits/([0-9a-f]+)/check-runs", path)
+        if m:
+            runs = self.check_runs.get(m.group(1))
+            return (1, "", "HTTP 502") if runs is None else (0, json.dumps([{"check_runs": runs}]), "")
         m = re.match(r"repos/([^/]+/[^/]+)/(branches|rules/branches)/([^/?]+)", path)
         if not m:
             return 1, "", "unexpected"
+        remote = self.remotes.get(m.group(1))
+        if remote and subprocess.run(["git", "-C", remote, "rev-parse", "-q", "--verify", "refs/heads/" + m.group(3)],
+                                     capture_output=True).returncode:
+            return 1, "", "gh: Branch not found (HTTP 404)"
         prot, rules = self.rules.get((m.group(1), m.group(3)), (None, []))
         if m.group(2) == "branches":
             return (1, "", "gh: Branch not protected (HTTP 404)") if prot is None else (0, json.dumps(prot), "")
@@ -169,7 +178,7 @@ class FakeHost:
         if self.obs:
             return self.obs(env, rc)
         tip = git(self.gh.remotes[rc["slug"]], "rev-parse", env)
-        return {"flock": True, "sync": "ok", "upstreams": [
+        return {"flock": True, "sync": "converged", "sync_tag": f"sha-{tip[:7]}", "upstreams": [
             {"name": "blue", "file_mtime": 1, "worker_start": 2, "image": f"r/x:sha-{tip[:7]}", "healthy": True}]}
 
 
@@ -512,6 +521,30 @@ class Gates(Fixture):
         self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
         self.assertIn(("merge", "org/svc", 101, True), self.gh.calls)
 
+    def bound_rules(self):
+        self.gh.mstate[("org/svc", 101)] = "BLOCKED"
+        rules = [{"type": "required_status_checks", "parameters": {
+                     "required_status_checks": [{"context": "test", "integration_id": 15368}],
+                     "strict_required_status_checks_policy": True}},
+                 {"type": "pull_request", "parameters": {"required_approving_review_count": 1,
+                                                         "required_review_thread_resolution": False}}]
+        self.gh.rules[("org/svc", "staging")] = (None, rules)
+        return {"name": "test", "status": "completed", "conclusion": "success", "app": {"id": 15368}}
+
+    def test_admin_refused_without_a_passing_run_from_the_bound_app(self):  # r2-02
+        ok = self.bound_rules()
+        for runs in (None, [dict(ok, app={"id": 999})], [ok, dict(ok, app={"id": 999}, conclusion="failure")]):
+            with self.subTest(runs=runs):
+                self.gh.check_runs = {} if runs is None else {"org/svc": runs}
+                self.assertEqual(self.run_to("staging", "s1"), 1)
+                self.assertIn("no --admin", self.stop())
+                self.assertNotIn(("merge", "org/svc", 101, True), self.gh.calls)
+
+    def test_admin_with_a_passing_run_from_the_bound_app(self):  # r2-02
+        self.gh.check_runs = {"org/svc": [self.bound_rules()]}
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertIn(("merge", "org/svc", 101, True), self.gh.calls)
+
     def test_admin_refused_outside_modelled_shape(self):
         self.gh.mstate[("org/svc", 101)] = "BLOCKED"
         self.gh.rules[("org/svc", "staging")] = (None, [{"type": "required_signatures", "parameters": {}}])
@@ -693,7 +726,7 @@ class DeployProof(Clocked):
 
     def obs(self, **kw):
         up = dict(self.UP, **kw.pop("up", {}))
-        return dict({"flock": True, "upstreams": [up], "sync": "ok"}, **kw)
+        return dict({"flock": True, "upstreams": [up], "sync": "converged", "sync_tag": "sha-abcdef1"}, **kw)
 
     def test_deploy_proof_accepts_loaded_healthy_merge_commit(self):
         self.assertTrue(sl.judge_proof(self.obs(), "abcdef1234", migrates=True)[0])
@@ -754,6 +787,15 @@ class DeployProof(Clocked):
         self.assertFalse(sl.deploy_expected(f, "staging", ["src/a.go"]))
         self.assertIsNone(sl.cd_filters("on:\n  workflow_dispatch:\n"))
 
+    def test_cd_filters_indentationless_lists_and_odd_events(self):  # r2-03
+        self.assertIsNotNone(sl.cd_filters("on:\n- push\n- pull_request\njobs:\n  a: {}\n"))
+        self.assertIsNone(sl.cd_filters("on:\n- pull_request\njobs:\n  a: {}\n"))
+        f = sl.cd_filters("on:\n  push:\n    branches:\n    - main\n")
+        self.assertEqual(f["branches"], ["main"])
+        for odd in ("on:\njobs:\n  a: {}\n", "on:\n  <<: *triggers\n", "on:\n  ? push\n"):
+            with self.assertRaises(sl.Stop, msg=odd):
+                sl.cd_filters(odd)
+
 
 class PrBlock(Fixture):
     def test_pr_block_roundtrip_add_set_parse(self):
@@ -798,6 +840,23 @@ class PrBlock(Fixture):
             fh.write("# s9\n")
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s9"), 1)
         self.assertIn("has no PR block", self.stop())
+
+    def test_fallback_commands_are_shell_quoted(self):  # r2-01
+        self.repo("svc")
+        self.config({"svc": ""})
+        d = os.path.join(self.docs, "plans", "s9")
+        os.makedirs(d)
+        with open(os.path.join(d, "progress.md"), "w") as fh:
+            fh.write("# s9\n")
+        title = 'x $(echo INJECTED) `echo TICK` "q"'
+        self.gh.pr_search = lambda slug, text: [{"number": 7, "title": title, "baseRefName": "develop"}]
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s9"), 1)
+        line = next(ln.strip() for ln in self.stop().splitlines() if "prblock add" in ln)
+        # what a shell actually passes when /promote runs the line (shlex.split never substitutes)
+        argv = subprocess.run(["bash", "-c", "printf '%s\\n' " + line.split(" ", 1)[1]],
+                              capture_output=True, text=True).stdout.split("\n")
+        self.assertEqual(argv[argv.index("--title") + 1], title)
+        self.assertEqual(argv[2], os.path.join(d, "progress.md"))
 
 
 class TomlAndInit(Fixture):
@@ -991,12 +1050,27 @@ class FailClosed(Clocked):
         self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
         self.assertIn("staging svc #101 deploy ok", self.steps())
 
-    def test_stale_sync_is_not_proof(self):  # r1-12
+    def test_sync_must_belong_to_the_served_deploy(self):  # r1-12, r2-04
         up = dict(DeployProof.UP)
-        o = {"flock": True, "upstreams": [up], "sync": "ok", "sync_at": 100}
-        self.assertFalse(sl.judge_proof(o, "abcdef1234", True, since=200)[0])
-        self.assertTrue(sl.judge_proof(dict(o, sync_at=300), "abcdef1234", True, since=200)[0])
-        self.assertFalse(sl.judge_proof(dict(o, sync_at=None), "abcdef1234", True, since=200)[0])
+        o = {"flock": True, "upstreams": [up], "sync": "converged", "sync_tag": "sha-abcdef1"}
+        self.assertTrue(sl.judge_proof(o, "abcdef1234", True)[0])
+        for bad in ({"sync_tag": "sha-0000000"}, {"sync_tag": None}, {"sync": "pending"}, {"sync": "ok"}):
+            ok, why, code = sl.judge_proof(dict(o, **bad), "abcdef1234", True)
+            self.assertEqual((ok, code), (False, "sync"), bad)
+        d = dict(up, image="r/svc@sha256:" + "a" * 64)
+        self.assertFalse(sl.judge_proof(dict(o, upstreams=[d], sync_tag="sha256:" + "a" * 64), "abcdef1234", True)[0])
+
+    def test_sync_reads_sync_and_tag_in_one_call(self):  # r2-04
+        h = sl.Host({"hosts": {"staging": "i-1"}})
+        calls = []
+        def fake(cmd, **kw):
+            calls.append(cmd)
+            return 0, json.dumps([["/w/staging/svc/DEPLOY_STATE_TAG", "sha-abcdef1"],
+                                  ["/w/staging/svc/DEPLOY_STATE_SYNC", "converged"]]), ""
+        with mock.patch.object(sl, "sh", fake):
+            self.assertEqual(h.sync("staging", {"deploy_state": "/w/{env}/svc/DEPLOY_STATE"}), ("converged", "sha-abcdef1"))
+        self.assertEqual(len(calls), 1)
+        self.assertIn("get-parameters", calls[0])
 
 
 class Robust(Clocked):
@@ -1081,6 +1155,16 @@ class Robust(Clocked):
         self.assertEqual(self.ship("resume", rid), 1)
         self.assertIn("another ship.py process", self.out[-1])
 
+    def test_truncation_never_cuts_a_credential_loose(self):  # r2-06
+        tok = "ghp_" + "A" * 36
+        err = "x" * 290 + f"fatal: https://user:{tok}@github.com/o/r"
+        g = sl.Git(tempfile.mkdtemp())
+        with mock.patch.object(sl.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", err)):
+            with self.assertRaises(sl.Stop) as cm:
+                g.run("fetch", "origin")
+        self.assertNotIn("AAAAAAAA", str(cm.exception))
+        self.assertNotIn("AAAAAAAA", sl.clip("x" * 10 + "https://u:" + "A" * 30 + "@h", -25))
+
     def test_credentials_are_redacted_and_run_dir_private(self):  # r1-19
         e = Stop("fatal: https://x-access-token:ghp_" + "a" * 36 + "@github.com/o/r.git denied")
         self.assertNotIn("ghp_", str(e))
@@ -1134,6 +1218,7 @@ class Robust(Clocked):
         self.feature("svc", 1, [("b.txt", "", "pr1\n")])
         self.feature("lib", 2, [("c.txt", "", "pr2\n")])
         p = self.scope("s1", [("svc", 1), ("lib", 2)])
+        git(self.gh.remotes["org/lib"], "branch", "-D", "main")  # really absent on the remote (r2-08)
         self.assertEqual(self.run_to("main", "s1"), 0, self.out)
         cells = {r["repo"]: r["cells"] for r in sl.prblock_parse(open(p).read())[1]}
         self.assertRegex(cells["svc"]["main"], r"^ok ")
@@ -1189,6 +1274,22 @@ class HostRead(unittest.TestCase):
     def setUp(self):
         self.ns = {"__name__": "host"}
         exec(sl.HOST_PY, self.ns)
+
+    def test_unreadable_upstream_conf_aborts_the_read(self):  # r2-05
+        d = tempfile.mkdtemp()
+        ok, bad = os.path.join(d, "a.conf"), os.path.join(d, "b.conf")
+        with open(ok, "w") as fh:
+            fh.write("upstream a { server 127.0.0.1:8001; }\n")
+        os.symlink(os.path.join(d, "missing"), bad)  # matched by the glob, unreadable
+        self.ns["sh"] = lambda c: ""
+        with self.assertRaises(OSError):
+            self.ns["main"]({"pidfile": "/nonexistent", "conf": os.path.join(d, "*.conf"), "health": "/h"})
+
+    def test_boot_epoch_keeps_the_fraction(self):  # r2-07
+        b = self.ns["boot_epoch"]()
+        self.assertLess(abs(b - (time.time() - time.clock_gettime(time.CLOCK_BOOTTIME))), 0.5)
+        stat = "4242 (nginx) S 1 " + " ".join(["0"] * 17) + " 250 0 0"
+        self.assertEqual(self.ns["proc_start"](stat, 1000.5, 100), 1003.0)
 
     def test_ports_skip_comments_down_and_backup(self):
         conf = ("upstream x {\n  server 127.0.0.1:8001;\n  # server 127.0.0.1:8002;\n"

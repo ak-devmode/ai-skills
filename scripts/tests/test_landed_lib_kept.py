@@ -96,6 +96,19 @@ class KeptEdits(unittest.TestCase):
         self.assertEqual(ll.kept_edits(self.r, self.base, b, self.base)[1], {("a.txt", "mode", "100755")})
         self.assertEqual(ll.kept_edits(self.r, self.base, b, b), ({("a.txt", "mode", "100755")}, set()))
 
+    def test_deleting_an_empty_file_is_an_edit(self):
+        # r2-09: an empty file's deletion has no hunk; a result that still holds it lost the edit
+        git(self.r, "checkout", "-q", "-b", "empty", self.base)
+        open(os.path.join(self.r, "py.typed"), "w").close()
+        git(self.r, "add", "py.typed")
+        git(self.r, "commit", "-qm", "marker")
+        a = git(self.r, "rev-parse", "HEAD")
+        git(self.r, "rm", "-q", "py.typed")
+        git(self.r, "commit", "-qm", "drop marker")
+        b = git(self.r, "rev-parse", "HEAD")
+        self.assertEqual(ll.kept_edits(self.r, a, b, a)[1], {("py.typed", "mode", "")})
+        self.assertEqual(ll.kept_edits(self.r, a, b, b), ({("py.typed", "mode", "")}, set()))
+
     def test_blank_only_change_is_empty_not_none(self):
         # r1-06: "nothing to prove" is ((), ()), distinct from a git failure (None)
         git(self.r, "checkout", "-q", "-b", "blank", self.base)

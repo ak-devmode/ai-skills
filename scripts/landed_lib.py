@@ -277,7 +277,8 @@ def arrival(path, a, b, target="HEAD"):
 
 
 def _modes(path, a, b):
-    """{file: new mode} for a..b's mode-only flips and empty-file adds (no hunk carries them);
+    """{file: new mode} for a..b's mode flips, adds and deletions — a deletion's mode is "" (the
+    file absent), so deleting an empty file, which no hunk carries, is still an edit (11.1-r2-09);
     None when git fails."""
     rc, out = _git(path, "diff", "--raw", "--no-renames", "--no-abbrev", a, b)
     if rc:
@@ -286,8 +287,8 @@ def _modes(path, a, b):
     for ln in out.splitlines():
         meta, _, f = ln.partition("\t")
         parts = meta.split()
-        if len(parts) >= 5 and parts[1] != "000000" and parts[0] != ":" + parts[1]:
-            res[_name(f) if f.startswith('"') else f] = parts[1]
+        if len(parts) >= 5 and parts[0] != ":" + parts[1]:
+            res[_name(f) if f.startswith('"') else f] = "" if parts[1] == "000000" else parts[1]
     return res
 
 

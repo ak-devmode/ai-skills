@@ -324,7 +324,7 @@ Exit: 0 done · 1 STOP (or drift under `init --check`) · 2 usage. Runs journal 
 | `report_checks` | Check names that never gate |
 | `envs` | Level → host env name for deploy proof |
 | `deploy` | `hosts`, `upstream_conf`, `nginx_pid`, `health`, `flock` for the SSM proof |
-| `repos.<name>` | `slug`, `path`, `module`, `cd_workflow`, `migrates`, `gh_account`, `script` |
+| `repos.<name>` | `slug`, `path`, `module`, `cd_workflow`, `migrates`, `gh_account`, `script`, `deploy_state` (production-deploy.sh's SSM prefix, `{env}` filled; a migrating service needs `<prefix>_SYNC` converged with `<prefix>_TAG` = the served image) |
 | `repos.<name>.levels.<lv>` | `gating = [...]` (explicit, never inferred at run time) or `ci = "none"` |
 
 Paths are relative to the docs repo; `~/.config/ship/local.toml` `[paths]` overrides them

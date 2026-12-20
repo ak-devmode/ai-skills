@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.3.0
+version: 0.4.0
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -31,8 +31,10 @@ it judged, and GitHub enforces the checks and freshness. The develop merges befo
 are driver-merge's, under driver-merge's own rules (Alex 68).
 
 Prod is gated in the engine, not here: before any `main` merge it asks for `yes` on its own
-TTY, bound to the plan's intent hash (scopes, PRs, repos, migrations). Alex types it in the
-engine's pane. Never answer it for Alex, never pipe `yes` into it, never run `run` headless.
+TTY, bound to the plan's intent hash (scopes, PRs, repos, migrations). The main leg is Alex's
+to launch (§3.3, Alex 72): this skill hands him the one `run … --to main` line and never runs
+it, resumes it or types into its pane through its own tools. Never answer the prompt for
+Alex, never pipe `yes` into it, never run `run` headless.
 
 ## 2. Setup — once per project
 
@@ -79,10 +81,30 @@ PR-block row whose PR is still OPEN.
       Exit 3 is a STOP: tell Alex what it said; a lane, helper or review pane never merges.
 - [ ] **One call per OPEN source PR.** The open ones are the `plan develop <repo> #<pr> needs
       its develop merge` lines from §3.1; the unit is that row's in `ship.py prblock show
-      <scope>/progress.md`, the repo path is `[repos.<repo>] path` in ship.toml:
+      <scope>/progress.md`; `<primary>` is `[repos.<repo>] path` in ship.toml.
+- [ ] **`--repo` is a checkout AT THE PR HEAD, never `<primary>` as such.** driver-merge's
+      verdict gate refuses a checkout whose HEAD is not the PR head, and `<primary>` normally
+      sits on develop (11.1-r7-02). Read the head:
+      `gh pr view <n> --repo <owner/name> --json headRefName,headRefOid`. Then pick, in order:
+  1. **The PR's own worktree.** In `git -C <primary> worktree list --porcelain`, the block
+     whose `branch` is `refs/heads/<headRefName>` AND whose `HEAD` is `<headRefOid>`, with an
+     empty `git -C <that path> status --porcelain`. Use its absolute path as printed. A
+     worktree on the branch at another commit, or dirty, is someone's lane: never move it —
+     fall to 2.
+  2. **A temporary worktree at the head**, removed after the call whatever it returned:
+     `git -C <primary> fetch origin pull/<n>/head`, confirm `git -C <primary> rev-parse
+     FETCH_HEAD` is `<headRefOid>`, then `git -C <primary> worktree add --detach <tmp>
+     <headRefOid>` with `<tmp>` a fresh absolute path under `mktemp -d`; afterwards
+     `git -C <primary> worktree remove --force <tmp>`.
+  3. **Neither** (no matching worktree, and the fetch, the SHA check or `worktree add` fails)
+     → STOP: `#<n> (<repo>): no checkout at <headRefOid[:12]> and none could be made — <the
+     error>`. Do not merge it, do not launch the run.
+
+      Every call pins the outbox to `<primary>`, so a packet or `merged` event outlives a
+      removed worktree (the 11.1-r6-02 loss):
 
 ```
-python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <repo path> --pr <n> --scope <scope folder> --unit <unit> --driver
+PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <checkout at the PR head> --pr <n> --scope <scope folder> --unit <unit> --driver
 ```
 
 - [ ] **A refusal is a STOP.** Exit non-zero: quote driver-merge's `[FAIL]` lines and its
@@ -90,11 +112,22 @@ python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <repo path> --
       (its narrow `--admin` case included) are its own; this skill never works around them.
 - [ ] **All merged** (re-run §3.1: no `plan develop … needs its develop merge` line) → §3.3.
 
-3.3 Launch the run in a visible pane — the prod question needs a TTY Alex can type into:
+3.3 Launch the run in a visible pane. **`--to staging`** runs as below. **`--to main`** runs
+the staging leg first exactly as below (`--to staging`, to `DONE`), then the main leg is
+Alex's (Alex 72): open the helper pane, print the one line for him to type there himself,
+and stop driving —
+
+```
+python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to main <scope>...
+```
+
+— never through `herdr pane run`, `send-keys` or this skill's Bash tool. Its TTY intent-hash
+`yes` is the prod gate. Reading that pane to relay events (§3.4) is fine; writing to it is not.
+The staging leg:
 
 ```
 PANE=$(~/Projects/ai-skills/scripts/herdr-pane.sh helper)
-herdr pane run "$PANE" "python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to <level> <scope>..."
+herdr pane run "$PANE" "python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to staging <scope>..."
 herdr pane wait-output "$PANE" --regex '^(DONE|STOP)[ :]|^Traceback' --timeout 7200000
 herdr pane read "$PANE" --lines 60
 ```
@@ -108,7 +141,8 @@ backmerge, script). Do not summarise them into prose. When the prod prompt appea
 to answer it in pane `$PANE`, then wait again.
 
 3.5 Resume is the same command shape: `ship.py resume <run>` in the same pane. The engine
-re-observes the world, so a resume after a crash or a STOP never repeats a done action.
+re-observes the world, so a resume after a crash or a STOP never repeats a done action. A
+`--to main` run is resumed the same way it was launched: hand Alex the `resume` line.
 
 ## 4. Diagnose a STOP
 
@@ -120,9 +154,10 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 | `tiers in ship.toml disagree with go.mod` | Fix `tiers` in ship.toml, then re-plan |
 | `has no PR block` | Run the printed `ship.py prblock add` lines (Alex confirms the PRs), then re-plan |
 | `not merged into develop — merge it with driver-merge (promote SKILL §3) first` | Run §3.2's driver-merge loop from the driver pane, then resume |
+| driver-merge `the gate's checkout … is at …, not the PR head` | `--repo` was not at the PR head; re-pick it per §3.2 |
 | driver-merge `NOT MERGED` / `PACKET` (§3.2) | The develop merge gate said no; fix what it names (or Alex answers the packet), then re-run §3.2 |
 | `no reviewer identity` / `not installed on <org>` / `must be mode 600` | §2.3 setup is incomplete — Alex's step; never work around it |
-| `needs Alex's yes on the engine's TTY` | Re-run in a herdr pane Alex can type into |
+| `needs Alex's yes on the engine's TTY` | Hand Alex the `--to main` line to run himself in a pane (§3.3) |
 | `prod merge declined` | Alex said no; nothing more to do unless Alex re-runs |
 | `… still pending after N min` | Check what is pending (CI, CD, mergeability, host); resume once it moves |
 | `deploy not proven within N min` | The host never showed the merge serving; check CD and the host, then resume |

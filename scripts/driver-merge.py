@@ -144,7 +144,7 @@ def git(repo, *args):
 
 
 def first_err(err, rc):
-    return next((x.strip() for x in reversed(err.splitlines()) if x.strip()), f"exit {rc}")[:200]
+    return rules_lib.first_err(err, rc)  # redacts before clipping (11.1-r3-01)
 
 
 def repo_slug(repo):
@@ -154,7 +154,7 @@ def repo_slug(repo):
         raise Refuse(f"origin remote unreadable in {repo}: {first_err(err, rc)}")
     m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$", out.strip())
     if not m:
-        raise Refuse(f"origin URL {out.strip()!r} does not name owner/repo")
+        raise Refuse(f"origin URL of {repo} does not name owner/repo")  # never echo it: it may carry a credential (11.1-r4-06)
     return f"{m.group(1)}/{m.group(2)}", m.group(2)
 
 

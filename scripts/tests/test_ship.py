@@ -447,6 +447,49 @@ class Contain(Fixture):
         self.assertIn("line 9 hot", open(os.path.join(w, "a.txt")).read())
 
 
+    def test_criss_cross_bases_stop(self):  # r2-12
+        w = tempfile.mkdtemp()
+        git(w, "init", "-q", "-b", "x")
+        for k, v in (("user.email", "t@t"), ("user.name", "t")):
+            git(w, "config", k, v)
+        open(os.path.join(w, "f"), "w").write("0\n")
+        git(w, "add", "f")
+        git(w, "commit", "-qm", "base")
+        git(w, "branch", "y")
+        for br, name in (("x", "fx"), ("y", "fy")):
+            git(w, "checkout", "-q", br)
+            open(os.path.join(w, name), "w").write(br + "\n")
+            git(w, "add", name)
+            git(w, "commit", "-qm", br)
+        x1, y1 = git(w, "rev-parse", "x"), git(w, "rev-parse", "y")
+        git(w, "checkout", "-q", "x")
+        git(w, "merge", "-q", "--no-ff", "-m", "mx", y1)
+        git(w, "checkout", "-q", "y")
+        git(w, "merge", "-q", "--no-ff", "-m", "my", x1)
+        with self.assertRaises(sl.Stop) as cm:
+            ship.contain(sl.Git(w), "x", "y", "x", "x")
+        self.assertIn("merge bases", str(cm.exception))
+
+    def test_clean_clears_a_killed_merge(self):  # r1-27, r2-11 (heal and build both call it)
+        w = tempfile.mkdtemp()
+        git(w, "init", "-q", "-b", "a")
+        for k, v in (("user.email", "t@t"), ("user.name", "t")):
+            git(w, "config", k, v)
+        for br, txt in (("a", "0\n"), ("b", "b\n"), ("a", "a\n")):
+            if br == "b":
+                git(w, "checkout", "-q", "-b", "b")
+            elif txt == "a\n":
+                git(w, "checkout", "-q", "a")
+            open(os.path.join(w, "f"), "w").write(txt)
+            git(w, "add", "f")
+            git(w, "commit", "-qm", txt.strip())
+        subprocess.run(["git", "-C", w, "merge", "-q", "b"], capture_output=True)  # conflicts, left half-done
+        self.assertTrue(os.path.exists(os.path.join(w, ".git", "MERGE_HEAD")))
+        ship.Engine.clean(sl.Git(w))
+        self.assertFalse(os.path.exists(os.path.join(w, ".git", "MERGE_HEAD")))
+        self.assertEqual(git(w, "status", "--porcelain"), "")
+
+
 class Gates(Fixture):
     def setUp(self):
         super().setUp()

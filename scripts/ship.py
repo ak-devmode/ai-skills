@@ -375,11 +375,16 @@ class Engine:
         left = [u for u in rows if landed_state(self.git(repo), u, f"origin/{lv}") == "absent"]
         return left or None
 
-    def build(self, repo, lv, head, todo):
-        g = self.git(repo)
-        for op in ("cherry-pick", "merge"):  # a killed run leaves a half-op and staged files (11.1-r1-27)
+    @staticmethod
+    def clean(g):
+        """A killed run leaves a half-op and staged files in the run's worktree (11.1-r1-27, r2-11)."""
+        for op in ("cherry-pick", "merge"):
             g.run(op, "--abort", check=False)
         g.run("reset", "-q", "--hard", check=False)
+
+    def build(self, repo, lv, head, todo):
+        g = self.git(repo)
+        self.clean(g)
         if g.tip(f"origin/{head}"):
             g.run("checkout", "-q", "-B", head, f"origin/{head}")
             todo = [u for u in todo if landed_state(g, u, "HEAD") == "absent"]
@@ -602,6 +607,7 @@ class Engine:
         g.fetch()
         ll.reset()
         if not pr:
+            self.clean(g)
             if g.ok("merge-base", "--is-ancestor", f"origin/{hi}", f"origin/{lo}"):
                 return "done"
             g.run("checkout", "-q", "-B", head, f"origin/{head}" if g.tip(f"origin/{head}") else f"origin/{lo}")
@@ -714,7 +720,11 @@ def contain(g, lower, higher, result, first):
     ladder's first level, whose flow carries it), plus each merge's
     own resolution (its tree against git's automatic merge of its parents). Edits the higher
     tip itself no longer holds (a later revert) are not required."""
-    base = g.run("merge-base", lower, higher)
+    bases = g.run("merge-base", "--all", lower, higher).split()
+    if len(bases) != 1:  # criss-cross: which base's edits are "already there" is ambiguous (11.1-r2-12)
+        raise Stop(f"heal {higher} -> {lower}: {len(bases)} merge bases (criss-cross history) — containment "
+                   "cannot be judged; heal by hand")
+    base = bases[0]
     for c in g.run("rev-list", "--no-merges", f"{lower}..{higher}").split():
         src = sl.PICKED.search(g.run("log", "-1", "--format=%B", c))
         if src and g.ok("merge-base", "--is-ancestor", src.group(1), first):

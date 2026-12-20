@@ -7,6 +7,8 @@ the engine's picks, heals, containment and landed checks all run against real tr
 adapter is a fake that reports the level's tip as the serving image unless a test scripts it.
 Test names carry the finish-table selectors: output_format, prod_gate, pr_block, deploy_proof.
 """
+import contextlib
+import io
 import json
 import time
 import os
@@ -1422,6 +1424,278 @@ class HostRead(unittest.TestCase):
               "r/c:sha-3333333|127.0.0.1:8001->81/tcp"]
         self.assertEqual(self.ns["images_on"](ps, 8001), ["r/b:sha-2222222", "r/c:sha-3333333"])
         self.assertEqual(self.ns["images_on"](ps, 1800), [])
+
+
+class Round3(Clocked):
+    """11.1 fix4: the r3 findings — redaction before clipping, lock-bound SYNC/TAG, admin merges
+    against a moved base or an ungated required check, lock ownership before every mutation."""
+
+    def setUp(self):
+        super().setUp()
+        self.one(cd="during_baseline" in self._testMethodName)  # that test needs a deploying repo
+
+    def one(self, cd=False):
+        files = {"a.txt": "".join(f"line {i}\n" for i in range(30))}
+        if cd:
+            files[".github/workflows/cd.yml"] = "on:\n  push:\n    branches: [staging, main]\njobs: {}\n"
+        self.repo("svc", files)
+        self.config({"svc": 'cd_workflow = ".github/workflows/cd.yml"' if cd else ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+
+    def admin_rules(self, extra=()):
+        self.gh.mstate[("org/svc", 101)] = "BLOCKED"
+        rules = [{"type": "required_status_checks", "parameters": {
+                     "required_status_checks": [{"context": "test"}] + [{"context": c} for c in extra],
+                     "strict_required_status_checks_policy": True}},
+                 {"type": "pull_request", "parameters": {"required_approving_review_count": 1,
+                                                         "required_review_thread_resolution": False}}]
+        self.gh.rules[("org/svc", "staging")] = (None, rules)
+
+    def steal(self):
+        bare = self.gh.remotes["org/svc"]
+        git(bare, "update-ref", "refs/ship/lock", git(bare, "rev-parse", "develop"))
+
+    def stolen_after_take(self):
+        real = sl.lock_take
+
+        def take(g, *a, **k):
+            oid = real(g, *a, **k)
+            self.steal()
+            return oid
+        return mock.patch.object(sl, "lock_take", take)
+
+    # r3-01
+    def test_first_err_redacts_before_clipping(self):
+        err = "fatal: https://user:" + "p" * 300 + "@github.com/org/x\n"
+        got = ship.rules_lib.first_err(err, 1)
+        self.assertNotIn("ppppp", got)
+        self.assertLessEqual(len(got), 200)
+
+    def test_value_error_stop_is_redacted(self):
+        bad = ValueError("remote https://u:tok123secretvalue@github.com/org/x is malformed")
+        with mock.patch.object(ship, "load_config", side_effect=bad):
+            self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("STOP", "\n".join(self.out))
+        self.assertNotIn("tok123secretvalue", "\n".join(self.out))
+
+    # r3-04
+    def test_admin_merge_rechecks_the_base_after_baseline(self):
+        self.admin_rules()
+        moved = []
+        real = ship.Engine.baseline
+
+        def baseline(eng, lv, repo, pr):
+            if not moved:
+                moved.append(self.hotfix("svc", "staging", "a.txt", "line 3\n", "line 3 later\n", "base moved"))
+            return real(eng, lv, repo, pr)
+        with mock.patch.object(ship.Engine, "baseline", baseline):
+            self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertIn(("org/svc", 101), self.gh.updates)
+        head = self.gh.prs[("org/svc", 101)]["headRefOid"]
+        bare = self.gh.remotes["org/svc"]
+        self.assertEqual(subprocess.run(["git", "-C", bare, "merge-base", "--is-ancestor", moved[0], head]).returncode, 0)
+
+    def test_admin_merge_over_a_base_moved_at_merge_time_stops(self):
+        self.admin_rules()
+        moved = []
+
+        def push(slug, n):
+            if not moved:
+                moved.append(self.hotfix("svc", "staging", "a.txt", "line 3\n", "line 3 later\n", "raced"))
+        self.gh.before_merge = push
+        self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
+        self.assertIn("base moved", self.stop())
+
+    # r3-05
+    def test_admin_refused_when_a_required_check_is_not_gated(self):
+        self.admin_rules()
+        real = ship.Engine.ci
+
+        def ci(eng, *a):
+            self.admin_rules(extra=("e2e",))  # added to the ruleset after startup validation
+            return real(eng, *a)
+        with mock.patch.object(ship.Engine, "ci", ci):
+            self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
+        self.assertIn("e2e", self.stop())
+        self.assertIn("no --admin", self.stop())
+        self.assertNotIn(("merge", "org/svc", 101, True), self.gh.calls)
+
+    # r3-06
+    def test_develop_merge_after_lock_takeover_stops(self):
+        self.gh.prs[("org/svc", 1)]["state"] = "OPEN"
+        self.gh.develop_merge = mock.Mock(return_value=(True, "merged"))
+        with self.stolen_after_take():
+            self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
+        self.assertIn("no longer this run's", self.stop())
+        self.gh.develop_merge.assert_not_called()
+
+    def test_build_push_after_lock_takeover_stops(self):
+        real = ship.make_plan
+
+        calls = []
+
+        def plan(*a, **k):  # taken over after the engine's re-plan read the lock as this run's
+            p = real(*a, **k)
+            calls.append(1)
+            if len(calls) == 2:  # main() plans once before the engine, the engine once after locking
+                self.steal()
+            return p
+        with mock.patch.object(ship, "make_plan", plan):
+            self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
+        self.assertIn("no longer this run's", self.stop())
+        bare = self.gh.remotes["org/svc"]
+        self.assertEqual(git(bare, "for-each-ref", "refs/heads/ship/"), "")
+
+    def test_lock_takeover_during_baseline_stops_before_merge(self):
+        real = self.host.serving
+
+        def serving(env, rc):
+            self.steal()
+            return real(env, rc)
+        self.host.serving = serving
+        self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
+        self.assertIn("no longer this run's", self.stop())
+        self.assertEqual([c for c in self.gh.calls if c[0] == "merge"], [])
+
+    # r3-07
+    def test_develop_merge_runs_driver_merge_gates_as_a_library(self):
+        seen = []
+        stub = type("DM", (), {"engine_merge": staticmethod(
+            lambda *a, **k: (seen.append((a, k)), (0, "MERGED org/svc#1 abc"))[1])})
+        with mock.patch.object(sl, "load_driver_merge", lambda: stub, create=True), \
+                mock.patch.object(sl, "sh", side_effect=AssertionError("no driver-merge CLI")):
+            ok, why = sl.GitHub().develop_merge("/r", 1, "/s", "11.1")
+        self.assertTrue(ok)
+        self.assertEqual(why, "MERGED org/svc#1 abc")
+        self.assertEqual(len(seen), 1)
+
+
+class Round3Proof(unittest.TestCase):
+    """r3-02: SYNC/TAG are read on the host under the deploy's own per-service lock."""
+
+    OBS = {"flock": True, "upstreams": [{"name": "blue", "file_mtime": 10, "worker_start": 20,
+                                         "image": "r/svc:sha-abcdef1", "healthy": True}],
+           "sync": "converged", "sync_tag": "sha-abcdef1", "sync_locked": True}
+
+    def test_unlocked_sync_evidence_is_not_proof(self):
+        self.assertTrue(sl.judge_proof(dict(self.OBS), "abcdef1234", True)[0])
+        o = {k: v for k, v in self.OBS.items() if k != "sync_locked"}
+        self.assertEqual(sl.judge_proof(o, "abcdef1234", True)[::2], (False, "sync"))
+        self.assertTrue(sl.judge_proof(o, "abcdef1234", False)[0])
+
+    def ssm(self, rc_cfg, deploy=None):
+        sent, other = [], []
+
+        def fake(cmd, **kw):
+            if "send-command" in cmd:
+                sent.append(json.loads(cmd[cmd.index("--parameters") + 1])["commands"][0])
+                return 0, "cid\n", ""
+            if "get-command-invocation" in cmd:
+                return 0, json.dumps(["Success", json.dumps(self.OBS)]), ""
+            other.append(cmd)
+            return 1, "", "unexpected"
+        h = sl.Host(dict({"hosts": {"staging": "i-1"}, "flock": "/var/lock/wellmed-nginx-edit.lock"}, **(deploy or {})))
+        with mock.patch.object(sl, "sh", fake), mock.patch.object(sl.time, "sleep", lambda s: None):
+            obs = h.serving("staging", rc_cfg)
+        return obs, sent, other
+
+    def test_sync_is_read_on_the_host_under_the_deploy_lock(self):
+        rc = {"upstream_conf": "/opt/wellmed/nginx/upstream-svc.conf", "health": "/health", "migrates": True,
+              "deploy_state": "/wellmed/{env}/svc/DEPLOY_STATE", "deploy_lock": "/var/lock/wellmed-deploy-svc.lock"}
+        obs, sent, other = self.ssm(rc, {"region": "ap-southeast-3"})
+        self.assertEqual(other, [])  # no local get-parameters outside the host's locks
+        script = sent[0]
+        dl, nl = script.index("wellmed-deploy-svc.lock"), script.index("wellmed-nginx-edit.lock")
+        self.assertLess(dl, nl)  # the deploy's lock order: service lock, then nginx-edit
+        self.assertIn("flock -s", script[:nl])
+        self.assertIn("/wellmed/staging/svc/DEPLOY_STATE_SYNC", script)
+        self.assertTrue(obs["sync_locked"])
+
+    def test_migrating_repo_without_a_deploy_lock_stops(self):
+        rc = {"upstream_conf": "/x/*.conf", "migrates": True, "deploy_state": "/w/{env}/svc/DEPLOY_STATE"}
+        with self.assertRaises(sl.Stop) as cm:
+            self.ssm(rc)
+        self.assertIn("deploy_lock", str(cm.exception))
+
+    def test_host_reads_sync_and_tag_in_one_call(self):
+        ns = {"__name__": "host"}
+        exec(sl.HOST_PY, ns)
+        calls = []
+
+        def sh(c):
+            calls.append(c)
+            if "get-parameters" in c:
+                return json.dumps([["/w/staging/svc/DEPLOY_STATE_TAG", "sha-abcdef1"],
+                                   ["/w/staging/svc/DEPLOY_STATE_SYNC", "converged"]])
+            return ""
+        ns["sh"] = sh
+        self.assertEqual(ns["read_sync"](["/w/staging/svc/DEPLOY_STATE_SYNC", "/w/staging/svc/DEPLOY_STATE_TAG"],
+                                         "ap-southeast-3"), ("converged", "sha-abcdef1"))
+        self.assertEqual(sum("get-parameters" in c for c in calls), 1)
+        self.assertIn("--region", calls[-1])
+
+
+class Round3Upstreams(unittest.TestCase):
+    """r3-03 / r3-08: every server directive parses or the read aborts; health per upstream."""
+
+    def setUp(self):
+        self.ns = {"__name__": "host"}
+        exec(sl.HOST_PY, self.ns)
+
+    def servers(self, conf, default="upstream-svc.conf"):
+        return self.ns["servers_of"](conf, default)
+
+    def test_compact_and_multi_server_lines(self):
+        conf = ("upstream gateway_grpc { server 127.0.0.1:9001; }\n"
+                "upstream gateway_http {\n  server 127.0.0.1:8001; server 127.0.0.1:8002 max_fails=3;\n}\n")
+        self.assertEqual(self.servers(conf), [("gateway_grpc", 9001), ("gateway_http", 8001), ("gateway_http", 8002)])
+
+    def test_include_mode_bare_server_takes_the_file_name(self):
+        self.assertEqual(self.servers("server 127.0.0.1:8001;\n"), [("upstream-svc.conf", 8001)])
+
+    def test_down_backup_comments_and_quoted_braces(self):
+        conf = ('http {\n  log_format x \'{"a": "$x"; }\';\n  upstream x {\n    server 127.0.0.1:8001;\n'
+                "    # server 127.0.0.1:8002;\n    server 127.0.0.1:8003 down;\n    server 127.0.0.1:8004 backup;\n"
+                "    server 127.0.0.1:8005 max_fails=3; # was 8006\n  }\n"
+                "  server {\n    listen 80;\n    server_name a.example;\n    location / { proxy_pass http://x; }\n  }\n}\n")
+        self.assertEqual(self.servers(conf, "nginx.conf"), [("x", 8001), ("x", 8005)])
+
+    def test_unparsed_or_misplaced_server_aborts(self):
+        for conf in ("upstream x { server unix:/run/x.sock; }\n", "upstream x { server 127.0.0.1:8001\n",
+                     "upstream x { server 127.0.0.1:8001; }}\n", "http { server 127.0.0.1:8001; }\n",
+                     "upstream x { server '127.0.0.1:8001; }\n"):
+            with self.subTest(conf):
+                with self.assertRaises(ValueError):
+                    self.servers(conf)
+
+    def run_main(self, files, health):
+        d = tempfile.mkdtemp()
+        for name, text in files.items():
+            with open(os.path.join(d, name), "w") as fh:
+                fh.write(text)
+        probes = []
+        self.ns["sh"] = lambda c: ""
+        self.ns["probe"] = lambda port, how: probes.append((port, how)) or True
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.ns["main"]({"pidfile": "/nonexistent", "conf": os.path.join(d, "*.conf"), "health": health})
+        return json.loads(buf.getvalue()), probes
+
+    def test_health_per_upstream(self):
+        obs, probes = self.run_main({"gateway-go.conf": "upstream gateway_http { server 127.0.0.1:8001; }\n"
+                                                        "upstream gateway_grpc { server 127.0.0.1:9001; }\n"},
+                                    {"gateway_http": "/health", "gateway_grpc": "grpc"})
+        self.assertEqual(sorted(probes), [(8001, "/health"), (9001, "grpc")])
+        self.assertEqual(len(obs["upstreams"]), 2)
+
+    def test_health_table_naming_a_missing_upstream_aborts(self):
+        with self.assertRaises(ValueError):
+            self.run_main({"a.conf": "upstream a { server 127.0.0.1:8001; }\n"}, {"a": "/h", "b": "grpc"})
+
+    def test_no_active_server_aborts(self):
+        with self.assertRaises(ValueError):
+            self.run_main({"a.conf": "upstream a { server 127.0.0.1:8001 down; }\n"}, "/h")
 
 
 if __name__ == "__main__":

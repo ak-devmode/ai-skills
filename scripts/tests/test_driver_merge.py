@@ -382,7 +382,11 @@ class DriverMergeTest(unittest.TestCase):
                 mock.patch.object(dm, "gh", self.fake_gh(o, base, head, calls)), \
                 mock.patch.object(dm, "sh", fake_sh), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            rc = dm.main(argv)
+            if cmd == "engine":  # /ship's library entry (11.1-r3-07): no --driver, no pane registration
+                rc, text = dm.engine_merge(repo, 7, scope, "10.3", "squash", "ship run r-test")
+                print(text, end="")
+            else:
+                rc = dm.main(argv)
         self.assertTrue(all("--blocking" in g for g in gates), gates)
         outbox = os.path.join(repo, ".decision-queue", "outbox")
         files = sorted(os.listdir(outbox)) if os.path.isdir(outbox) else []
@@ -390,6 +394,25 @@ class DriverMergeTest(unittest.TestCase):
                    if f.startswith("pk") and f.endswith(".json") and not f.endswith(".state.json")]
         events = [readj(os.path.join(outbox, f)) for f in files if f.startswith("evt-")]
         return rc, out.getvalue(), calls, packets, events
+
+    def test_first_err_redacts_before_clipping(self):  # 11.1-r3-01
+        got = dm.first_err("fatal: https://user:" + "p" * 300 + "@github.com/o/x\n", 1)
+        self.assertNotIn("ppppp", got)
+
+    def test_engine_merge_from_an_unregistered_pane_runs_every_other_gate(self):  # 11.1-r3-07
+        rc, out, calls, packets, events = self.run_case("engine", {"herdr": "unregistered", "driver": False})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("[ok] driver: engine", out)
+        self.assertEqual([e["kind"] for e in events], ["merged"], out)
+        red = [dict(GREEN[0], conclusion="FAILURE")]
+        rc, out, calls, packets, events = self.run_case("engine", {"herdr": "unregistered", "driver": False, "checks": red})
+        self.assertEqual(rc, dm.EXIT_REFUSED, out)
+        self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
+
+    def test_merge_cli_still_refuses_an_unregistered_pane(self):  # 11.1-r3-07: registration not weakened
+        rc, out, calls, packets, events = self.run_case("merge", {"herdr": "unregistered"})
+        self.assertEqual(rc, dm.EXIT_REFUSED, out)
+        self.assertIn("driver-only", out)
 
     def test_merge_table(self):
         for name, o, want_rc, want in CASES:

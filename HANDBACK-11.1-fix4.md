@@ -133,16 +133,16 @@ Round 5 was not run. Every remaining blocking finding depends on the parked deci
 
 ### 6.2 Rebuild plan (this lane; one checkbox per commit)
 
-- [ ] **Remove `--admin` from the engine.**
+- [x] **Remove `--admin` from the engine** (d60899f).
   - Delete `Engine.admin_ok`, the `admin_merges` journal and replay, and the post-merge `M^1 ∈ M^2` check.
   - Remove `GitHub.merge`'s `admin` parameter.
   - The merge keeps `--match-head-commit`, and GitHub's strict freshness now refuses a stale head.
-- [ ] **Reviewer identity.**
+- [x] **Reviewer identity** (d60899f). Red: 5 failed against the pre-change engine. Green: `test_ship.py` 116 passed. The `approve` step was added to the step grammar in promote §3.3.
   - New config `[reviewer]`: either `token_env`, or `token_cmd` (a keychain read).
   - Before the merge, when `reviewDecision` is `REVIEW_REQUIRED`, run `gh pr review --approve` with `GH_TOKEN` set to the bot token. The token goes in the child env only; it is redacted and never echoed.
   - Missing config or an empty token: STOP with "configure [reviewer] (bot account: a human setup step)".
   - An approval rejected because it came from the PR author: STOP.
-- [ ] **r4-05.** `engine_merge` drops the forced driver row.
+- [ ] **r4-05.** `engine_merge` drops the forced driver row. **The original plan is corrected below (§6.3).**
   - The engine's develop merge runs the normal `cond_driver` with `--driver`, so /promote's pane must hold an open driver registration (`dispatch-log.py --status driver`).
   - Without one, STOP: "register this pane as driver".
   - The engine path never adds `--admin`: it passes `no_admin`, and BLOCKED on a review refuses.
@@ -155,3 +155,39 @@ Round 5 was not run. Every remaining blocking finding depends on the parked deci
 - [ ] **r4-08.** The source merge evaluates the run's worktree, not the configured primary checkout.
 - [ ] Update the README config table, then run the full suite red to green.
 - [ ] **Fresh lineage.** `/review --full` over the rebuild range, in a new helper pane.
+
+### 6.3 Handoff — source merges (r4-04, r4-05, r4-08): the design for the next session
+
+**Finding.** `packet.driver_identity` accepts only a herdr pane with an open driver registration made by the same agent session (`session_id()`). The engine runs in /promote's helper pane, which has no agent session, so no registration lifecycle can make the engine pass a real driver check. The suggestion "register the promotion pane" cannot work as written.
+
+**Design (an implementation choice, delegated):**
+- Source merges into develop leave the engine's helper pane. A new subcommand, `ship.py sources --config <toml> <scopes>`, runs in /promote's own pane, which registers as driver the way /plan Phase 0 does (`dispatch-log.py --status driver`).
+- For each unmerged PR-block row it:
+  - fetches `refs/heads/<headRefName>`;
+  - checks that FETCH_HEAD equals `headRefOid`, or STOPs;
+  - creates a detached worktree at that head under `home()/wt/sources-<ts>/` (this fixes r4-08);
+  - has the `[reviewer]` identity approve if the PR is BLOCKED on REVIEW_REQUIRED;
+  - calls `driver-merge.engine_merge(wt, pr, scope, unit, "merge", before_merge=<lock check>)`.
+- `engine_merge` builds `argparse.Namespace(driver=True, no_admin=True)` and uses the normal `cond_driver`, with no forced row. This fixes r4-05: a lane shell calling the library is refused like the CLI.
+- `evaluate` turns `admin=True` into a refusal when `no_admin` is set: "BLOCKED — needs --admin, which /ship never uses (D64)".
+- `gate(a, before_merge=None)` calls `before_merge()` immediately before `merge(a, facts)`. This fixes r4-04.
+- `GitHub.develop_merge` must re-raise `sl.Stop`, never swallow it as "driver-merge raised".
+- `Engine.develop_merges` no longer merges. If a row's PR is still OPEN it STOPs: "run `ship.py sources` from the driver pane first (D43)".
+- Update promote/SKILL.md §3: register the pane as driver, run `ship.py sources`, then launch the engine.
+- Tests:
+  - helper-pane `engine_merge` is refused (HERDR_PANE_ID set, no registration);
+  - a Stop from `before_merge` reaches the caller and nothing merges;
+  - `no_admin` refuses BLOCKED;
+  - `sources` evaluates the worktree at the PR head, not `rc["path"]`.
+  - Delete `test_develop_merge_runs_driver_merge_gates_as_a_library` and `test_engine_merge_from_an_unregistered_pane_runs_every_other_gate`; the new tests supersede them.
+
+**Remaining after that, in order:**
+- [ ] D65: the completion record `<deploy_state>_COMPLETE` replaces the locked SYNC/TAG read, and `deploy_lock` and its flock go away (this also resolves r4-07). See §6.2.
+- [ ] README config table: `[reviewer]`, `_COMPLETE`, no `deploy_lock`.
+- [ ] Dispose the r4 findings:
+  - r4-01 and r4-05: `--reframed` with `--commit` and `--by user` (Alex's packet reply).
+  - r4-02: `--reframed` (D65).
+  - r4-04, r4-07, r4-08: `--fixed`.
+- [ ] Run the fresh-lineage `/review --full` over the rebuild range (`fa3a0ce..HEAD`) in a new helper pane; codex must run.
+
+The suite is green at the handoff commit: `test_ship.py` 116 passed. All four files: 152 passed, 238 subtests (the 9 superseded --admin tests were removed, 6 reviewer tests added).

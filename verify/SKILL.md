@@ -101,7 +101,9 @@ with §3.5.1.
 3.1 **Run the checks.** `$S/verify-run.py run --table $TABLE --log $LOG --owner $UNIT`
 — note the `run_id:` it prints. A non-zero exit here is information, not a stop: the
 failed rows are recorded as evidence. Exit 3 (malformed table) or a class-A placement
-refusal *is* a stop — report it with its message.
+refusal *is* a stop — report it with its message. Each repo's rows run at the head the unit
+was reviewed at, in a throwaway worktree when the checkout has moved on; `--range
+REPO=BASE..REV` names another (`verify-contracts.md` §4.3a). Never pin one by hand.
 
 3.2 **Render the judge prompt.** `$V/judge.py prepare --scope $SCOPE --unit $UNIT
 --run-id $RUN [--range …] [--lean]` → prints `prompt:` and `schema:` paths and an `effort:` line

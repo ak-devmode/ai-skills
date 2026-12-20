@@ -172,10 +172,34 @@ row's, as a bool) · `repo` · `dir` ·
 `env` (the row's overlay only — never the caller's environment — plus `VERIFY_UNIT` and, when
 the ledger records one for the row's repo, `VERIFY_BASE`, which the runner exports so a
 static command can name the unit's range, e.g. `--range $VERIFY_BASE..HEAD`) · `cwd` (resolved) · `sha`
-(repo HEAD when run) · `dirty` (bool) · `deployed_version` (class A: what the env reported;
+(HEAD of the checkout the row ran in) · `dirty` (bool) · `pin` (§4.3a; `null` on a judge row) ·
+`deployed_version` (class A: what the env reported;
 else `null`) · `command` · `exit_code` (`null` if not run) · `duration_s` · `output_sha256` ·
 `output_tail` (last 40 lines, at most 4000 chars — the evidence the judge reads) · `result` ·
 `reason`.
+
+4.3a **Rows run at the reviewed head** (lever `pinned-sha-runner`, Alex 2026-12-20). A unit
+verified after its repo moved on — merged, then other units landed on the trunk — would
+otherwise be evidenced by code it never contained (WellMed 211.9 and 243.5 ran suites at
+later SHAs). Per repo the runner takes the unit's head: the end of an explicit
+`--range REPO=BASE..REV`, else the range end of the latest `review` record naming that repo
+in `artifacts/review-<unit>.jsonl`. Then:
+- the checkout's HEAD is that head → the row runs in place, dirty tree and all (§5.2's
+  pre-PR case is unchanged);
+- the checkout has moved → the repo's rows run in one detached worktree at the head, made for
+  the run and removed after it; `sha` is the head and `dirty` is `false`;
+- no review record names the repo, or the clone lacks the head (never fetched — the runner
+  does not fetch) → the row runs in place, and `pin` says why it is unpinned.
+
+`pin` is `{sha, source}`: `sha` is the pinned head, or `null` when unpinned; `source` names
+where it came from (`review <id>`, `--range`) or why there is none (`unpinned: …`). The
+judge reads it from the record; an unpinned row is evidence about the checkout's HEAD only.
+
+An installed-dependency dir the worktree lacks (`node_modules`, `.venv`, up to three levels
+down) is lent from the checkout as a symlink when its lockfiles at the head match the
+checkout's working tree. When they differ, a row whose `cwd` sits under that dir's parent is
+not run: `inconclusive`, reason `deps differ` — install them in a checkout at the head and run
+the row there. Never a pass from deps built for other code.
 
 4.4 **`judged`** — one record per check the judge assessed: `check_id` · `judge` (§4.6) ·
 `verdict` (`pass | fail | inconclusive`) · `rung_reached` · `reason`.

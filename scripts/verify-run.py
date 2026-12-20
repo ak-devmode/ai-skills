@@ -10,9 +10,12 @@ applies the §5.1 authority rule (the judge may only downgrade a runner row; a j
 takes the judge's verdict) and appends ONE `final` line for the whole run, so a run is
 final entirely or not at all. Every append is read back before the script reports
 success. Class-A evidence is refused into a public or non-git destination (§7).
+Each repo's rows run at the head the unit was reviewed at — the latest `review` record's
+range end, or an explicit `--range` end — in a throwaway detached worktree when the
+checkout has moved on (§4.3a), so a later commit on the trunk is never the evidence.
 
 Usage:
-  verify-run.py run      --table FILE --log FILE [--owner UNIT] [--projects DIR]
+  verify-run.py run      --table FILE --log FILE [--owner UNIT] [--projects DIR] [--range REPO=BASE..REV ...]
   verify-run.py judged   --log FILE --run-id ID --judge LINE --input FILE
   verify-run.py finalize --log FILE --run-id ID [--judge LINE]
     --owner     plan (`5.1`) or unit (`5.1/1.3`); omitted = every row (closeout)
@@ -33,6 +36,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import verify_lib as vl  # noqa: E402
@@ -137,7 +141,102 @@ def rejections(scope, unit):
     return sum(1 for d in latest.values() if d == "rejected")
 
 
-def execute(row, projects, run_id, unit, rev, bases=None, scope=None):
+# ---------- §4.3a pinning: run at the head the unit was reviewed at --------------------
+
+# An installed-dependency dir, and the files that decide what it holds. A pinned worktree
+# borrows the checkout's dir only when every one of these is the same at the pinned head.
+DEP_DIRS = {"node_modules": ("package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml",
+                             "yarn.lock", "bun.lock", "bun.lockb"),
+            ".venv": ("pyproject.toml", "uv.lock", "poetry.lock", "requirements.txt")}
+DEP_DEPTH = 3
+
+
+def reviewed_heads(scope, unit, projects):
+    """{repo key: (sha, source)} — per repo, the head of the unit's latest `review` record naming
+    it, from `artifacts/review-<unit>.jsonl` (file order; later rounds win)."""
+    log = os.path.join(scope or "", "artifacts", f"review-{unit}.jsonl")
+    out = {}
+    for r in vl.read_jsonl(log) if os.path.exists(log) else []:
+        if r.get("record") != "review":
+            continue
+        for key, rng in (r.get("range") or {}).items():
+            head = rng.split("..", 1)[1] if ".." in rng else ""
+            if head:
+                out[vl.canonical_key(key, projects)] = (head, f"review {r.get('review_id')}")
+    return out
+
+
+def dep_dirs(root):
+    """Directories (relative to root) holding an installed-dependency dir, as (rel, name)."""
+    found = []
+    for d, subs, _ in os.walk(root):
+        rel = os.path.relpath(d, root)
+        depth = 0 if rel == "." else rel.count(os.sep) + 1
+        for name in DEP_DIRS:
+            if name in subs:
+                found.append(("" if rel == "." else rel, name))
+        subs[:] = [s for s in subs if s not in DEP_DIRS and s != ".git" and depth < DEP_DEPTH]
+    return found
+
+
+class Pins:
+    """Where each repo's rows run (§4.3a). A repo whose checkout HEAD is the unit's head runs
+    in place; any other gets one detached worktree at that head for the whole run, removed by
+    close(). A head the clone does not hold, or no head at all, runs in place and says so."""
+
+    def __init__(self, heads, projects):
+        self.heads, self.projects, self.made, self.trees = heads, projects, {}, []
+
+    def resolve(self, repo, repo_path):
+        """(path to run in, pin record, {rel dir: lockfile that differs})."""
+        if repo_path in self.made:
+            return self.made[repo_path]
+        want, source = self.heads.get(vl.canonical_key(repo, self.projects)) or (None, None)
+        out = (repo_path, {"sha": None, "source": "unpinned: no review record names this repo"}, {})
+        rc, now_sha = git(repo_path, "rev-parse", "HEAD")
+        if want and rc == 0:
+            ok, full = git(repo_path, "rev-parse", "--verify", "-q", f"{want}^{{commit}}")
+            if ok != 0:
+                out = (repo_path, {"sha": None, "source": f"unpinned: {source} head {want[:10]} is not in "
+                                   "this clone"}, {})
+            elif full == now_sha:
+                out = (repo_path, {"sha": full, "source": f"{source} (checkout already at it)"}, {})
+            else:
+                out = self._worktree(repo_path, full, source)
+        self.made[repo_path] = out
+        return out
+
+    def _worktree(self, repo_path, sha, source):
+        wt = tempfile.mkdtemp(prefix="verify-pin-")
+        rc, err = git(repo_path, "worktree", "add", "--detach", "-q", wt, sha)
+        if rc != 0:
+            os.rmdir(wt)
+            return repo_path, {"sha": None, "source": f"unpinned: worktree at {sha[:10]} failed ({err[:120]})"}, {}
+        self.trees.append((repo_path, wt))  # removed by close() whatever happens next
+        differ = {}
+        for rel, name in dep_dirs(repo_path):
+            files = [os.path.join(rel, f) for f in DEP_DIRS[name]]
+            # only a dir the pin tracks a lockfile in: a build output's node_modules
+            # (wellmed-fe core/.output/server) is not the project's deps
+            if not os.path.isdir(os.path.join(wt, rel)) or not any(
+                    git(repo_path, "cat-file", "-e", f"{sha}:{f}")[0] == 0 for f in files):
+                continue
+            # the working tree's files — what the installed dir was built from — against the pin
+            same = subprocess.run(["git", "-C", repo_path, "diff", "--quiet", sha, "--", *files]).returncode == 0
+            if same:
+                os.symlink(os.path.join(repo_path, rel, name), os.path.join(wt, rel, name))
+            else:
+                differ[rel or "."] = name
+        return wt, {"sha": sha, "source": f"{source} (detached worktree)"}, differ
+
+    def close(self):
+        # git removes the borrowed dep-dir symlinks, never what they point at
+        for repo_path, wt in self.trees:
+            git(repo_path, "worktree", "remove", "--force", wt)
+            git(repo_path, "worktree", "prune")
+
+
+def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None):
     # §4.3: the unit's base SHA for this repo (from the ledger) is exported as VERIFY_BASE, so a
     # static command can name the unit's range — `resolve-identifiers.py --range $VERIFY_BASE..HEAD`.
     overlay = dict(row["env"], VERIFY_UNIT=unit)
@@ -147,17 +246,23 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None):
     rec = {"schema": vl.SCHEMA, "ts": now(), "run_id": run_id, "run_state": "pending", "unit": unit,
            "check_id": row["check_id"], "deliverable": row["deliverable"], "class": row["class"],
            "rung_required": row["rung"], "rung_reached": 0, "table_rev": rev, "repo": row["repo"],
-           "unreachable_ok": row["unreachable_ok"],
+           "unreachable_ok": row["unreachable_ok"], "pin": None,
            "dir": row["dir"], "env": row["env"], "sha": None, "dirty": None,
            "deployed_version": None, "command": row["check"], "exit_code": None,
            "duration_s": 0, "output_sha256": None, "output_tail": None}
     repo_path = vl.repo_root(projects, row["repo"], scope)
-    cwd = os.path.normpath(os.path.join(repo_path, row["dir"]))
+    differ = {}
+    if pins and not row["is_judge"] and os.path.isdir(repo_path):
+        run_path, rec["pin"], differ = pins.resolve(row["repo"], repo_path)
+    else:
+        run_path = repo_path
+    cwd = os.path.normpath(os.path.join(run_path, row["dir"]))
     rec["cwd"] = cwd
-    rc, sha = git(repo_path, "rev-parse", "HEAD") if os.path.isdir(repo_path) else (1, "")
+    rc, sha = git(run_path, "rev-parse", "HEAD") if os.path.isdir(run_path) else (1, "")
     if rc == 0:
         rec["sha"] = sha
-        rec["dirty"] = bool(git(repo_path, "status", "--porcelain")[1])
+        # a pinned worktree is a fresh checkout; its borrowed dep-dir symlinks are not changes
+        rec["dirty"] = False if run_path != repo_path else bool(git(run_path, "status", "--porcelain")[1])
     if row["is_judge"]:
         # the row's own unit, not the run's: an all-row run spans phases (review 7.1-r4-03)
         own = row["owner"].split("/")[0]
@@ -172,6 +277,14 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None):
     if rc != 0 or not os.path.isdir(cwd):
         rec.update(result="inconclusive",
                    reason=f"not executable: {'repo' if rc != 0 else 'dir'} missing or not a git repo ({cwd})")
+        return rec
+    # a row inside a dir whose installed deps were built from other lockfiles is not run at the pin
+    clash = sorted(f"{d}/{n}" for d, n in differ.items()
+                   if d == "." or os.path.commonpath([cwd, os.path.join(run_path, d)]) == os.path.join(run_path, d))
+    if clash:
+        rec.update(result="inconclusive",
+                   reason=f"not executable at pinned head {sha[:10]}: deps differ ({', '.join(clash)} was installed "
+                          "from other lockfiles) — install them in a checkout at that SHA and run the row there")
         return rec
     env = dict(os.environ, **row["env"])
     t0 = datetime.datetime.now()
@@ -227,11 +340,23 @@ def cmd_run(a):
         repo, _, rng = spec.partition("=")
         if repo and ".." in rng:
             bases[repo] = rng.split("..", 1)[0]
-    recs = [execute(r, a.projects, run_id, unit, table["revision"], bases, scope) for r in rows]
+    # §4.3a: each repo's rows run at the unit's reviewed head; an explicit --range's end wins
+    heads = reviewed_heads(scope, unit, a.projects)
+    for spec in a.range or []:
+        repo, _, rng = spec.partition("=")
+        if repo and ".." in rng and rng.split("..", 1)[1]:
+            heads[vl.canonical_key(repo, a.projects)] = (rng.split("..", 1)[1], "--range")
+    pins = Pins(heads, a.projects)
+    try:
+        recs = [execute(r, a.projects, run_id, unit, table["revision"], bases, scope, pins) for r in rows]
+    finally:
+        pins.close()
     vl.append_verified(a.log, recs)
     failed = False
     for r in recs:
-        print(f"{r['result']:<21} {r['check_id']}  ({r['reason']})")
+        pin = r.get("pin") or {}
+        at = f"  @ {pin['sha'][:10]} — {pin['source']}" if pin.get("sha") else (f"  · {pin['source']}" if pin else "")
+        print(f"{r['result']:<21} {r['check_id']}  ({r['reason']}){at}")
         if r["command"] != "judge" and r["result"] != "pass":
             failed = True
             cause = "environment" if r["result"] in ("inconclusive", "verified-unreachable") else "code"
@@ -351,7 +476,7 @@ def main(argv):
     r.add_argument("--log", required=True)
     r.add_argument("--owner")
     r.add_argument("--projects", default=vl.PROJECTS)
-    r.add_argument("--range", action="append", help="REPO=BASE..HEAD: the unit's base for REPO, over the ledger")
+    r.add_argument("--range", action="append", help="REPO=BASE..REV: the unit's base for REPO over the ledger, and REV the head its rows run at (§4.3a)")
     j = sub.add_parser("judged")
     j.add_argument("--log", required=True)
     j.add_argument("--run-id", required=True)

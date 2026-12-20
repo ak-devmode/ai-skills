@@ -1142,6 +1142,27 @@ class PrBlock(Fixture):
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s9"), 1)
         self.assertIn("has no PR block", self.stop())
 
+    def test_prblock_candidates_name_the_scope_not_the_pr_number(self):  # dfix 3
+        self.repo("svc")
+        self.config({"svc": ""})
+        d = os.path.join(self.docs, "plans", "245-refunds")
+        os.makedirs(d)
+        with open(os.path.join(d, "progress.md"), "w") as fh:
+            fh.write("# 245\n")
+        prs = [{"number": 245, "title": "optional refund note", "body": "", "baseRefName": "develop"},
+               {"number": 494, "title": "scope 245 poli-aware billing", "body": "", "baseRefName": "develop"},
+               {"number": 500, "title": "unit", "body": "does 245.3 and more", "baseRefName": "develop"},
+               {"number": 501, "title": "[245.1] thing", "body": "", "baseRefName": "develop"},
+               {"number": 502, "title": "fix 1245 totals", "body": "", "baseRefName": "develop"},
+               {"number": 503, "title": "other", "body": "", "baseRefName": "develop"}]
+        self.gh.pr_search = lambda slug, text: prs
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "245-refunds"), 1)
+        stop = self.stop()
+        for n in ("494", "500", "501"):
+            self.assertIn(f"--pr {n} ", stop)
+        for n in ("245", "502", "503"):
+            self.assertNotIn(f"--pr {n} ", stop)
+
     def test_fallback_commands_are_shell_quoted(self):  # r2-01
         self.repo("svc")
         self.config({"svc": ""})
@@ -1149,7 +1170,7 @@ class PrBlock(Fixture):
         os.makedirs(d)
         with open(os.path.join(d, "progress.md"), "w") as fh:
             fh.write("# s9\n")
-        title = 'x $(echo INJECTED) `echo TICK` "q"'
+        title = 'scope s9 x $(echo INJECTED) `echo TICK` "q"'
         self.gh.pr_search = lambda slug, text: [{"number": 7, "title": title, "baseRefName": "develop"}]
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s9"), 1)
         line = next(ln.strip() for ln in self.stop().splitlines() if "prblock add" in ln)
@@ -1191,6 +1212,26 @@ class TomlAndInit(Fixture):
         self.assertEqual(ship.init(self.docs, "kalpa", [self.src["svc"]], self.gh, org="org", check=True,
                                    out=self.out.append), 0, self.out)
 
+    def test_init_stops_on_the_wrong_gh_account_before_any_read(self):  # dfix 2
+        self.ci_repo()
+        self.gh.login = lambda: "alex"
+        reads = []
+        self.gh.gh = lambda *a: reads.append(a) or (1, "", "404")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GH_TOKEN", None)
+            with self.assertRaises(Stop) as cm:
+                ship.init(self.docs, "pmg", [self.src["svc"]], self.gh, org="org", account="ak-padma",
+                          out=self.out.append)
+        self.assertIn("gh is logged in as alex, pmg needs ak-padma — gh auth switch -u ak-padma", str(cm.exception))
+        self.assertEqual(reads, [])
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "t"}):  # the caller's choice: no check
+            self.gh.login = lambda: self.fail("login read with GH_TOKEN set")
+            try:
+                ship.init(self.docs, "pmg", [self.src["svc"]], self.gh, org="org", check=True, account="ak-padma",
+                          out=self.out.append)
+            except Stop as e:
+                self.assertNotIn("logged in as", str(e))
+
     def test_init_refuses_a_ruleset_required_report_check(self):
         self.ci_repo()
         with open(os.path.join(self.docs, "ship.toml"), "w") as fh:
@@ -1231,7 +1272,7 @@ class FailClosed(Clocked):
         marker = os.path.join(self.t, "promoted")
         script = os.path.join(self.t, "promote.sh")
         with open(script, "w") as fh:
-            fh.write(f'#!/bin/sh\necho "$1" >> {marker}\n')
+            fh.write(f'#!/bin/sh\necho "$*" >> {marker}\n')
         os.chmod(script, 0o755)
         self.config({"chat": f'script = "{script}"'})
         self.feature("chat", 1, [("b.txt", "", "pr1\n")])
@@ -1239,7 +1280,8 @@ class FailClosed(Clocked):
         self.answer = None
         self.assertEqual(self.run_to("main", "s1"), 1)
         self.assertIn("needs Alex's yes", self.stop())
-        self.assertEqual(open(marker).read().split(), ["staging"])
+        # promote-chatwoot.sh takes `--to <level>`; develop has no script leg (11.1-dfix 1)
+        self.assertEqual(open(marker).read().split(), ["--to", "staging"])
 
     def test_kept_edits_failure_stops_containment_and_landed(self):  # r1-06
         w = self.repo("svc")

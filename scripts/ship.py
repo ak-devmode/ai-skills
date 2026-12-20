@@ -142,9 +142,13 @@ def scope_rows(cfg, gh, scopes):
         if not parsed:
             name = os.path.basename(os.path.dirname(p))
             cands = []
+            num = re.escape(name.split("-")[0])
+            # a PR names the scope in words or by unit id; its own number proves nothing (11.1-dfix)
+            names = re.compile(rf"(?i)\bscope\s+{num}\b|[\[(]{num}\.|(?<![\w.]){num}\.\d+\b")
             for r, rc in sorted(cfg["repos"].items()):
                 for c in gh.pr_search(rc["slug"], name.split("-")[0]) or []:
-                    if c.get("baseRefName") == cfg["ladder"][0]:
+                    if c.get("baseRefName") == cfg["ladder"][0] and \
+                            names.search(f"{c.get('title') or ''}\n{c.get('body') or ''}"):
                         # shell-quoted whole: /promote runs the confirmed line, and a title can carry $(..) (11.1-r2-01)
                         cands.append(shlex.join(["ship.py", "prblock", "add", p, "--repo", r, "--pr",
                                                  str(c["number"]), "--unit", "?", "--title", c["title"]]))
@@ -664,10 +668,12 @@ class Engine:
         key = f"{self.cfg['envs'].get(lv, lv)} {repo} #0 script ok@{lv}"
         if key in self.seen:
             return "done"
+        if lv not in ("staging", "main"):  # the script has no develop leg: source PRs reach develop by driver-merge
+            return "done"
         if lv == self.cfg["ladder"][-1]:  # a script's prod promotion is a prod merge (11.1-r1-02)
             self.prod_gate()  # rechecks after the yes, right before the script runs
         self.check_locks()
-        rc, out, err = sl.sh([os.path.expanduser(self.rc(repo)["script"]), lv], timeout=7200)
+        rc, out, err = sl.sh([os.path.expanduser(self.rc(repo)["script"]), "--to", lv], timeout=7200)
         self.journal(event="script", repo=repo, level=lv, rc=rc, out=sl.clip(out, -4000), err=sl.clip(err, -2000))
         self.emit(lv, repo, 0, "script", "ok" if rc == 0 else "fail", ref=lv)
         if rc:
@@ -958,6 +964,10 @@ def init(docs, project, paths, gh, org=None, account=None, check=False, out=prin
     """Write or heal <docs>/ship.toml from the live repos; report every drift. Never removes a
     gate or a tier: gating lists only grow (ruleset-required checks are added), tiers keep
     their members and new repos join by go.mod depth. --check reports without writing."""
+    if account and not os.environ.get("GH_TOKEN"):  # same check as Engine.preflight, before any read (11.1-dfix)
+        got = gh.login()
+        if got != account:
+            raise Stop(f"gh is logged in as {got or 'nobody'}, {project} needs {account} — gh auth switch -u {account}")
     path = os.path.join(docs, "ship.toml")
     cur = sl.toml_loads(open(path).read()) if os.path.exists(path) else {}
     cfg = {k: cur.get(k, v) for k, v in DEFAULTS.items() if k not in ("repos", "deploy", "envs")}

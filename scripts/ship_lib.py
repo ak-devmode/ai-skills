@@ -890,7 +890,7 @@ class GitHub:
 
     def pr_search(self, slug, text):
         return self._json("pr", "list", "-R", slug, "--state", "merged", "--search", text, "--json",
-                          "number,title,baseRefName", "-L", "20")
+                          "number,title,body,baseRefName", "-L", "20")
 
     def pr_create(self, slug, base, head, title, body):
         rc, out, err = self.gh("pr", "create", "-R", slug, "--base", base, "--head", head, "--title", title,

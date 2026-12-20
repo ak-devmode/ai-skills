@@ -180,7 +180,14 @@ class Engine:
         self.jpath = os.path.join(self.dir, "journal.jsonl")
         self.seen = set()
         self.locks = {}
-        self.deadline = {}
+        self.dpath = os.path.join(self.dir, "deadlines.json")
+        try:  # a resume keeps the first deadline of every wait (11.1-r2-13)
+            with open(self.dpath) as fh:
+                self.deadline = json.load(fh)
+        except FileNotFoundError:
+            self.deadline = {}
+        if not isinstance(self.deadline, dict):
+            raise Stop(f"{self.dpath} is not a JSON object — delete it to restart every wait's clock")
         self.rows = []
         if os.path.exists(self.jpath):
             for ln in open(self.jpath):
@@ -220,10 +227,17 @@ class Engine:
             base.run("worktree", "add", "-q", "--detach", wt, f"origin/{self.cfg['ladder'][0]}")
         return sl.Git(wt, self.cfg["push_timeout"])
 
-    clock = staticmethod(time.monotonic)
+    clock = staticmethod(time.time)  # wall clock: deadlines outlive the process (and a reboot)
 
     def wait(self, key, what):
-        dl = self.deadline.setdefault(key, self.clock() + 60 * self.cfg["max_wait_minutes"])
+        k = "|".join(map(str, key))
+        if k not in self.deadline:
+            self.deadline[k] = self.clock() + 60 * self.cfg["max_wait_minutes"]
+            tmp = self.dpath + ".tmp"
+            with open(tmp, "w") as fh:
+                json.dump(self.deadline, fh)
+            os.replace(tmp, self.dpath)
+        dl = self.deadline[k]
         if self.clock() > dl:
             raise Stop(f"{what} still pending after {self.cfg['max_wait_minutes']} min")
         return "wait"
@@ -360,6 +374,8 @@ class Engine:
             if todo is None:
                 return "done"
             self.build(repo, lv, head, todo)
+            if g.run("rev-list", "--count", f"origin/{lv}..HEAD").strip() == "0":
+                return "done"  # every pick was net-empty: no PR GitHub would refuse (11.1-r2-10)
             n = self.gh.pr_create(rc["slug"], lv, head, f"ship: {', '.join(self.spec['scopes'])} -> {lv} ({run})",
                                   self.pr_body(repo, lv))
             pr = self.gh.pr_view(rc["slug"], n)

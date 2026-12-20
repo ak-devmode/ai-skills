@@ -1168,6 +1168,64 @@ class Robust(Clocked):
         self.assertEqual(self.run_to("staging", "s1"), 1)
         self.assertIn("catching up with staging still pending", self.stop())
 
+    def test_wait_deadline_survives_resume(self):  # r2-13
+        self.one()
+        made, calls = self.gh.pr_create, []
+
+        def pc(*a):
+            n = made(*a)
+            self.hotfix("svc", "staging", "a.txt", "line 0\n", "line 0 moved\n")
+            return n
+
+        def upd(slug, n):
+            calls.append(n)
+            if len(calls) == 2:
+                raise Crash("killed mid-wait")
+            if len(calls) > 20:
+                raise Crash("resume restarted the wait's clock")
+        now = {"t": 1000.0}  # a still clock: only the gap across the restart moves it
+        p = mock.patch.object(ship.Engine, "clock", staticmethod(lambda: now["t"]))
+        p.start()
+        self.addCleanup(p.stop)
+        self.gh.pr_create, self.gh.update_branch = pc, upd
+        with self.assertRaises(Crash):
+            self.run_to("staging", "s1")
+        now["t"] += 120  # the process was down longer than max_wait_minutes
+        self.assertEqual(self.ship("resume", self.run_id()), 1)
+        self.assertIn("still pending", self.stop())
+        self.assertLessEqual(len(calls), 3)
+
+    def test_no_promotion_pr_when_every_pick_is_empty(self):  # r2-10: a net-empty source PR
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("a.txt", "line 3\n", "line 3 x\n"), ("a.txt", "line 3 x\n", "line 3\n")])
+        self.scope("s1", [("svc", 1)])
+        made = []
+        orig = self.gh.pr_create
+        self.gh.pr_create = lambda *a: made.append(a[1]) or orig(*a)
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertNotIn("staging", made)
+
+    def test_lost_lock_stops_before_a_mutation(self):  # r2-14
+        self.one()
+        made = self.gh.pr_create
+
+        def pc(*a):  # another run force-takes the lock while this one builds its PR
+            w = self.src["svc"]
+            git(w, "fetch", "-q", "origin")
+            held, _ = sl.lock_read(sl.Git(w))
+            self.assertTrue(held and sl.lock_release(sl.Git(w), held))
+            self.assertTrue(sl.lock_take(sl.Git(w), "other", "bob", 1)[0])
+            return made(*a)
+        self.gh.pr_create = pc
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("no longer this run's", self.stop())
+        self.assertEqual([c for c in self.gh.calls if c[0] == "merge"], [])
+
+    def test_tty_ask_without_a_terminal_is_none(self):  # r2-14
+        with mock.patch("builtins.open", side_effect=OSError("no tty")):
+            self.assertIsNone(ship.tty_ask("ship to prod? "))
+
     def test_failed_lock_release_is_a_stop(self):  # r1-14
         self.one()
         with mock.patch.object(sl, "lock_release", return_value=False):

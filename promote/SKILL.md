@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.2.0
+version: 0.3.0
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -25,9 +25,10 @@ allowed-tools:
 the serving host, then takes one action at a time. Never re-implement a step here — no hand
 cherry-picks, no `gh pr merge`, no deploy checks by eye. Every decision (what to pick, when
 CI is green, when the reviewer identity approves, whether a deploy is proven, whether a heal drops a
-hotfix) is the engine's, and its STOP reason is the diagnosis to start from. Nothing here ever
-merges with `--admin` (D64): a review-only GitHub App approves, and GitHub enforces the checks
-and freshness.
+hotfix) is the engine's, and its STOP reason is the diagnosis to start from. The engine's
+staging and main merges never take `--admin` (D64): a review-only GitHub App approves the head
+it judged, and GitHub enforces the checks and freshness. The develop merges before it (§3.2)
+are driver-merge's, under driver-merge's own rules (Alex 68).
 
 Prod is gated in the engine, not here: before any `main` merge it asks for `yes` on its own
 TTY, bound to the plan's intent hash (scopes, PRs, repos, migrations). Alex types it in the
@@ -69,17 +70,25 @@ Relay the `plan …` lines: picks and already-landed PRs per level and repo, tie
 hash, migrations. A plan STOP (prerequisite closure, partial landing, tier/go.mod mismatch,
 locked branch, held lock) is diagnosed per §4 before anything runs.
 
-3.2 Merge the source PRs into develop from THIS pane, which is the driver (D43). Register it
-first, as `/plan` Phase 0 does (`dispatch-log.py --status driver`), then:
+3.2 Merge the source PRs into develop with the driver-merge CLI, from THIS pane, as `/plan`
+does for each unit (D43, Alex 67/68). The engine never merges a source PR: it STOPs on a
+PR-block row whose PR is still OPEN.
+
+- [ ] **Be the driver.** If this session is not yet the registered driver, register it per
+      `/plan` §5.8.2 (`dispatch-log.py --scope <scope> --status driver --pane "$HERDR_PANE_ID"`).
+      Exit 3 is a STOP: tell Alex what it said; a lane, helper or review pane never merges.
+- [ ] **One call per OPEN source PR.** The open ones are the `plan develop <repo> #<pr> needs
+      its develop merge` lines from §3.1; the unit is that row's in `ship.py prblock show
+      <scope>/progress.md`, the repo path is `[repos.<repo>] path` in ship.toml:
 
 ```
-python3 ~/Projects/ai-skills/scripts/ship.py sources --config <docs>/ship.toml <scope>...
+python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <repo path> --pr <n> --scope <scope folder> --unit <unit> --driver
 ```
 
-It runs driver-merge's every gate on each open PR-block row in a worktree at the PR head, has
-the reviewer identity approve when only a review blocks it, and merges under its own lock. A
-lane, helper or review pane is refused. The engine never merges a source PR: it STOPs on an
-unmerged row.
+- [ ] **A refusal is a STOP.** Exit non-zero: quote driver-merge's `[FAIL]` lines and its
+      `NOT MERGED` / `PACKET` line to Alex and stop. Do not launch the run. driver-merge's rules
+      (its narrow `--admin` case included) are its own; this skill never works around them.
+- [ ] **All merged** (re-run §3.1: no `plan develop … needs its develop merge` line) → §3.3.
 
 3.3 Launch the run in a visible pane — the prod question needs a TTY Alex can type into:
 
@@ -110,8 +119,8 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 | `it needs #N … add scope S` / `requires <module> <ver>, not on …` (go.mod) | Add the named scope to the run, or ship it first |
 | `tiers in ship.toml disagree with go.mod` | Fix `tiers` in ship.toml, then re-plan |
 | `has no PR block` | Run the printed `ship.py prblock add` lines (Alex confirms the PRs), then re-plan |
-| `driver-merge refused …` | The develop merge gate said no; fix what it names, then re-run `ship.py sources` |
-| `not merged into develop — run ship.py sources` | Run §3.2 from the driver pane, then resume |
+| `not merged into develop — merge it with driver-merge (promote SKILL §3) first` | Run §3.2's driver-merge loop from the driver pane, then resume |
+| driver-merge `NOT MERGED` / `PACKET` (§3.2) | The develop merge gate said no; fix what it names (or Alex answers the packet), then re-run §3.2 |
 | `no reviewer identity` / `not installed on <org>` / `must be mode 600` | §2.3 setup is incomplete — Alex's step; never work around it |
 | `needs Alex's yes on the engine's TTY` | Re-run in a herdr pane Alex can type into |
 | `prod merge declined` | Alex said no; nothing more to do unless Alex re-runs |

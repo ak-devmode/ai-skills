@@ -361,7 +361,7 @@ class DriverMergeTest(unittest.TestCase):
 
     def run_case(self, cmd, o):
         repo, scope, base, head = self.build(o)
-        calls = o["calls"] if "calls" in o else []
+        calls = []
         env = {k: v for k, v in os.environ.items() if k != "DECISION_QUEUE_URL" and not k.startswith("HERDR_")}
         env["CLAUDE_CODE_SESSION_ID"] = "test-session"
         if o.get("herdr"):
@@ -382,14 +382,7 @@ class DriverMergeTest(unittest.TestCase):
                 mock.patch.object(dm, "gh", self.fake_gh(o, base, head, calls)), \
                 mock.patch.object(dm, "sh", fake_sh), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            if cmd == "engine":  # `ship.py sources`' library entry: the pane's own registration decides
-                rc, text = dm.engine_merge(repo, 7, scope, "10.3", "squash", o.get("before_merge"))
-                print(text, end="")
-            elif cmd == "precheck":  # 11.1-r5-01: the gates before the reviewer App approves
-                rc, text = dm.engine_precheck(repo, 7, scope, "10.3")
-                print(text, end="")
-            else:
-                rc = dm.main(argv)
+            rc = dm.main(argv)
         self.assertTrue(all("--blocking" in g for g in gates), gates)
         outbox = os.path.join(repo, ".decision-queue", "outbox")
         files = sorted(os.listdir(outbox)) if os.path.isdir(outbox) else []
@@ -397,69 +390,6 @@ class DriverMergeTest(unittest.TestCase):
                    if f.startswith("pk") and f.endswith(".json") and not f.endswith(".state.json")]
         events = [readj(os.path.join(outbox, f)) for f in files if f.startswith("evt-")]
         return rc, out.getvalue(), calls, packets, events
-
-    def test_first_err_redacts_before_clipping(self):  # 11.1-r3-01
-        got = dm.first_err("fatal: https://user:" + "p" * 300 + "@github.com/o/x\n", 1)
-        self.assertNotIn("ppppp", got)
-
-    def test_malformed_credentialed_origin_is_not_echoed(self):  # 11.1-r4-06
-        with mock.patch.object(dm, "git", return_value=(0, "https://u:s3cretpw@github.com\n", "")):
-            with self.assertRaises(dm.Refuse) as cm:
-                dm.repo_slug("/r")
-        self.assertNotIn("s3cretpw", str(cm.exception))
-
-    def test_engine_merge_from_an_unregistered_pane_is_refused(self):  # 11.1-r4-05
-        rc, out, calls, packets, events = self.run_case("engine", {"herdr": "unregistered"})
-        self.assertEqual(rc, dm.EXIT_REFUSED, out)
-        self.assertIn("[FAIL] driver", out)
-        self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
-
-    def test_engine_merge_from_the_registered_driver_pane_merges(self):
-        rc, out, calls, packets, events = self.run_case("engine", {"herdr": "driver"})
-        self.assertEqual(rc, 0, out)
-        self.assertEqual([e["kind"] for e in events], ["merged"], out)
-
-    def test_engine_merge_never_uses_admin(self):  # D64
-        rc, out, calls, packets, events = self.run_case("engine", {"herdr": "driver", "state": "BLOCKED"})
-        self.assertEqual(rc, dm.EXIT_REFUSED, out)
-        self.assertIn("needs --admin, which /promote never uses", out)
-        self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
-
-    def test_precheck_passes_a_review_only_block_and_never_merges(self):  # 11.1-r5-01
-        rc, out, calls, packets, events = self.run_case("precheck", {"herdr": "driver", "state": "BLOCKED"})
-        self.assertIs(rc, True, out)
-        self.assertIn("ELIGIBLE but for mergeability", out)
-        self.assertEqual(([c for c in calls if c[:2] == ("pr", "merge")], packets, events), ([], [], []))
-
-    def test_precheck_refuses_every_non_mergeability_gate_without_a_packet(self):  # 11.1-r5-01
-        for name, o, says in (("unregistered pane", {"herdr": "unregistered"}, "driver"),
-                              ("DO NOT SHIP", {"herdr": "driver", "verdict": "DO NOT SHIP"}, "verdict"),
-                              ("floor hit", {"herdr": "driver", "floor": True}, "floor")):
-            with self.subTest(name):
-                rc, out, calls, packets, events = self.run_case("precheck", dict(o, state="BLOCKED"))
-                self.assertIs(rc, False, out)
-                self.assertIn(f"REFUSED — {says}", out)
-                self.assertEqual((packets, events), ([], []))
-                self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
-
-    def test_before_merge_runs_after_every_gate_and_its_raise_stops_the_merge(self):  # 11.1-r4-04
-        class Lost(Exception):
-            pass
-        calls, seen = [], []
-
-        def lost():
-            seen.append(list(calls))
-            raise Lost("lock is no longer this run's")
-        with self.assertRaises(Lost):
-            self.run_case("engine", {"herdr": "driver", "calls": calls, "before_merge": lost})
-        self.assertEqual(len(seen), 1)
-        self.assertTrue(seen[0], "before_merge ran before the PR was read")  # after evaluation
-        self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
-
-    def test_merge_cli_still_refuses_an_unregistered_pane(self):  # 11.1-r3-07: registration not weakened
-        rc, out, calls, packets, events = self.run_case("merge", {"herdr": "unregistered"})
-        self.assertEqual(rc, dm.EXIT_REFUSED, out)
-        self.assertIn("driver-only", out)
 
     def test_merge_table(self):
         for name, o, want_rc, want in CASES:

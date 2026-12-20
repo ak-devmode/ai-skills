@@ -887,16 +887,6 @@ def reviewer_token(cfg, slug, platform=None, http=None, now=None):
     return token
 
 
-def load_driver_merge():
-    """driver-merge.py (hyphenated, so not importable by name) loaded by path."""
-    import importlib.util
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "driver-merge.py")
-    spec = importlib.util.spec_from_file_location("driver_merge", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
 class Host:
     """Serving state over SSM (the real adapter; tests use a fake with the same `serving`)."""
 
@@ -1054,28 +1044,3 @@ class GitHub:
     def pr_checks_green(self, slug, n):
         rows = self.checks(slug, n)
         return bool(rows) and all(r["state"] in ("SUCCESS", "SKIPPED", "NEUTRAL") for r in rows)
-
-    def develop_precheck(self, repo_path, pr, scope, unit):
-        """driver-merge's gates minus mergeability, side-effect free — run before the reviewer
-        App approves (11.1-r5-01). (ok, last line); a crash is a refusal (fail closed)."""
-        try:
-            ok, text = load_driver_merge().engine_precheck(repo_path, pr, scope, unit)
-        except Exception as e:
-            return False, f"driver-merge raised {type(e).__name__}: {clip(str(e), 200)}"
-        tail = (text or "").strip().splitlines()[-1:]
-        return bool(ok), (clip(tail[0], 300) if tail else "no output")
-
-    def develop_merge(self, repo_path, pr, scope, unit, before_merge=None):
-        """feature->develop through driver-merge.py's gates (D43) as a library call from
-        `ship.py sources` in the registered driver pane: the driver row is the pane's own
-        registration (11.1-r4-05), `before_merge` re-reads the locks immediately before gh pr
-        merge (11.1-r4-04). (ok, last line). A Stop from before_merge propagates; anything else
-        raised is a refusal (fail closed)."""
-        try:
-            rc, text = load_driver_merge().engine_merge(repo_path, pr, scope, unit, "merge", before_merge)
-        except Stop:
-            raise
-        except Exception as e:  # fail closed: an engine_merge crash is never a merge
-            return False, f"driver-merge raised {type(e).__name__}: {clip(str(e), 200)}"
-        tail = (text or "").strip().splitlines()[-1:]
-        return rc == 0, (clip(tail[0], 300) if tail else f"exit {rc}")

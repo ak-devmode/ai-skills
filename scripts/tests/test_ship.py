@@ -159,21 +159,6 @@ class FakeGH:
     def login(self):
         return "alex"
 
-    def develop_precheck(self, repo_path, pr, scope, unit):
-        self.calls.append(("precheck", pr))
-        return getattr(self, "precheck", (True, "precheck: ELIGIBLE but for mergeability"))
-
-    def develop_merge(self, repo_path, pr, scope, unit, before_merge=None):
-        self.dm_calls.append((repo_path, pr, git(repo_path, "rev-parse", "HEAD")))
-        if before_merge:
-            before_merge()
-        slug = next(v for k, v in self.paths.items() if k == os.path.realpath(repo_path)
-                    or os.path.realpath(git(repo_path, "rev-parse", "--git-common-dir")).startswith(k))
-        p = self.prs[(slug, pr)]
-        c = bare_merge(self.remotes[slug], p["baseRefName"], p["headRefName"], f"Merge pull request #{pr}")
-        p.update(state="MERGED", mergeCommit=c)
-        return True, "merged"
-
     def gh(self, *args):
         path = args[-1]
         m = re.match(r"repos/([^/]+/[^/]+)/commits/([0-9a-f]+)/check-runs", path)
@@ -1503,13 +1488,12 @@ class Round3(Clocked):
         self.assertIn("STOP", "\n".join(self.out))
         self.assertNotIn("tok123secretvalue", "\n".join(self.out))
 
-    # 11.1-r4-05: the engine never merges a source PR; `ship.py sources` does, from the driver pane
-    def test_engine_with_an_unmerged_source_pr_stops_and_names_sources(self):
+    # Alex 67/68: the engine never merges a source PR; /promote runs driver-merge for each first
+    def test_engine_with_an_unmerged_source_pr_stops_and_names_driver_merge(self):
         self.gh.prs[("org/svc", 1)]["state"] = "OPEN"
-        self.gh.develop_merge = mock.Mock(return_value=(True, "merged"))
         self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
-        self.assertIn("ship.py sources", self.stop())
-        self.gh.develop_merge.assert_not_called()
+        self.assertIn("merge it with driver-merge (promote SKILL §3) first", self.stop())
+        self.assertEqual([c for c in self.gh.calls if c[0] == "merge"], [])
 
     def test_build_push_after_lock_takeover_stops(self):
         real = ship.make_plan
@@ -1538,129 +1522,6 @@ class Round3(Clocked):
         self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
         self.assertIn("no longer this run's", self.stop())
         self.assertEqual([c for c in self.gh.calls if c[0] == "merge"], [])
-
-    def test_develop_merge_lets_a_lock_stop_through(self):  # 11.1-r4-04
-        def em(repo, pr, scope, unit, method, before_merge):
-            before_merge()
-            return 0, "MERGED"
-        stub = type("DM", (), {"engine_merge": staticmethod(em)})
-
-        def lost():
-            raise sl.Stop("lock on svc is no longer this run's")
-        with mock.patch.object(sl, "load_driver_merge", lambda: stub):
-            with self.assertRaises(sl.Stop):
-                sl.GitHub().develop_merge("/r", 1, "/s", "11.1", before_merge=lost)
-        crash = type("DM", (), {"engine_merge": staticmethod(lambda *a, **k: 1 / 0)})
-        with mock.patch.object(sl, "load_driver_merge", lambda: crash):
-            ok, why = sl.GitHub().develop_merge("/r", 1, "/s", "11.1")
-        self.assertFalse(ok)
-        self.assertIn("ZeroDivisionError", why)
-
-
-class Sources(Fixture):
-    """`ship.py sources` (D43, 11.1-r4-04/05/08): open PR-block rows merged from the driver pane,
-    gated in a worktree at the PR head, under this command's own lock."""
-
-    def setUp(self):
-        super().setUp()
-        self.gh.dm_calls = []
-        self.repo("svc", {"a.txt": "a\n"})
-        self.config({"svc": ""})
-        w = self.src["svc"]
-        git(w, "fetch", "-q", "origin")
-        git(w, "checkout", "-q", "-B", "f1", "origin/develop")
-        self.edit("svc", "b.txt", "", "pr1\n")
-        git(w, "add", "-A")
-        git(w, "commit", "-qm", "pr1")
-        git(w, "push", "-q", "-f", "origin", "HEAD:refs/heads/f1")
-        self.head = git(w, "rev-parse", "HEAD")
-        git(w, "checkout", "-q", "--detach", "origin/develop")  # the primary checkout is NOT at the PR head
-        self.gh.prs[("org/svc", 1)] = {"number": 1, "state": "OPEN", "headRefName": "f1", "baseRefName": "develop",
-                                       "mergeCommit": None, "title": "pr 1", "headRefOid": self.head,
-                                       "mergeStateStatus": "CLEAN", "reviewDecision": "APPROVED"}
-        self.scope("s1", [("svc", 1)])
-
-    def sources(self):
-        return self.ship("sources", "--config", self.cfg, "s1")
-
-    def test_merges_in_a_worktree_at_the_pr_head_not_the_primary_checkout(self):  # 11.1-r4-08
-        self.assertEqual(self.sources(), 0, self.out)
-        (path, pr, at), = self.gh.dm_calls
-        self.assertEqual(at, self.head)
-        self.assertNotEqual(os.path.realpath(path), os.path.realpath(self.src["svc"]))
-        self.assertEqual(self.gh.prs[("org/svc", 1)]["state"], "MERGED")
-        self.assertFalse(os.path.exists(path), "the gate worktree is removed")
-        self.assertEqual(git(self.gh.remotes["org/svc"], "for-each-ref", "refs/ship/lock"), "", "lock released")
-
-    def test_lock_taken_over_before_the_merge_stops_and_nothing_merges(self):  # 11.1-r4-04
-        real = sl.lock_take
-
-        def take(g, *a, **k):
-            oid = real(g, *a, **k)
-            bare = self.gh.remotes["org/svc"]
-            git(bare, "update-ref", "refs/ship/lock", git(bare, "rev-parse", "develop"))
-            return oid
-        with mock.patch.object(sl, "lock_take", take):
-            self.assertEqual(self.sources(), 1, self.out)
-        self.assertIn("no longer this run's", self.stop())
-        self.assertEqual(self.gh.prs[("org/svc", 1)]["state"], "OPEN")
-        self.assertFalse(any("ship.py unlock" in ln for ln in self.out), "never advise unlocking another run's lock")
-
-    def test_branch_moved_past_githubs_head_stops(self):
-        real = self.gh.pr_view
-        self.gh.pr_view = lambda slug, n: dict(real(slug, n), headRefOid="0" * 40)  # GitHub saw a newer push
-        self.assertEqual(self.sources(), 1, self.out)
-        self.assertIn("the branch moved", self.stop())
-        self.assertEqual(self.gh.dm_calls, [])
-
-    def test_review_required_is_approved_by_the_reviewer_identity(self):
-        self.gh.mstate[("org/svc", 1)] = "BLOCKED"
-        with mock.patch.object(sl, "reviewer_token", lambda cfg, slug: "tok"):
-            self.assertEqual(self.sources(), 0, self.out)
-        self.assertIn(("approve", "org/svc", 1), self.gh.calls)
-        self.assertEqual(self.gh.prs[("org/svc", 1)]["state"], "MERGED")
-
-    def test_no_approval_is_issued_for_a_pr_the_gate_refuses(self):  # 11.1-r5-01
-        self.gh.mstate[("org/svc", 1)] = "BLOCKED"
-        self.gh.precheck = (False, "precheck: REFUSED — driver: not a registered driver pane")
-        with mock.patch.object(sl, "reviewer_token", lambda cfg, slug: "tok"):
-            self.assertEqual(self.sources(), 1, self.out)
-        self.assertIn("before any approval", self.stop())
-        self.assertIn(("precheck", 1), self.gh.calls)
-        self.assertNotIn(("approve", "org/svc", 1), self.gh.calls)
-        self.assertEqual(self.gh.dm_calls, [])
-
-    def test_driver_merge_packets_land_in_the_repos_outbox_not_the_worktree(self):  # 11.1-r5-02
-        seen = []
-        real = self.gh.develop_merge
-
-        def dm(path, *a, **k):
-            seen.append(os.environ.get("PACKET_OUTBOX"))
-            return real(path, *a, **k)
-        self.gh.develop_merge = dm
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("PACKET_OUTBOX", None)
-            self.assertEqual(self.sources(), 0, self.out)
-            self.assertNotIn("PACKET_OUTBOX", os.environ, "restored after the run")
-        self.assertEqual(seen, [os.path.join(os.path.realpath(self.src["svc"]), ".decision-queue", "outbox")])
-
-    def test_a_repos_own_gh_account_is_checked(self):  # 11.1-r5-03
-        self.config({"svc": 'gh_account = "kalpa-bot"'})
-        self.assertEqual(self.sources(), 1, self.out)
-        self.assertIn("svc needs kalpa-bot", self.stop())
-        self.assertEqual(self.gh.dm_calls, [])
-
-    def test_an_owned_lock_that_does_not_release_is_a_stop(self):  # 11.1-r5-04
-        with mock.patch.object(sl, "lock_release", lambda g, oid: False):
-            self.assertEqual(self.sources(), 1, self.out)
-        self.assertIn("did not release", self.stop())
-        self.assertIn("ship.py unlock", self.stop())
-
-    def test_nothing_open_is_a_no_op(self):
-        self.gh.prs[("org/svc", 1)]["state"] = "MERGED"
-        self.assertEqual(self.sources(), 0, self.out)
-        self.assertEqual(self.gh.dm_calls, [])
-
 
 class CompletionRecord(unittest.TestCase):
     """D65: a migrating service is proven by production-deploy.sh's one atomic completion record

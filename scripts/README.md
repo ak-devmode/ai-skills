@@ -100,12 +100,6 @@ by `test_entrypoint.py`'s compile check.
       `MERGED <owner/repo>#N <sha>` + `EVENT … merged`, or `PACKET <id>` + `NOT MERGED — <why>`, or
       `MERGED-ELSEWHERE <owner/repo>#N <sha>` + `PACKET <id>` (merged, but not at the checked head)
       exit: 0 eligible / merged + event written · 1 refused / not merged · 2 usage · 4 merged, event not written
-      Library (`ship.py sources`, D43): `engine_merge(repo, pr, scope, unit, method, before_merge=None)
-      -> (rc, printed)` runs every condition below, the driver row included — the caller must be a
-      registered driver pane (11.1-r4-05) — never --admin (D64); `before_merge()` (the caller's lock
-      re-read) runs after every gate and immediately before gh pr merge, and whatever it raises stops
-      the merge (11.1-r4-04). `engine_precheck(repo, pr, scope, unit) -> (ok, printed)` is the same
-      gates minus mergeability with no packet or merge, run before the reviewer App approves (11.1-r5-01).
       /plan §6.8 step 4 (scope 10 §4.3). Merges only when ALL hold: caller is a driver
       (packet.py's driver_identity: --driver, and inside herdr only a pane with an open driver
       registration on this host — every other pane is a lane; an unreadable log refuses — `merge` refuses a non-driver before any
@@ -309,7 +303,6 @@ TOML subset, PR block); `rules_lib.py` is the branch-ruleset reader shared with
 ship.py init    --docs D --project P [--org O] [--gh-account A] [--check] REPO_PATH...
 ship.py plan    --config ship.toml --to LEVEL [--fast] [--whole-tip] SCOPE...
 ship.py run     --config ship.toml --to LEVEL [--fast] [--whole-tip] SCOPE...
-ship.py sources --config ship.toml SCOPE...   # driver pane only: D43 develop merges via driver-merge's gates
 ship.py resume  RUN
 ship.py prblock add|set|show PROGRESS.md --repo R --pr N [--unit U --title T | --level L --value V]
 ship.py unlock  --config ship.toml --force [REPO...]

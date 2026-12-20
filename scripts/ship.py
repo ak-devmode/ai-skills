@@ -302,8 +302,8 @@ class Engine:
                 raise Stop(f"lock on {r} is no longer this run's (now {info and info.get('run')}) — another run took over")
 
     def develop_merges(self):
-        """The engine never merges a source PR (D43): `ship.py sources` does that from /promote's
-        registered driver pane before the engine is launched. Here every row must be MERGED."""
+        """The engine never merges a source PR (D43): /promote's driver runs the driver-merge CLI
+        for each one before the engine is launched (Alex 67/68). Here every row must be MERGED."""
         first = self.cfg["ladder"][0]
         for scope, path, row in self.rows:
             pr = self.gh.pr_view(self.rc(row["repo"])["slug"], row["pr"])
@@ -311,8 +311,8 @@ class Engine:
                 continue
             if pr["state"] != "OPEN" or pr["baseRefName"] != first:
                 raise Stop(f"{row['repo']} #{row['pr']} is {pr['state']} on {pr['baseRefName']} — fix the PR block")
-            raise Stop(f"{row['repo']} #{row['pr']} is not merged into {first} — run `ship.py sources` from "
-                       "the driver pane first (D43)")
+            raise Stop(f"{row['repo']} #{row['pr']} is not merged into {first} — merge it with driver-merge "
+                       "(promote SKILL §3) first")
 
     def level(self, lv):
         groups = [[r for r in self.repos() if tier_of(self.cfg, r) == t]
@@ -994,101 +994,6 @@ def tty_ask(prompt):
         return None
 
 
-def sources(cfg, gh, scopes, out, wait=60):
-    """D43 source merges, run in /promote's own pane, which registers as driver first
-    (`dispatch-log.py --status driver`): driver-merge's engine_merge() then applies every gate
-    `merge` does, the driver row included (11.1-r4-05), never --admin (D64). Under this command's
-    own refs/ship/lock on each repo, each open PR-block row is fetched at its head, checked to be
-    the head GitHub reports, gated in a disposable worktree at that head (11.1-r4-08), approved
-    by the reviewer identity only when a review is all that blocks it and driver-merge's other
-    gates already pass (11.1-r5-01), and merged with the lock re-read
-    immediately before gh pr merge (11.1-r4-04). Exit 0 all merged, 1 STOP."""
-    first = cfg["ladder"][0]
-    pending = []
-    for scope, path, row in scope_rows(cfg, gh, scopes):
-        rc = cfg["repos"][row["repo"]]
-        pr = gh.pr_view(rc["slug"], row["pr"])
-        if pr["state"] == "MERGED":
-            continue
-        if pr["state"] != "OPEN" or pr["baseRefName"] != first:
-            raise Stop(f"{row['repo']} #{row['pr']} is {pr['state']} on {pr['baseRefName']} — fix the PR block")
-        pending.append((path, row))
-    if not pending:
-        out("sources: every PR-block row is merged")
-        return 0
-    repos = sorted({row["repo"] for _, row in pending})
-    login = None
-    for r in repos:  # Engine.preflight's rule: the repo's own account wins (11.1-r5-03)
-        want = cfg["repos"][r].get("gh_account") or cfg.get("gh_account")
-        if want:
-            login = gh.login() if login is None else login
-            if login != want:
-                raise Stop(f"gh is logged in as {login or 'nobody'}, {r} needs {want} — gh auth switch -u {want}")
-    run = "sources-" + time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
-    gits = {r: sl.Git(cfg["repos"][r]["path"], cfg["push_timeout"]) for r in repos}
-    locks, wts, stuck = {}, [], []
-    saved_outbox = os.environ.get("PACKET_OUTBOX")
-
-    def check_locks():
-        for r, oid in locks.items():
-            held, info = sl.lock_read(gits[r])
-            if held != oid:
-                raise Stop(f"lock on {r} is no longer this run's (now {info and info.get('run')}) — another run took over")
-    try:
-        for r in repos:
-            locks[r] = sl.lock_take(gits[r], run, os.environ.get("USER", "?"), cfg["lock_hours"])
-        for path, row in pending:
-            rc, n = cfg["repos"][row["repo"]], row["pr"]
-            pr = gh.pr_view(rc["slug"], n)
-            head = pr.get("headRefOid") or ""
-            g = gits[row["repo"]]
-            g.run("fetch", "-q", "origin", f"refs/heads/{pr['headRefName']}")
-            if not head or g.run("rev-parse", "FETCH_HEAD") != head:
-                raise Stop(f"{row['repo']} #{n}: the fetched head of {pr['headRefName']} is not GitHub's head "
-                           f"{head[:12] or '?'} — the branch moved; re-run")
-            wt = os.path.join(home(), "wt", run, f"{row['repo']}-{n}")
-            os.makedirs(os.path.dirname(wt), exist_ok=True)
-            g.run("worktree", "add", "-q", "--detach", wt, head)
-            wts.append((g, wt))
-            # driver-merge's packets and merged event land in the repo's own outbox, never in the
-            # disposable worktree removed below (11.1-r5-02)
-            os.environ["PACKET_OUTBOX"] = saved_outbox or os.path.join(
-                os.path.realpath(os.path.expanduser(rc["path"])), ".decision-queue", "outbox")
-            if pr.get("mergeStateStatus") == "BLOCKED" and pr.get("reviewDecision") == "REVIEW_REQUIRED":
-                ok, why = gh.develop_precheck(wt, n, os.path.dirname(path), row["unit"])
-                if not ok:  # never approve what the gate refuses (11.1-r5-01)
-                    raise Stop(f"driver-merge refuses {row['repo']} #{n} before any approval: {why}")
-                token = sl.reviewer_token(cfg.get("reviewer") or {}, rc["slug"])
-                check_locks()
-                ok, err = gh.approve(rc["slug"], n, token)
-                if not ok:
-                    raise Stop(f"{row['repo']} #{n}: the reviewer identity could not approve: {err}")
-                for _ in range(wait):
-                    if gh.pr_view(rc["slug"], n).get("reviewDecision") == "APPROVED":
-                        break
-                    time.sleep(1)
-                out(f"sources {row['repo']} #{n} approved at {head[:12]}")
-            ok, why = gh.develop_merge(wt, n, os.path.dirname(path), row["unit"], before_merge=check_locks)
-            if not ok:
-                raise Stop(f"driver-merge refused {row['repo']} #{n}: {why}")
-            out(f"sources {row['repo']} #{n} merged into {first}")
-    finally:
-        if saved_outbox is None:
-            os.environ.pop("PACKET_OUTBOX", None)
-        else:
-            os.environ["PACKET_OUTBOX"] = saved_outbox
-        for g, wt in wts:
-            g.run("worktree", "remove", "--force", wt, check=False)
-        for r, oid in locks.items():
-            if not sl.lock_release(gits[r], oid) and sl.lock_read(gits[r])[0] == oid:  # still ours
-                stuck.append(r)
-                out(f"sources: the lock on {r} did not release — ship.py unlock --config {cfg['_path']} --force {r}")
-    if stuck:  # a held lock blocks the next `run`: never report success over it (11.1-r5-04)
-        raise Stop(f"merged, but this run's lock on {', '.join(stuck)} did not release — "
-                   f"ship.py unlock --config {cfg['_path']} --force {' '.join(stuck)}")
-    return 0
-
-
 def new_run(cfg, a, gh):
     rows = scope_rows(cfg, gh, a.scopes)
     run = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
@@ -1107,9 +1012,6 @@ def main(argv=None, gh=None, host=None, ask=None, out=print):
     i.add_argument("--gh-account")
     i.add_argument("--check", action="store_true")
     i.add_argument("paths", nargs="+")
-    so = sub.add_parser("sources")
-    so.add_argument("--config", required=True)
-    so.add_argument("scopes", nargs="+")
     for name in ("plan", "run"):
         s = sub.add_parser(name)
         s.add_argument("--config", required=True)
@@ -1157,8 +1059,6 @@ def main(argv=None, gh=None, host=None, ask=None, out=print):
                 rc |= 0 if ok else 1
                 out(f"unlock {name}: {'released' if ok else 'FAILED'} run {info.get('run')} ({info.get('host')})")
             return rc
-        if a.cmd == "sources":
-            return sources(cfg, gh, [os.path.abspath(x) if os.path.exists(x) else x for x in a.scopes], out)
         host = host or sl.Host(cfg["deploy"])
         if a.cmd in ("plan", "run"):
             if a.to not in cfg["ladder"][1:]:
@@ -1176,7 +1076,7 @@ def main(argv=None, gh=None, host=None, ask=None, out=print):
             plan = make_plan(cfg, gh, spec, rows, gitf, out=lambda s: out(f"plan {s}"))
             for row in plan["pending"]:
                 out(f"plan develop {row['repo']} #{row['pr']} needs its {cfg['ladder'][0]} merge — "
-                    "ship.py sources from the driver pane (D43)")
+                    "merge it with driver-merge (promote SKILL §3) first")
             spec["hash"], spec["migrations"] = plan["hash"], plan["intent"]["migrations"]
             out(f"plan tiers {' > '.join(','.join(t) for t in cfg['tiers'] if set(t) & set(plan['repos'])) or '-'}")
             out(f"plan intent {spec['hash'][:12]} scopes {' '.join(spec['scopes'])} migrations "

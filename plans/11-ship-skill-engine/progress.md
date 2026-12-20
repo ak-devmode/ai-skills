@@ -79,4 +79,5 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ---
 
 ## Artifacts
-(none yet)
+- artifacts/review-11.1-r1.md — 11.1 codex review round 1
+- artifacts/review-11.1-r2.md — 11.1 codex review round 2 (b59c595..acbf067): DO NOT SHIP, 6 blocking, 8 [CASCADE] — loop stopped for reframe

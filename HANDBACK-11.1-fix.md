@@ -1,7 +1,8 @@
 # HANDBACK — 11.1-fix (fix-until-SHIP, branch concurrency/11-11.1)
 
-**Header.** Round-1 review (`11.1-r1`) was DEGRADED: codex timed out, Claude fallback. The re-review
-status is in §5.
+**Header.** Round 1 (`11.1-r1`) was DEGRADED: codex timed out, and the Claude fallback ran instead.
+Round 2 (`11.1-r2`) ran on codex `gpt-6.1-sol` and was NOT degraded. It returned DO NOT SHIP with 14
+findings, and all 14 are now fixed. Round 3 status is in §5.
 
 ## 1. Path audit — every read of gating data, and what it does when the read fails
 
@@ -21,11 +22,11 @@ STOP, either at once or when the wait deadline (`max_wait_minutes`) runs out. "w
 | 9 | CD workflow text | `deploys` (baseline, after_merge) | `git show <ref>:<wf>` | Configured but unreadable → **STOP** (was: "no deploy", r1-10) | — |
 | 10 | CD push filters | `deploys` → `cd_filters` | Reads `on: push`, `[push]`, list/block/flow map, comments, empty `push:` | Unparseable push trigger → **STOP** (was: None → "no deploy", r1-10) | No push trigger → no deploy (a true value, not a failure) |
 | 11 | CD run state | `after_merge` | `gh.cd_run` | gh error → **STOP**; None/pending → wait → **STOP** at deadline | failure → **STOP** |
-| 12 | Serving state (host) | `baseline`, `after_merge` | `Host.serving` → JSON dict | SSM error, no JSON, or not a dict → **STOP** (was: `None.get` crash, r1-34) | Not under flock → wait → **STOP** |
-| 13 | nginx worker start | `HOST_PY.proc_start`, `serving_since` | `/proc/<pid>/stat` field 22 + btime (was: inode mtime, r1-03) | Missing stat → worker skipped; none live → None → mid-swap → wait → **STOP** | Draining workers ignored (r1-08) |
+| 12 | Serving state (host) | `baseline`, `after_merge` | `Host.serving` → JSON dict | SSM error, no JSON, or not a dict → **STOP** (was: `None.get` crash, r1-34); an unreadable upstream conf aborts the read (was: skipped, r2-05) | Not under flock → wait → **STOP** |
+| 13 | nginx worker start | `HOST_PY.proc_start`, `serving_since` | `/proc/<pid>/stat` field 22 + sub-second boot epoch `CLOCK_REALTIME − CLOCK_BOOTTIME` (was: inode mtime, r1-03; integer btime, r2-07) | Missing stat → worker skipped; none live → None → mid-swap → wait → **STOP** | Draining workers ignored (r1-08) |
 | 14 | Upstream ports and images | `HOST_PY.ports_of`, `images_on` | Comments, `down` and `backup` skipped; exact host port (was: substring, r1-11) | conf glob empty → no upstream → wait → **STOP** | 0 or >1 images, or wrong tag → `image` → wait → **STOP**. A later tag that descends from the merge counts as superseded |
 | 15 | Deploy proof gaps | `after_merge` | `judge_proof` → (ok, why, code) | — | flock / mid-swap / image / unhealthy / sync / none all wait, then **STOP** (was: only mid-swap waited, r1-09) |
-| 16 | DEPLOY_STATE SYNC | `Host.sync` → `judge_proof` | `[Value, LastModifiedDate]` JSON | aws or JSON error → (None, None) → wait → **STOP** | ok but older than the merge commit → wait → **STOP** (was: stale ok accepted, r1-12) |
+| 16 | DEPLOY_STATE SYNC | `Host.sync` → `judge_proof` | one `get-parameters` call for `<deploy_state>_SYNC` and `_TAG` | aws or JSON error, or either missing → (None, None) → wait → **STOP** | not `converged`, or `TAG` ≠ the served image's tag → wait → **STOP** (r1-12 date check replaced by the TAG binding, r2-04) |
 | 17 | Remote lock ref | `check_locks`, `make_plan`, `lock_take`, unlock | `lock_read` | ls-remote/fetch error → **STOP** (Git.run); body not JSON → holder "?" → **STOP** as held | Held by someone else → **STOP** |
 | 18 | Lock release | `Engine.run`, `unlock` | push `--force-with-lease` | False → **STOP** (was: DONE, r1-14); unlock exits 1 (was: 0, r1-15) | Unknown repo → **STOP** (was: KeyError) |
 | 19 | One engine per run | `Engine.run` | `flock runs/<run>/.lock` | Held → **STOP** (was: second resume adopted the lock, r1-18) | — |
@@ -35,10 +36,15 @@ STOP, either at once or when the wait deadline (`max_wait_minutes`) runs out. "w
 | 23 | Merge state | `drive` | `mergeStateStatus` | UNKNOWN → wait → **STOP** (was: admin_ok STOP, r1-16); BEHIND → update → wait → **STOP** (was: no deadline, r1-17) | Not mergeable → admin_ok → **STOP** unless modelled |
 | 24 | Merged head | `drive` → `gh.merge` | `--match-head-commit <CI-judged head>` | Refused because head moved → re-judge CI on the new head (r1-05) | Not merged → **STOP** |
 | 25 | gh login / TTY | `preflight`, `prod_gate` | `gh api user`, `/dev/tty` | None → **STOP** | Wrong account or "no" → **STOP**; no file can stand in for the TTY yes (was: prod-token file, r1-28) |
+| 27 | `--admin` app bindings | `admin_ok` | `commits/<head>/check-runs` (paged) | gh error → **STOP** "no --admin" | a bound context with no passing run from its app id, or any failing run of that name → **STOP** (was: name-only, r2-02) |
+| 28 | Error text in STOP/journal | every clip site | `clip()` = redact, then cut | — | a cut can no longer split a credential past the redactor (r2-06) |
+| 29 | Wait deadlines | `Engine.wait` | `runs/<run>/deadlines.json`, wall clock | not a JSON object → **STOP** | a resume keeps the first deadline (was: fresh window per restart, r2-13) |
+| 30 | CD `on:` block | `cd_filters` | column-0 `- item` lists accepted | — | `on:` with no events, or no `push` key and an odd line → **STOP** (r2-03) |
 | 26 | Scripted repo | `scripted` | script rc | rc ≠ 0 → **STOP** | prod level → `prod_gate` + `check_locks` first (was: neither, r1-02) |
 
-Residual (accepted): SYNC is read by a separate `aws ssm get-parameter` call, not under the nginx flock.
-The date check (#16) ties it to this merge, so a stale value cannot pass.
+Residual (accepted): SYNC and TAG are read by their own `aws ssm get-parameters` call, outside the
+nginx flock. Row 16 binds SYNC to the deploy actually being served, so a value from a different deploy
+cannot pass.
 
 ## 2. Decisions made (delegated implementation choices)
 
@@ -57,6 +63,15 @@ The date check (#16) ties it to this merge, so a stale value cannot pass.
   "CI level with an empty gating list".
 - PR block writes run under a lock in `$SHIP_HOME/locks` and replace the file atomically.
   `prblock` exit codes: 0 done, 1 STOP, 2 usage.
+
+- **r2 choices.** A new repos key, `deploy_state`, holds production-deploy.sh's SSM prefix with `{env}`
+  (documented in scripts/README.md). SYNC must equal `converged`, which is the script's success value.
+  The old engine wanted `ok`, so it could never pass. TAG is IMAGE_STATE_VALUE: it matches the served
+  image's tag, or an `@digest` suffix.
+- Wait deadlines use the wall clock and are persisted per run. Criss-cross histories (more than one
+  merge base) STOP containment instead of guessing a base. A promotion whose picks are all net-empty
+  is `done` with no PR.
+- Fallback commands are built with `shlex.join`. The test runs the line through real bash.
 
 ## 3. Red → green (new tests run on b59c595, then on the fix)
 
@@ -141,9 +156,66 @@ Green:
 
 Full brief suite on HEAD: `114 passed, 230 subtests passed`.
 
+### 3.3 Group C — round 2 (commit ef9edcc; red = acbf067)
+
+Red:
+
+```
+FAILED test_ship.py::DeployProof::test_cd_filters_indentationless_lists_and_odd_events
+FAILED test_ship.py::PrBlock::test_fallback_commands_are_shell_quoted
+FAILED test_ship.py::FailClosed::test_sync_must_belong_to_the_served_deploy
+FAILED test_ship.py::FailClosed::test_sync_reads_sync_and_tag_in_one_call
+FAILED test_ship.py::Robust::test_publish_skips_a_level_the_repo_lacks
+FAILED test_ship.py::Robust::test_truncation_never_cuts_a_credential_loose
+FAILED test_ship.py::HostRead::test_boot_epoch_keeps_the_fraction
+FAILED test_ship.py::HostRead::test_unreadable_upstream_conf_aborts_the_read
+FAILED test_landed_lib_kept.py::KeptEdits::test_deleting_an_empty_file_is_an_edit
+10 failed, 0 passed (admin rows split out, see red-C2), 88 deselected in 1.09s
+_____________ Gates.test_admin_refused_when_a_same_name_run_failed _____________
+self = <test_ship.Gates testMethod=test_admin_refused_when_a_same_name_run_failed>
+    def test_admin_refused_when_a_same_name_run_failed(self):
+PASSED test_ship.py::Gates::test_admin_with_a_passing_run_from_the_bound_app
+FAILED test_ship.py::Gates::test_admin_refused_when_a_same_name_run_failed
+FAILED test_ship.py::Gates::test_admin_refused_when_check_runs_are_unreadable
+FAILED test_ship.py::Gates::test_admin_refused_when_the_run_is_from_another_app
+3 failed, 1 passed, 95 deselected in 1.11s
+```
+
+### 3.4 Group D — round 2 notes (commits bd393b8, fcc2a42; red = acbf067)
+
+The lost-lock and no-tty tests are r2-14 coverage tests. They pass on red by design, because the
+finding asked for tests of behaviour that already existed.
+
+```
+PASSED test_ship.py::Robust::test_lost_lock_stops_before_a_mutation
+PASSED test_ship.py::Robust::test_tty_ask_without_a_terminal_is_none
+FAILED test_ship.py::Contain::test_clean_clears_a_killed_merge
+FAILED test_ship.py::Contain::test_criss_cross_bases_stop
+FAILED test_ship.py::Robust::test_no_promotion_pr_when_every_pick_is_empty
+FAILED test_ship.py::Robust::test_wait_deadline_survives_resume
+4 failed, 2 passed, 91 deselected in 1.07s
+```
+
+Green (the same filters on HEAD, then the full brief suite):
+
+```
+11 passed, 88 deselected, 3 subtests passed in 1.23s
+129 passed, 233 subtests passed in 30.62s
+```
+
+Whole `unittest discover` suite: 656 tests, 1 failure. The failure is
+`test_packet…slow_drip_server…deadline`, a timing flake under load: it passes alone, and packet.py is
+untouched by this lane.
+
+Two red tests were vacuous on the first try and have been rewritten. The admin refusal used a subTest
+loop, and plain pytest swallows subTest failures. The quoting test used shlex.split, which never
+substitutes. Both now fail on red.
+
 ## 4. Findings
 
-All 4 BLOCKING, 21 SHOULD FIX and 10 nits are fixed. None are deferred or accepted. The disposition lines are in §6.
+r1: all 4 BLOCKING, 21 SHOULD FIX and 10 nits are fixed. r2: all 14 findings are fixed. Deferral is
+refused before the round cap, so the notes were fixed too. Nothing is deferred or accepted. The
+disposition lines are in §6.
 
 ## 5. Re-review
 
@@ -189,4 +261,18 @@ All 35 findings are `fixed` (`--by judge`). r1-35 is off-anchor: the duplicate l
 11.1-r1-35 fixed 742e694
 11.1-r1-24 fixed 5dc0c26
 11.1-r1-31 fixed b8b7478
+11.1-r2-01 fixed ef9edcc
+11.1-r2-02 fixed ef9edcc
+11.1-r2-03 fixed ef9edcc
+11.1-r2-04 fixed ef9edcc
+11.1-r2-05 fixed ef9edcc
+11.1-r2-06 fixed ef9edcc
+11.1-r2-07 fixed ef9edcc
+11.1-r2-08 fixed ef9edcc
+11.1-r2-09 fixed ef9edcc
+11.1-r2-10 fixed fcc2a42
+11.1-r2-11 fixed bd393b8
+11.1-r2-12 fixed bd393b8
+11.1-r2-13 fixed fcc2a42
+11.1-r2-14 fixed fcc2a42
 ```

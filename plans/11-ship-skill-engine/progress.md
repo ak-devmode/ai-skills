@@ -52,6 +52,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-20) Alex 64 A: no `--admin` anywhere — a review-only bot identity approves /promote's PRs so GitHub enforces checks and up-to-date (supersedes the self-approval `--admin` rule; closes r4-01/04/05).
 - (2026-12-20) Alex 65 A: `production-deploy.sh` writes one atomic completion record (tag + sync + epoch) and fails the deploy if the write fails — wellmed-infrastructure lane; /promote gates on it (closes r4-02).
 - (2026-12-20) Driver: 11.1 review cap raised past 3 (convergence 35→14→9); fresh review lineage for the rebuilt engine after round 4 (reviewer's recommendation).
+- (2026-12-20) Alex 66 A: 11.1 gets one more review round (r6, `9d972f2..HEAD`, the unreviewed r5 fixes) plus a read-only probe on backbone's real history: one fix landed as three unrelated squash PRs, #1148 develop / #1146 staging / #1147 main. Not SHIP → no round 7; the driver brings Alex an engine-surface assessment.
+- (2026-12-20) 11.4: SHIP at review round 4 (0 findings); branch `concurrency/11-11.4` @ `dd54f67` fetched back to the MBA. `/verify 11.4` waits for 11.1 (finish-conditions.md lives on the 11.1 branch).
 
 ---
 

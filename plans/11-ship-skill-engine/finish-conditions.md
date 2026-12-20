@@ -5,7 +5,7 @@
 
 **Schema version:** verify/1
 **Revision:** 4
-**Approved:** pending
+**Approved:** rev 4 — Alex, 2026-12-20
 **Scope:** /Users/alexknecht/Projects/ai-skills/plans/11-ship-skill-engine/scope.md
 
 One row per check. `check` is a shell command or the literal `judge`. A literal `|` in a

@@ -1019,6 +1019,8 @@ def main(argv=None, gh=None, host=None, ask=None, out=print):
         if a.cmd in ("plan", "run"):
             if a.to not in cfg["ladder"][1:]:
                 raise Stop(f"--to {a.to}: not a level above {cfg['ladder'][0]} in {cfg['ladder']}")
+            # a scope given as a path is stored absolute so `resume` works from any cwd (11.1-r1-31)
+            a.scopes = [os.path.abspath(x) if os.path.exists(x) else x for x in a.scopes]
             spec, rows = new_run(cfg, a, gh)
             validate(cfg, gh, sorted({row["repo"] for _, _, row in rows}))
             gits = {}

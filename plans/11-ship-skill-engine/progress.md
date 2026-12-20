@@ -46,6 +46,10 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-19) Config: `<docs-repo>/ship.toml` + `~/.config/ship/local.toml`; `init` heals drift.
 - (2026-12-19) Fleet promote workflow, refactor-pause and draft-skip CI rule deleted (11.3). Padma not driven by /ship.
 - (2026-12-19) CEO review (HOLD SCOPE) D26–D48: -m 1 picks from develop at every level; -X ours heal + hotfix containment; no CI skipping; per-package Go cache (11.4); TTY prod gate on intent hash; serving-colour + health deploy proof read just before/after CD; chatwoot wrapped; local runner cut. Report: artifacts/ceo-review-11.md.
+- (2026-12-20) Alex 74 A: no --admin on develop — driver-merge approves through the promote App pinned to the judged SHA (68 A superseded; every Kalpa develop requires up-to-date).
+- (2026-12-20) Alex 75: Kalpa tiers T0 infrastructure · T1 12 services · T2 backbone · T3 gateway-go · T4 fe hq-fe.
+- (2026-12-20) Alex 76 (task 1.6): APPROVED kalpa-docs/ship.toml (cc34bda0) and pmg-docs/ship.toml (914e0c3), both `init --check` 0 drift against the live repos, plus the real dry-run plan `ship.py plan --to main 245` (all PRs landed, tiers ordered, intent cf0a5bbc7ad9).
+- (2026-12-20) Alex 77: review outcome accepted at round 8 (last finding r8-01 fixed 3247821); post-r8 commits are checked by /verify run 2's judge, no further review round.
 
 ---
 
@@ -62,7 +66,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 | Step | Status | Notes |
 |------|--------|-------|
-| Review `ship init` output for Kalpa + PMG and the dry-run plans | [ ] Pending | 11.1 exit |
+| Review `ship init` output for Kalpa + PMG and the dry-run plans | [x] Done 2026-12-20 (Alex 76) | 11.1 exit |
 | Confirm each live prod run | [ ] Pending | 11.2 |
 
 ---
@@ -85,4 +89,4 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - artifacts/review-11.1-r5.md — 11.1 codex review round 5 (fa3a0ce..9d972f2, xhigh): DO NOT SHIP, 2 blocking + 3 should-fix; [CONVERGENCE] ship.py 3 rounds running, 4× [CASCADE] on the a723c09 source-merge fix; stuck packet pk-rv-11-1-11-1-r5-stuck — loop stopped for Alex
 - artifacts/review-11.1-r6.md — 11.1 codex review round 6, the last allowed (9d972f2..7e26b10, high): DO NOT SHIP, 2 blocking (r6-01 approval not pinned to the judged SHA, reopens r5-01; r6-02 relative PACKET_OUTBOX lands in the disposable worktree, reopens r5-02); r5-03/04/05 clear; [CASCADE]×2 on e927bbc, [CHAIN] r4-05→r5-01→r6-01; stuck packet pk-rv-11-1-11-1-r6-stuck — loop ends at the cap, Alex's call
 - artifacts/review-11.1-r7.md — 11.1 codex review round 7 (7e26b10..993497c, xhigh): DO NOT SHIP, 1 blocking + 1 should-fix — r7-01 driver-merge.py:147 credential exposure back (raw stderr + origin URL; redaction tests deleted; reopens r3-01, [CHAIN] r1-19→r2-06→r3-01→r7-01), r7-02 promote/SKILL.md:82 passes the primary checkout to driver-merge, whose run_gate wants the PR head (reopens r4-08); r6-01/r6-02 clear; [CASCADE]×2 on e31d923; stuck packet pk-rv-11-1-11-1-r7-stuck — undisposed, Alex's call
-- artifacts/review-11.1-r8.md — 11.1 codex review round 8, narrow r7-fix re-review (0095b40..7d8634d, medium, --continues 11.1-r7): DO NOT SHIP, 0 blocking + 1 should-fix — r8-01 promote/SKILL.md:107 `<primary>` is the raw ship.toml path (relative, pre-machine-override), so `git -C <primary>` and `PACKET_OUTBOX=<primary>/…` can resolve wrong; fix = resolve via ship.load_config (reopens r6-02, [CHAIN] r5-02→r6-02→r8-01, [CASCADE] on 1c37e8e); r7-01/r7-02 clear; past cap → should-fix defers to TO-DO — undisposed, Alex's call
+- artifacts/review-11.1-r8.md — 11.1 codex review round 8, narrow r7-fix re-review (0095b40..7d8634d, medium, --continues 11.1-r7): DO NOT SHIP, 0 blocking + 1 should-fix — r8-01 promote/SKILL.md:107 `<primary>` is the raw ship.toml path (relative, pre-machine-override), so `git -C <primary>` and `PACKET_OUTBOX=<primary>/…` can resolve wrong; fix = resolve via ship.load_config (reopens r6-02, [CHAIN] r5-02→r6-02→r8-01, [CASCADE] on 1c37e8e); r7-01/r7-02 clear; disposed: r8-01 fixed 3247821; review outcome accepted by Alex (77)

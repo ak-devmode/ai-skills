@@ -72,6 +72,8 @@ NOT_PROTECTED = (1, "Branch not protected (HTTP 404)")
 PENDING = [{"__typename": "CheckRun", "name": "ci", "status": "IN_PROGRESS"}]
 FAILED = [{"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "FAILURE"}]
 NEW_HEAD = "d" * 40  # the head update-branch makes
+PUSHED = "e" * 40  # a head someone pushes after update-branch (11.1-efix item 1)
+BASE_TIP = "9" * 40  # develop's tip as the branches API serves it
 SKIPPED = [{"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SKIPPED"},
            {"__typename": "StatusContext", "context": "x", "state": "NEUTRAL"}]
 
@@ -294,6 +296,13 @@ CASES = [
     ("app: head moved before approval", {"state": "BLOCKED", "app": "installed", "merge_only": True,
                                        "head_moves": True},
      1, {"merged": False, "says": "nothing approved"}),
+    # 11.1-efix item 1: only update-branch's own result is taken — a merge commit (judged, base tip)
+    # carrying nothing but base-side files; any other head refuses at once, whatever CI says
+    *[(f"app: {why} after update -> refuse", {"state": "BLOCKED", "app": "installed", "behind": 1,
+                                              "merge_only": True, "pushed": pushed},
+       1, {"merged": False, "approved": True, "updated": True, "says": "after the gate judged"})
+      for why, pushed in [("commit pushed atop", "atop"), ("unrelated head", "replace"),
+                          ("merge carrying PR-side content", "smuggle"), ("second parent off the base", "offbase")]],
     ("app: config missing on an org -> refuse, never --admin", {"state": "BLOCKED", "owner_type": "Organization"},
      1, {"merged": False, "says": "never falls back to --admin"}),
     ("app: config missing, owner unreadable -> refuse", {"state": "BLOCKED", "owner_type": None},
@@ -378,9 +387,27 @@ class DriverMergeTest(unittest.TestCase):
                     t = o.get("owner_type", "User")
                     return (0, json.dumps({"login": "Owner", "type": t}), "") if t else (1, "", "HTTP 502")
                 if "/compare/" in path:
+                    rng = path.rsplit("/compare/", 1)[1]
+                    if rng == f"{head}...{now['head']}":  # what the head adds over the judged head
+                        extra = [{"filename": "app/evil.go"}] if o.get("pushed") == "smuggle" else []
+                        return 0, json.dumps({"files": [{"filename": "README2.md"}] + extra}), ""
+                    if rng == f"{head}...{BASE_TIP}":  # what the base changed since the fork
+                        return 0, json.dumps({"files": [{"filename": "README2.md"}]}), ""
+                    if rng.endswith(f"...{BASE_TIP}"):  # is the second parent on the base?
+                        on = o.get("pushed") != "offbase"
+                        return 0, json.dumps({"status": "ahead" if on else "diverged", "behind_by": 0 if on else 1}), ""
                     return 0, json.dumps({"behind_by": o.get("behind", 0), "ahead_by": 1}), ""
+                if path.endswith("/branches/develop"):  # the base tip
+                    return 0, json.dumps({"name": "develop", "commit": {"sha": BASE_TIP}}), ""
+                if "/commits/" in path and "/check-runs" not in path:
+                    sha = path.rsplit("/", 1)[1]
+                    parents = {NEW_HEAD: [head, BASE_TIP],
+                               PUSHED: {"atop": [NEW_HEAD], "replace": [base]}.get(o.get("pushed"), [head, BASE_TIP])}
+                    if o.get("pushed") == "offbase" and sha == PUSHED:
+                        parents[PUSHED] = [head, "8" * 40]
+                    return 0, json.dumps({"sha": sha, "parents": [{"sha": x} for x in parents.get(sha, [])]}), ""
                 if path.endswith("/update-branch"):
-                    now["head"] = NEW_HEAD
+                    now["head"] = PUSHED if o.get("pushed") else NEW_HEAD
                     return 0, json.dumps({"message": "Updating pull request branch."}), ""
                 if "/check-runs" in path:  # one page, as --paginate --slurp serves it
                     crc, runs = o.get("check_runs", (0, []))

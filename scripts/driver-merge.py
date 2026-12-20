@@ -744,6 +744,49 @@ def evaluate(a):
     return rows, facts
 
 
+COMPARE_FILE_CAP = 300  # GitHub's compare lists at most 300 files; a full list cannot be proven
+
+
+def update_result(slug, base, judged, head):
+    """11.1-efix item 1 — is `head` update-branch's own result for `judged`? (ok, why). Only a merge
+    commit whose first parent is the judged head, whose second parent is the base tip (or an
+    ancestor of it, both read from the API), and whose diff against the judged head touches only
+    files the base changed since the fork. Anything else carries content no gate judged."""
+    c, why = gh_json(f"repos/{slug}/commits/{head}")
+    parents = [p.get("sha") for p in (c or {}).get("parents") or [] if isinstance(p, dict)] \
+        if isinstance(c, dict) else None
+    if parents is None:
+        return False, f"its parents are unreadable ({why or 'no parents'})"
+    if len(parents) != 2 or parents[0] != judged:
+        return False, "not a merge of the judged head"
+    side = parents[1]
+    b, why = gh_json(f"repos/{slug}/branches/{base}")
+    tip = ((b or {}).get("commit") or {}).get("sha") if isinstance(b, dict) else None
+    if not isinstance(tip, str) or not tip:
+        return False, f"the {base} tip is unreadable ({why or 'no commit'})"
+    if side != tip:
+        cmp, why = gh_json(f"repos/{slug}/compare/{side}...{tip}")
+        if not (isinstance(cmp, dict) and cmp.get("status") in ("ahead", "identical") and cmp.get("behind_by") == 0):
+            return False, f"its second parent {str(side)[:12]} is not on {base}" + (f" ({why})" if why else "")
+
+    def files(rng):
+        doc, why = gh_json(f"repos/{slug}/compare/{rng}")
+        fs = doc.get("files") if isinstance(doc, dict) else None
+        if not isinstance(fs, list) or any(not isinstance(f, dict) or not isinstance(f.get("filename"), str) for f in fs):
+            return None, why or "no file list"
+        return {f["filename"] for f in fs}, ("" if len(fs) < COMPARE_FILE_CAP else "file list truncated")
+    added, why = files(f"{judged}...{head}")
+    if added is None or why:
+        return False, f"what it adds over the judged head is unreadable ({why})"
+    based, why = files(f"{judged}...{side}")
+    if based is None:
+        return False, f"what {base} changed is unreadable ({why})"
+    extra = sorted(added - based)
+    if extra:
+        return False, f"it changes {len(extra)} file(s) {base} did not: {', '.join(extra[:4])}"
+    return True, ""
+
+
 def app_clear(a, facts):
     """Alex 74 A — clear a BLOCKED-on-review PR without --admin. (ok, why). The promote App
     approves the judged head (app_lib.approve_pinned: head read before and after posting
@@ -752,7 +795,8 @@ def app_clear(a, facts):
     and every required check is re-waited on the NEW head (required_unmet; a failed one refuses at
     once, CHECK_WAIT bounds the rest). facts["head"] becomes the head the merge pins. An approval
     GitHub dismisses on the update (dismiss_stale_reviews) leaves the merge blocked: the read-back
-    reports it, never --admin."""
+    reports it, never --admin. The new head must be the update's own result (update_result):
+    any other movement refuses at once — the gates judged only `judged` (11.1-efix item 1)."""
     slug, n, judged = facts["slug"], a.pr, facts["head"]
     try:
         token = app_lib.reviewer_token(APP_DIR, slug)
@@ -779,7 +823,7 @@ def app_clear(a, facts):
     req, _, why = protection(slug, facts["base"])
     if req is None:
         return False, f"branch updated, but {why}"
-    deadline = time.time() + CHECK_WAIT
+    deadline, proven = time.time() + CHECK_WAIT, None
     while True:
         try:
             doc = pr_view(slug, n, "headRefOid,statusCheckRollup")
@@ -787,6 +831,12 @@ def app_clear(a, facts):
             return False, f"branch updated, but the PR is unreadable: {e}"
         head = doc.get("headRefOid")
         if isinstance(head, str) and head and head != judged:
+            if head != proven:
+                ok, why = update_result(slug, facts["base"], judged, head)
+                if not ok:
+                    return False, (f"head moved to {head[:12]} after the gate judged {judged[:12]} — "
+                                   f"re-run driver-merge ({why})")
+                proven = head
             unmet, waiting, why = required_unmet(slug, req, doc.get("statusCheckRollup"), head)
             if why:
                 return False, f"{why} on the updated head {head[:12]}"

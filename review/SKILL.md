@@ -94,6 +94,13 @@ an `effort:` line and a `round:` line; keep them all, pass that `range:` to §2.
 effort to §2.3 — under the effort trial it is a tier above the diff-size tier (§5.1). Without
 `--scope`/`--unit` the round is unknown and the prompt is round 1's (§5.1).
 
+2.1.0 **What has deployed.** The prompt says whether the range's base is on a deploying
+branch (a remote `develop`, `main` or `master`). A fix round's base is the last round's head;
+when no trunk holds it, the prompt says those commits never ran, so compatibility with them
+(queued messages, stored rows, mixed-version deploys) is not a finding. No remote trunk known
+⇒ the base is treated as running. (WellMed 246.2-r17 raised two such findings against a
+branch never pushed.)
+
 2.1.1 **Checks, run for the reviewer.** `prepare` also runs the repo's declared checks and
 puts each one's command, exit status and the end of its output in the prompt; its last
 line is `checks: …`. A repo declares them in `.review-checks` at its root, one

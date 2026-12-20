@@ -19,6 +19,10 @@ about the ADR, and must say which.
 
 {{CHECKS}}
 
+## What has deployed
+
+{{SHIPPED}}
+
 ## This round
 
 {{ROUND}}

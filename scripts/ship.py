@@ -464,6 +464,8 @@ class Engine:
                        f"{pr.get('reviewDecision') or 'none'}) — GitHub refuses the merge and /ship never uses --admin")
         if not self.baseline(lv, repo, pr):
             return self.wait(("baseline", lv, repo, n), f"{repo} serving state before the merge")
+        if lv == self.cfg["ladder"][-1]:  # the yes covers only the intent it was given (verify 11.1)
+            self.intent_still(self._prod_yes)
         self.check_locks()  # last, after the host read (11.1-r3-06)
         ok, err = self.gh.merge(rc["slug"], n, judged)
         pr = self.gh.pr_view(rc["slug"], n)  # read back: a 502 can follow a merge that landed
@@ -531,8 +533,14 @@ class Engine:
             raise Stop("prod merge needs Alex's yes on the engine's TTY — run it in a herdr pane, not headless")
         if ans.strip() != "yes":
             raise Stop("prod merge declined")
+        self.intent_still(cur)  # the block can change while the prompt waits on the TTY
         self._prod_yes = cur
         self.journal(event="prod-confirm", hash=cur)
+
+    def intent_still(self, want):
+        """Re-observe and re-hash the intent; anything but `want` refuses the prod mutation."""
+        if make_intent_hash(self.cfg, self.gh, self.spec["scopes"], self.git, self.spec) != want:
+            raise Stop("intent (scopes, PRs, repos, migrations) changed since the yes — prod merge refused; re-plan")
 
     def deploys(self, g, lv, repo, a, b):
         """Does merging a..b into `lv` trigger CD (the workflow's push filters, D41)?"""
@@ -649,7 +657,7 @@ class Engine:
         if key in self.seen:
             return "done"
         if lv == self.cfg["ladder"][-1]:  # a script's prod promotion is a prod merge (11.1-r1-02)
-            self.prod_gate()
+            self.prod_gate()  # rechecks after the yes, right before the script runs
         self.check_locks()
         rc, out, err = sl.sh([os.path.expanduser(self.rc(repo)["script"]), lv], timeout=7200)
         self.journal(event="script", repo=repo, level=lv, rc=rc, out=sl.clip(out, -4000), err=sl.clip(err, -2000))

@@ -742,6 +742,42 @@ class ProdGate(Fixture):
         self.assertIn("intent (scopes, PRs, repos, migrations) changed", self.stop())
         self.assertEqual(self.asked, [])
 
+    def test_prod_gate_rechecks_intent_after_the_yes(self):  # verify 11.1 prod-gate-token
+        def ask(prompt):  # the block grows while the confirmation waits on the TTY
+            self.asked.append(prompt)
+            with open(self.p) as fh:
+                text = fh.read()
+            with open(self.p, "w") as fh:
+                fh.write(sl.prblock_add(text, ["develop", "staging", "main"], "svc", 2, "1.2", "pr 2"))
+            return "yes"
+        main_merges = []
+        self.gh.before_merge = lambda slug, n: main_merges.append(n) \
+            if self.gh.prs[(slug, n)]["baseRefName"] == "main" else None
+        rc = ship.main(["run", "--config", self.cfg, "--to", "main", "s1"], gh=self.gh, host=self.host, ask=ask,
+                       out=self.out.append)
+        self.assertEqual(rc, 1, self.out)
+        self.assertEqual(len(self.asked), 1)
+        self.assertEqual(main_merges, [], "gh.merge must never be called for main")
+        self.assertNotIn("main", [b for _, b, _ in self.gh.merges])
+        self.assertIn("intent (scopes, PRs, repos, migrations) changed", self.stop())
+        self.assertEqual(sum(1 for ln in self.out if ln.startswith("STOP")), 1)
+
+    def test_intent_change_after_the_yes_and_before_the_main_merge_refuses(self):  # verify 11.1
+        real = ship.Engine.baseline
+
+        def baseline(eng, lv, repo, pr):  # the last read before the merge: the block grows here
+            if lv == "main":
+                with open(self.p) as fh:
+                    text = fh.read()
+                with open(self.p, "w") as fh:
+                    fh.write(sl.prblock_add(text, ["develop", "staging", "main"], "svc", 2, "1.2", "pr 2"))
+            return real(eng, lv, repo, pr)
+        with mock.patch.object(ship.Engine, "baseline", baseline):
+            self.assertEqual(self.run_to("main", "s1"), 1, self.out)
+        self.assertEqual(len(self.asked), 1)
+        self.assertNotIn("main", [b for _, b, _ in self.gh.merges])
+        self.assertIn("changed since the yes", self.stop())
+
     def test_prod_gate_yes_merges_main_once_and_tip_move_continues(self):
         def move(slug, base, n):
             if base == "staging" and n == 101:  # the promotion, not the later heal into staging

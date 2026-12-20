@@ -574,14 +574,23 @@ class Gates(Fixture):
         self.gh.rules[("org/svc", "staging")] = (None, rules)
         return {"name": "test", "status": "completed", "conclusion": "success", "app": {"id": 15368}}
 
-    def test_admin_refused_without_a_passing_run_from_the_bound_app(self):  # r2-02
+    # r2-02: one method per case (plain pytest swallows subTest failures, so a loop passed vacuously)
+    def refused(self, runs):
+        self.gh.check_runs = {} if runs is None else {"org/svc": runs}
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("no --admin", self.stop())
+        self.assertNotIn(("merge", "org/svc", 101, True), self.gh.calls)
+
+    def test_admin_refused_when_check_runs_are_unreadable(self):
+        self.bound_rules()
+        self.refused(None)
+
+    def test_admin_refused_when_the_run_is_from_another_app(self):
+        self.refused([dict(self.bound_rules(), app={"id": 999})])
+
+    def test_admin_refused_when_a_same_name_run_failed(self):
         ok = self.bound_rules()
-        for runs in (None, [dict(ok, app={"id": 999})], [ok, dict(ok, app={"id": 999}, conclusion="failure")]):
-            with self.subTest(runs=runs):
-                self.gh.check_runs = {} if runs is None else {"org/svc": runs}
-                self.assertEqual(self.run_to("staging", "s1"), 1)
-                self.assertIn("no --admin", self.stop())
-                self.assertNotIn(("merge", "org/svc", 101, True), self.gh.calls)
+        self.refused([ok, dict(ok, app={"id": 999}, conclusion="failure")])
 
     def test_admin_with_a_passing_run_from_the_bound_app(self):  # r2-02
         self.gh.check_runs = {"org/svc": [self.bound_rules()]}

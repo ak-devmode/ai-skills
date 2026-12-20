@@ -235,6 +235,27 @@ The suite is green at the handoff commit: `test_ship.py` 116 passed. All four fi
 - 11.1-r4-07 fixed af4b22e
 - 11.1-r4-08 fixed a723c09
 
-### 7.5 Fresh-lineage review
+### 7.5 Fresh-lineage review — round 5: DO NOT SHIP (5), all fixed, unreviewed
 
-See §7.6 once it runs.
+- Ran `/review --full --range fa3a0ce..HEAD` in helper pane `w5B:pD` (`claude-int`, `AI_SKILLS_REVIEW_MODE=full`). **Codex ran** (gpt-6.1-sol), with no fallback.
+  - The range is the rebuild since round 4, which had already reviewed `0c132c0..fa3a0ce`.
+  - Artifact: `artifacts/review-11.1-r5.md`.
+- Convergence: 35 → 14 → 9 → 8 → 5.
+- All five were fixed in e927bbc and disposed `--fixed`:
+  - **r5-01 (blocking).** `sources` approved before the gate checked anything.
+    - Fix: new `driver-merge.engine_precheck` runs every gate except mergeability, with no side effects (driver row, verdict, floor and CI-definition edits included). `sources` runs it before the App approves.
+    - `engine_merge` still re-runs everything.
+  - **r5-02 (blocking).** driver-merge packets and events landed in the disposable worktree's outbox.
+    - Fix: `PACKET_OUTBOX` is set to the source repo's own `.decision-queue/outbox`, unless the caller already set it, and restored afterwards.
+  - **r5-03.** `sources` now applies `Engine.preflight`'s per-repo `gh_account` rule.
+  - **r5-04.** An owned lock that fails to release now STOPs (exit 1) instead of returning exit 0.
+  - **r5-05.** README library contract rewritten for `engine_merge(…, before_merge)` and `engine_precheck`.
+- Red → green: 8 failed on 9d972f2's code. Green: 175 passed, 251 subtests (all four files).
+
+### 7.6 Gate state — GATE-BLOCKED
+
+Round 5 was the cap the brief allows. The r5 fixes are tested but no review has seen them.
+
+- [ ] Driver/Alex: approve a round 6 `/review --full --range 9d972f2..HEAD` (one commit, about 130 lines), or accept the r5 fixes on their red/green evidence.
+- [ ] Infra lane: `production-deploy.sh` must write `<deploy_state>_COMPLETE` exactly as §7.2 specifies. Until it does, every migrating deploy STOPs with code `record`.
+- [ ] Not exercised live (the reviewer's own list): App auth and approval counting, the D65 producer, SSM/nginx.

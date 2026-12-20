@@ -60,6 +60,9 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-20) 11.1 r7: DO NOT SHIP — r7-01 the cut reverted driver-merge's reviewed redaction (driver's brief error: 'restore pre-11.1'), r7-02 skill passes the primary checkout as --repo. r6-01/02 clear.
 - (2026-12-20) Alex 71 A: fix lane restores redaction + fixes --repo; review of only the fix commits, red-then-green on restored tests; no full round 8.
 - (2026-12-20) Alex 72: no auto-mode rule changes. Alex runs prod merges himself in a terminal; /promote hands him the one `ship.py run … --to main` line (engine TTY confirm = prod gate). The GitHub App solves branch protection only, not auto-mode prompts.
+- (2026-12-20) /verify 11.1 run 1: advisory, 6 blocks — codex judge found prod gate not re-hashed after the yes, and D65 record checked after the image (both fixed b60c6f0/41cb836); inner-merge fixture + 3-repo critical path added; init STOPped on org ruleset types non_fast_forward/deletion (fixed f3f5df8). Branch pushed to origin (Alex OK) so MBA and box share it.
+- (2026-12-20) Alex 74 A (re-opens 68 — its premise 'develop has no up-to-date rule' was wrong: every Kalpa develop + pmg-chatwoot develop is strict): no --admin on develop; driver-merge approves through the promote App pinned to the judged SHA, updates the branch, merges without --admin. 68 A superseded.
+- (2026-12-20) Alex 75: Kalpa tiers T0 infrastructure · T1 assistant bpjs cashier catalog consultation finance hq lab pharmacy radiology satu-sehat supply-chain · T2 backbone · T3 gateway-go · T4 fe hq-fe (written to kalpa-docs/ship.toml). Live init gaps → lane 11.1-cfix: per-level cd_workflow (fe), empty go_module_prefix disables tier check, multi-module infra.
 - (2026-12-20) 11.4: SHIP at review round 4 (0 findings); branch `concurrency/11-11.4` @ `dd54f67` fetched back to the MBA. `/verify 11.4` waits for 11.1 (finish-conditions.md lives on the 11.1 branch).
 
 ---

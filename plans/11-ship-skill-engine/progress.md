@@ -71,7 +71,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 |------|--------|-------|
 | Review `ship init` output for Kalpa + PMG and the dry-run plans | [ ] Pending | 11.1 exit |
 | Confirm each live prod run | [ ] Pending | 11.2 |
-| Create the review-only bot identity (GitHub machine user or App) with approve rights on wellmed repos + PMG; token into each machine's keychain | [ ] Pending | 64 A — engine STOPs cleanly until configured |
+| Create the review-only bot identity (GitHub machine user or App) with approve rights on wellmed repos + PMG; token into each machine's keychain | [x] Done 2026-12-20 | GitHub App `kalpa-promote-reviewer` (id 6308190, public, PR write + contents read); installed Kalpa-Health (195115876) + Padma-Medical-Group (195116353), all repos; key: MBA keychain `promote-github-app` (hex on read), homelab `~/.config/promote/app.pem` 600. Approval-counts check rides 11.2's first live PR; fallback = contents write |
 
 ---
 

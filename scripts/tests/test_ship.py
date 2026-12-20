@@ -1081,6 +1081,38 @@ class DeployProof(Clocked):
         self.assertIn("staging svc #101 deploy n/a", self.steps())
         self.assertNotIn(("staging", "org/svc"), self.host.reads)
 
+    def test_workflow_run_cd_waits_and_proves(self):  # 11.1-efix item 2: never "deploy n/a"
+        for name, trig, staging in [("branches", "    branches: [main]\n", False), ("any branch", "", True),
+                                    ("flow map", None, True)]:
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                wf = ("on:\n  workflow_run: {workflows: [CI], types: [completed]}\njobs: {}\n" if trig is None else
+                      "on:\n  workflow_run:\n    workflows: [CI]\n    types: [completed]\n" + trig + "jobs: {}\n")
+                self.repo("svc", {"a.txt": "".join(f"line {i}\n" for i in range(30)), ".github/workflows/cd.yml": wf})
+                self.config({"svc": 'cd_workflow = ".github/workflows/cd.yml"'})
+                self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+                self.scope("s1", [("svc", 1)])
+                self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+                steps = self.steps()
+                self.assertTrue(any(re.match(r"main svc #\d+ cd ok", x) for x in steps), steps)
+                self.assertTrue(any(re.match(r"main svc #\d+ deploy ok", x) for x in steps), steps)
+                self.assertFalse(any(re.match(r"main svc #\d+ deploy n/a", x) for x in steps), steps)
+                self.assertIn(("main", ".github/workflows/cd.yml"), self.gh.cd_runs)
+                self.assertEqual(("staging", ".github/workflows/cd.yml") in self.gh.cd_runs, staging, self.gh.cd_runs)
+
+    def test_workflow_run_trigger_reader(self):  # 11.1-efix item 2: "no" only when provably not fired
+        wr = "on:\n  workflow_run:\n    workflows: [CI]\n"
+        self.assertFalse(ship.workflow_run_fires(wr + "    branches: [main]\n", "staging"))
+        self.assertTrue(ship.workflow_run_fires(wr + "    branches:\n    - 'ma*'\n", "main"))
+        self.assertFalse(ship.workflow_run_fires(wr + "    branches-ignore:\n      - staging\n", "staging"))
+        self.assertTrue(ship.workflow_run_fires(wr, "staging"))
+        self.assertEqual(ship.on_events("on: [push, workflow_dispatch]\n"), {"push", "workflow_dispatch"})
+        self.assertEqual(ship.on_events("on:\n- workflow_run\njobs: {}\n"), {"workflow_run"})
+        self.assertEqual(ship.on_events(wr + "  workflow_dispatch:\njobs: {}\n"), {"workflow_run", "workflow_dispatch"})
+        self.assertIsNone(ship.on_events("on: {workflow_run: {}}\n"))
+        self.assertIsNone(ship.on_events("on:\n  <<: *t\n"))
+
     def test_deploy_proof_cd_filters(self):
         f = sl.cd_filters("on:\n  push:\n    branches:\n      - main\n    paths:\n      - 'src/**'\n")
         self.assertTrue(sl.deploy_expected(f, "main", ["src/a/b.go"]))

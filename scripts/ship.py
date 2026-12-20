@@ -555,14 +555,25 @@ class Engine:
         return None if wf in (None, "", "none") else wf
 
     def deploys(self, g, lv, repo, a, b):
-        """Does merging a..b into `lv` trigger CD (the workflow's push filters, D41)?"""
+        """Does merging a..b into `lv` trigger CD (the workflow's push filters, D41)? Fail-closed
+        past push (11.1-efix item 2): a `workflow_run` trigger not provably excluded for `lv`, an
+        `on:` shape not read, or any event that may fire on a merge is a deploy — "no" only when
+        the workflow provably does not fire. A tree-equal merge stays "no", as it is for push."""
         wf = self.cd_workflow(repo, lv)
         if not wf:
             return False
         p = g.run("show", f"{b}:{wf}", check=False)
         if p.returncode:  # configured but unreadable is never "no deploy" (11.1-r1-10)
             raise Stop(f"{repo}: cd_workflow {wf} is not readable at {b[:10]} — fix ship.toml (ship.py init)")
-        return sl.deploy_expected(sl.cd_filters(p.stdout), lv, g.run("diff", "--name-only", a, b).split())
+        files = g.run("diff", "--name-only", a, b).split()
+        if sl.deploy_expected(sl.cd_filters(p.stdout), lv, files):
+            return True
+        if not files:
+            return False
+        ev = on_events(p.stdout)
+        if ev is None:
+            return True
+        return ("workflow_run" in ev and workflow_run_fires(p.stdout, lv)) or bool(ev - QUIET_EVENTS)
 
     def baseline(self, lv, repo, pr):
         """D58: read the serving state just before a deploying merge; a mid-swap host waits."""
@@ -940,6 +951,82 @@ def go_closure(cfg, repo, lv, todo, units, gitf):
 
 
 # ---------------------------------------------------------------- init (D43)
+
+
+# events that never fire on a merge, or that deploys() evaluates itself (push, workflow_run)
+QUIET_EVENTS = {"push", "workflow_run", "workflow_dispatch", "schedule", "pull_request", "pull_request_target",
+                "pull_request_review", "pull_request_review_comment", "issues", "issue_comment"}
+
+
+def _workflow_lines(text):
+    return [re.sub(r"\s+#.*$", "", "" if ln.lstrip().startswith("#") else ln).rstrip() for ln in text.splitlines()]
+
+
+def on_events(text):
+    """The event names under a workflow's top-level `on:`, or None when the shape is not read."""
+    lines = _workflow_lines(text)
+    on = next((i for i, ln in enumerate(lines) if re.match(r"""^(?:on|'on'|"on"|true):""", ln)), None)
+    if on is None:
+        return None
+    inline = lines[on].split(":", 1)[1].strip()
+    if inline:
+        if inline.startswith("{"):
+            return None
+        return {x.strip().strip("'\"") for x in inline.strip("[] ").split(",") if x.strip()}
+    kids = []
+    for ln in lines[on + 1:]:
+        if ln and not ln[0].isspace() and not ln.startswith("-"):
+            break
+        if ln.strip():
+            kids.append(ln)
+    if not kids:
+        return None
+    ind = len(kids[0]) - len(kids[0].lstrip())
+    top = [ln.strip() for ln in kids if len(ln) - len(ln.lstrip()) == ind]
+    if all(t.startswith("- ") for t in top):
+        return {t[2:].strip().strip("'\"") for t in top}
+    if any(not re.match(r"""^['"]?[\w-]+['"]?:""", t) for t in top):
+        return None
+    return {t.split(":", 1)[0].strip("'\"") for t in top}
+
+
+def workflow_run_fires(text, lv):
+    """Can this workflow's `workflow_run` trigger fire for a run on `lv`? False only when its
+    `branches:` provably omits `lv` or its `branches-ignore:` names it; any shape not read is True."""
+    lines = _workflow_lines(text)
+    i = next((k for k, ln in enumerate(lines) if re.match(r"^\s+['\"]?workflow_run['\"]?:", ln)), None)
+    if i is None:
+        return True
+    if lines[i].split(":", 1)[1].strip():  # a flow map or anything inline
+        return True
+    ind = len(lines[i]) - len(lines[i].lstrip())
+    body = []
+    for ln in lines[i + 1:]:
+        if ln.strip() and len(ln) - len(ln.lstrip()) <= ind:
+            break
+        body.append(ln)
+
+    def items(key):
+        k = next((j for j, ln in enumerate(body) if re.match(rf"^\s+{key}:", ln)), None)
+        if k is None:
+            return None
+        v = body[k].split(":", 1)[1].strip()
+        if v:
+            return [x.strip().strip("'\"") for x in v.strip("[] ").split(",") if x.strip()] if v.startswith("[") else [v.strip("'\"")]
+        kind = len(body[k]) - len(body[k].lstrip())
+        out = []
+        for ln in body[k + 1:]:
+            if ln.strip() and len(ln) - len(ln.lstrip()) <= kind and not ln.strip().startswith("- "):
+                break
+            if ln.strip().startswith("- "):
+                out.append(ln.strip()[2:].strip().strip("'\""))
+        return out
+    inc, exc = items("branches"), items("branches-ignore")
+    if inc:
+        return any(fnmatch.fnmatchcase(lv, b) for b in inc)
+    if exc:
+        return not any(fnmatch.fnmatchcase(lv, b) for b in exc)
+    return True
 
 
 def deploys_level(text, lv):

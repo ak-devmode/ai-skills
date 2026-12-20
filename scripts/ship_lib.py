@@ -943,6 +943,10 @@ class GitHub:
             body="/ship: CI judged this head; review-only approval (D64)")
 
     def cd_run(self, slug, branch, sha, workflow):
+        """The CD run for `sha` on `branch`: None (none yet), "pending", "success" or "failure". A
+        workflow_run-triggered run carries its triggering run's head_sha and head_branch (the
+        merge commit and the level), so the same match finds it; no match keeps the wait going
+        to its deadline — never "no deploy" (11.1-efix item 2)."""
         rows = self._json("run", "list", "-R", slug, "--branch", branch, "-w", os.path.basename(workflow), "-L", "20",
                           "--json", "headSha,status,conclusion")
         run = next((r for r in rows if r.get("headSha") == sha), None)

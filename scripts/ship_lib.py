@@ -516,19 +516,19 @@ def deploy_expected(filters, branch, files):
 def judge_proof(obs, merge_sha, migrates):
     """(ok, reason, code) for a serving-state observation:
       {"flock": bool, "upstreams": [{"name", "port", "file_mtime", "worker_start", "images",
-       "healthy"}], "sync": str|None, "sync_tag": str|None, "sync_locked": bool}
+       "healthy"}], "complete": str|None, "complete_err": str}
     Proven only when read under the nginx-edit flock, every upstream's file is loaded (the
     oldest live nginx worker started after the file's mtime), and exactly one container behind
-    its port runs the merge commit's `sha-<7>` tag and is healthy; a migrating service also needs
-    DEPLOY_STATE_SYNC `converged` with DEPLOY_STATE_TAG naming the image being served. The deploy
-    resets SYNC to `pending` before it starts and writes TAG once per deploy, so a TAG that matches
-    the served image binds the SYNC to the deploy that put it there (11.1-r2-04) — but only when
-    the pair was read on the host under the deploy's per-service lock (`sync_locked`), which the
-    deploy holds across its whole SYNC -> TAG -> SYNC sequence; any other pair is unbound
-    evidence and refused (11.1-r3-02). code (11.1-r1-09)
-    names what is missing:
-    flock | mid-swap | image | unhealthy | sync | none — the engine waits on every one until its
-    deadline and only then STOPs; `image` may also be a later deploy that superseded this one."""
+    its port runs the merge commit's `sha-<7>` tag and is healthy. A migrating service also needs
+    the deploy's completion record (D65): production-deploy.sh writes `<deploy_state>_COMPLETE`
+    = {"tag", "sync", "epoch"} in one atomic put after its tenant sync and fails the deploy if
+    that write fails, so one read binds the sync result to the deploy that produced it — `sync`
+    `converged` and `tag` the served image. An absent or malformed record is code `record`,
+    which the engine STOPs on at once: no wait makes a deploy that never writes one prove itself.
+    code (11.1-r1-09) names what is missing:
+    flock | mid-swap | image | unhealthy | sync | record | none — every one but `record` waits
+    until its deadline and only then STOPs; `image` may also be a later deploy that superseded
+    this one."""
     want = f"sha-{merge_sha[:7]}"
     if not obs or not obs.get("flock"):
         return False, "serving state not read under the nginx-edit flock (a deploy is mid-swap)", "flock"
@@ -547,14 +547,26 @@ def judge_proof(obs, merge_sha, migrates):
         if not u.get("healthy"):
             return False, f"upstream {u.get('name')} ({want}) fails its health check", "unhealthy"
     if migrates:
-        if obs.get("sync_locked") is not True:
-            return False, "DEPLOY_STATE not read under the deploy's per-service lock (unbound evidence)", "sync"
-        if obs.get("sync") != "converged":
-            return False, f"DEPLOY_STATE_SYNC is {obs.get('sync') or 'unread'}, not converged (tenant migration sync)", \
+        raw = obs.get("complete")
+        if raw is None:
+            return False, (f"no deploy completion record ({clip(obs.get('complete_err') or 'absent', 120)}) — "
+                           "production-deploy.sh must write <deploy_state>_COMPLETE (D65)"), "record"
+        try:
+            rec = json.loads(raw)
+            ok = isinstance(rec, dict) and isinstance(rec.get("tag"), str) and rec["tag"] and \
+                isinstance(rec.get("sync"), str) and isinstance(rec.get("epoch"), int) and \
+                not isinstance(rec.get("epoch"), bool)
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            return False, "deploy completion record is not {tag, sync, epoch} JSON (D65)", "record"
+        if rec["sync"] != "converged":
+            return False, f"deploy completion record sync is {clip(rec['sync'], 40)}, not converged (tenant migration sync)", \
                 "sync"
-        served, tag = imgs[0], obs.get("sync_tag") or ""
-        if not tag or not (tag == served.split(":")[-1] or served.endswith("@" + tag)):
-            return False, f"DEPLOY_STATE_TAG {tag or 'unread'} is not the served {served} (another deploy's SYNC)", "sync"
+        served, tag = imgs[0], rec["tag"]
+        if not (tag == served.split(":")[-1] or served.endswith("@" + tag)):
+            return False, f"deploy completion record tag {clip(tag, 80)} is not the served {served} (another deploy's record)", \
+                "sync"
     return True, f"{len(ups)} upstream(s) serve {want}, healthy", ""
 
 
@@ -654,17 +666,14 @@ def probe(port, how):
         return False
 
 
-def read_sync(names, region):
-    # DEPLOY_STATE_SYNC and _TAG in ONE call, on the host, while the script holds the deploy's
-    # per-service lock shared — production-deploy.sh writes both under it exclusively (11.1-r3-02)
-    cmd = ("aws ssm get-parameters --names " + " ".join(shlex.quote(x) for x in names)
-           + " --query 'Parameters[].[Name,Value]' --output json"
-           + (" --region " + shlex.quote(region) if region else ""))
-    try:
-        got = dict(json.loads(sh(cmd) or "[]"))
-    except (ValueError, TypeError):
-        return None, None
-    return (got.get(names[0]) or None), (got.get(names[1]) or None)
+def read_complete(name, region):
+    # D65: the deploy's one atomic completion record, in ONE get-parameter call. (value, "") or
+    # (None, why): a missing or unreadable record is evidence of nothing, never a default
+    c = ["aws", "ssm", "get-parameter", "--name", name, "--query", "Parameter.Value", "--output", "text"]
+    p = subprocess.run(c + (["--region", region] if region else []), capture_output=True, text=True)
+    if p.returncode:
+        return None, ((p.stderr or "").strip().splitlines() or ["exit %d" % p.returncode])[-1][:200]
+    return p.stdout.strip(), ""
 
 
 def proc_start(stat, btime, hz):
@@ -738,9 +747,8 @@ def main(a):
                     "worker_start": wstart, "images": images_on(ps, port),
                     "healthy": probe(port, health[name] if isinstance(health, dict) else health)})
     obs = {"flock": True, "upstreams": ups}
-    if a.get("sync"):  # present only when the script holds the deploy's per-service lock
-        obs["sync"], obs["sync_tag"] = read_sync(a["sync"]["names"], a["sync"].get("region"))
-        obs["sync_locked"] = True
+    if a.get("complete"):
+        obs["complete"], obs["complete_err"] = read_complete(a["complete"]["name"], a["complete"].get("region"))
     print(json.dumps(obs))
 
 
@@ -751,13 +759,7 @@ if __name__ == "__main__":
         print(json.dumps({"error": f"{type(e).__name__}: {e}"}))
 """
 
-# The deploy takes its per-service lock, then nginx-edit; this read takes them in the same order
-# (the first shared), so it never deadlocks a deploy and never sees one half-written (11.1-r3-02).
-DEPLOY_LOCK = """exec 8>__DLOCK__
-flock -s -w 300 8 || { echo '{"flock": false}'; exit 0; }
-"""
-
-HOST_SCRIPT = """__DEPLOY_LOCK__exec 9>__LOCK__
+HOST_SCRIPT = """exec 9>__LOCK__
 flock -w 120 9 || { echo '{"flock": false}'; exit 0; }
 python3 - __ARGS__ <<'SHIP_PY'
 __PY__
@@ -907,17 +909,13 @@ class Host:
             raise Stop(f"no deploy host for {env} in ship.toml [deploy.hosts]")
         args = {"pidfile": self.cfg.get("nginx_pid", "/run/nginx.pid"), "conf": repo_cfg.get("upstream_conf", ""),
                 "health": repo_cfg.get("health", "/health")}
-        dlock = ""
-        prefix, lock = repo_cfg.get("deploy_state"), repo_cfg.get("deploy_lock")
-        if repo_cfg.get("migrates") and not (prefix and lock):
-            raise Stop("a migrating repo needs deploy_state and deploy_lock in ship.toml [repos.<name>] — "
-                       "SYNC/TAG are only evidence read under the deploy's own lock (11.1-r3-02)")
-        if prefix and lock:
-            args["sync"] = {"names": [f"{prefix.format(env=env)}_{k}" for k in ("SYNC", "TAG")],
-                            "region": self.cfg.get("region")}
-            dlock = DEPLOY_LOCK.replace("__DLOCK__", shlex.quote(lock))
-        script = (HOST_SCRIPT.replace("__DEPLOY_LOCK__", dlock)
-                  .replace("__LOCK__", shlex.quote(self.cfg.get("flock", "/var/lock/nginx-edit.lock")))
+        prefix = repo_cfg.get("deploy_state")
+        if repo_cfg.get("migrates") and not prefix:
+            raise Stop("a migrating repo needs deploy_state in ship.toml [repos.<name>] — its "
+                       "<deploy_state>_COMPLETE record is the migration proof (D65)")
+        if prefix:
+            args["complete"] = {"name": f"{prefix.format(env=env)}_COMPLETE", "region": self.cfg.get("region")}
+        script = (HOST_SCRIPT.replace("__LOCK__", shlex.quote(self.cfg.get("flock", "/var/lock/nginx-edit.lock")))
                   .replace("__ARGS__", shlex.quote(json.dumps(args))).replace("__PY__", HOST_PY.strip("\n")))
         rc, cid, err = sh(["aws", "ssm", "send-command", "--instance-ids", host, "--document-name",
                            "AWS-RunShellScript", "--parameters", json.dumps({"commands": [script]}),

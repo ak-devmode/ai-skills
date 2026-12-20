@@ -579,7 +579,10 @@ class Engine:
             if later:
                 ok, why, code = sl.judge_proof(obs, later, rc.get("migrates", False))
                 why = f"superseded by {later[:8]}: {why}"
-        if not ok:  # every gap waits to its deadline, then STOPs (11.1-r1-09)
+        if not ok and code == "record":  # D65: no wait makes a missing completion record appear
+            self.emit(lv, repo, n, "deploy", "fail", ref=sha)
+            raise Stop(f"{repo} {lv} deploy not proven: {why}")
+        if not ok:  # every other gap waits to its deadline, then STOPs (11.1-r1-09)
             try:
                 return self.wait(("deploy", lv, repo, sha), f"{repo} {lv} deploy proof ({why})")
             except Stop:

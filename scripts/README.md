@@ -306,6 +306,7 @@ TOML subset, PR block); `rules_lib.py` is the branch-ruleset reader shared with
 ship.py init    --docs D --project P [--org O] [--gh-account A] [--check] REPO_PATH...
 ship.py plan    --config ship.toml --to LEVEL [--fast] [--whole-tip] SCOPE...
 ship.py run     --config ship.toml --to LEVEL [--fast] [--whole-tip] SCOPE...
+ship.py sources --config ship.toml SCOPE...   # driver pane only: D43 develop merges via driver-merge's gates
 ship.py resume  RUN
 ship.py prblock add|set|show PROGRESS.md --repo R --pr N [--unit U --title T | --level L --value V]
 ship.py unlock  --config ship.toml --force [REPO...]
@@ -326,8 +327,9 @@ Exit: 0 done · 1 STOP (or drift under `init --check`) · 2 usage. Runs journal 
 | `flake_signatures` | Regexes on a failed log that allow a rerun (max 2) |
 | `report_checks` | Check names that never gate |
 | `envs` | Level → host env name for deploy proof |
-| `deploy` | `hosts` (env -> instance id), `nginx_pid`, `flock` (the nginx-edit lock), `region` (SSM region for the host's SYNC read) for the SSM proof |
-| `repos.<name>` | `slug`, `path`, `module`, `cd_workflow`, `migrates`, `gh_account`, `script`, `upstream_conf` (glob of the nginx files holding this repo's upstreams), `health` (`"/path"`, `"grpc"`, or a table `{upstream = "/path" or "grpc"}` — a table selects which upstreams are this repo's and probes each its own way), `deploy_state` (production-deploy.sh's SSM prefix, `{env}` filled) and `deploy_lock` (its per-service flock path). A migrating service needs both: `<prefix>_SYNC` converged with `<prefix>_TAG` = the served image, read on the host under `deploy_lock` |
+| `deploy` | `hosts` (env -> instance id), `nginx_pid`, `flock` (the nginx-edit lock), `region` (SSM region for the host's completion-record read) for the SSM proof |
+| `repos.<name>` | `slug`, `path`, `module`, `cd_workflow`, `migrates`, `gh_account`, `script`, `upstream_conf` (glob of the nginx files holding this repo's upstreams), `health` (`"/path"`, `"grpc"`, or a table `{upstream = "/path" or "grpc"}` — a table selects which upstreams are this repo's and probes each its own way), `deploy_state` (production-deploy.sh's SSM prefix, `{env}` filled). A migrating service needs `<prefix>_COMPLETE` = `{"tag","sync","epoch"}`, the deploy's one atomic completion record (D65): `sync` `converged` and `tag` the served image, read on the host in one call. Absent or malformed STOPs at once |
+| `reviewer` | Optional `app_dir` (default `~/.config/promote`): the review-only GitHub App (D64). `app.json` holds `app_id`, `slug`, `owner`; the key is the macOS keychain item `promote-github-app`/`promote` or `<app_dir>/app.pem` mode 600. A one-repo `pull_requests:write` installation token is minted per run in memory; nothing here ever merges with `--admin` |
 | `repos.<name>.levels.<lv>` | `gating = [...]` (explicit, never inferred at run time) or `ci = "none"` |
 
 Paths are relative to the docs repo; `~/.config/ship/local.toml` `[paths]` overrides them

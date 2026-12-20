@@ -47,6 +47,11 @@ def bare_merge(bare, base, head, msg, into=None):
     return c
 
 
+def rec(tag, sync="converged", epoch=1766200000):
+    """A D65 completion record as production-deploy.sh writes it."""
+    return json.dumps({"tag": tag, "sync": sync, "epoch": epoch})
+
+
 class Crash(Exception):
     """A kill between an external action and its record."""
 
@@ -193,7 +198,7 @@ class FakeHost:
         if self.obs:
             return self.obs(env, rc)
         tip = git(self.gh.remotes[rc["slug"]], "rev-parse", env)
-        return {"flock": True, "sync": "converged", "sync_tag": f"sha-{tip[:7]}", "sync_locked": True, "upstreams": [
+        return {"flock": True, "complete": rec(f"sha-{tip[:7]}"), "upstreams": [
             {"name": "blue", "file_mtime": 1, "worker_start": 2, "image": f"r/x:sha-{tip[:7]}", "healthy": True}]}
 
 
@@ -801,10 +806,9 @@ class Clocked(Fixture):
 class DeployProof(Clocked):
     UP = {"name": "blue", "file_mtime": 10, "worker_start": 20, "image": "r/svc:sha-abcdef1", "healthy": True}
 
-    def obs(self, **kw):
+    def obs(self, sync="converged", **kw):
         up = dict(self.UP, **kw.pop("up", {}))
-        return dict({"flock": True, "upstreams": [up], "sync": "converged", "sync_tag": "sha-abcdef1",
-                     "sync_locked": True}, **kw)
+        return dict({"flock": True, "upstreams": [up], "complete": rec("sha-abcdef1", sync) if sync else None}, **kw)
 
     def test_deploy_proof_accepts_loaded_healthy_merge_commit(self):
         self.assertTrue(sl.judge_proof(self.obs(), "abcdef1234", migrates=True)[0])
@@ -813,7 +817,7 @@ class DeployProof(Clocked):
         cases = {"rollback": (self.obs(up={"image": "r/svc:sha-0000000"}), "want sha-abcdef1"),
                  "mid-swap": (self.obs(up={"file_mtime": 30}), "mid-swap"),
                  "unhealthy": (self.obs(up={"healthy": False}), "health"),
-                 "sync": (self.obs(sync="failed"), "SYNC"),
+                 "sync": (self.obs(sync="failed"), "not converged"),
                  "no flock": ({"flock": False}, "flock")}
         for name, (o, why) in cases.items():
             ok, reason, _ = sl.judge_proof(o, "abcdef1234", migrates=True)
@@ -849,6 +853,25 @@ class DeployProof(Clocked):
         self.assertEqual(self.run_to("staging", "s1"), 1)
         self.assertIn("staging svc #101 deploy fail", self.steps())
         self.assertIn("rollback", self.stop())
+
+    def test_missing_completion_record_stops_without_waiting(self):  # D65
+        self.repo("svc", {"a.txt": "".join(f"line {i}\n" for i in range(30)),
+                          ".github/workflows/cd.yml": "on:\n  push:\n    branches: [staging, main]\njobs: {}\n"})
+        self.config({"svc": 'cd_workflow = ".github/workflows/cd.yml"\nmigrates = true'})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        real = self.host.serving
+        reads = []
+
+        def serving(env, rc):
+            o = real(env, rc)
+            reads.append(1)
+            return dict(o, complete=None, complete_err="ParameterNotFound") if len(reads) > 1 else o
+        self.host.serving = serving
+        self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
+        self.assertIn("completion record", self.stop())
+        self.assertIn("staging svc #101 deploy fail", self.steps())
+        self.assertEqual(len(reads), 2, "no polling until the deadline")
 
     def test_deploy_proof_paths_ignore_change_is_deploy_na(self):
         self.cd_repo()
@@ -1130,13 +1153,13 @@ class FailClosed(Clocked):
 
     def test_sync_must_belong_to_the_served_deploy(self):  # r1-12, r2-04
         up = dict(DeployProof.UP)
-        o = {"flock": True, "upstreams": [up], "sync": "converged", "sync_tag": "sha-abcdef1", "sync_locked": True}
+        o = {"flock": True, "upstreams": [up], "complete": rec("sha-abcdef1")}
         self.assertTrue(sl.judge_proof(o, "abcdef1234", True)[0])
-        for bad in ({"sync_tag": "sha-0000000"}, {"sync_tag": None}, {"sync": "pending"}, {"sync": "ok"}):
-            ok, why, code = sl.judge_proof(dict(o, **bad), "abcdef1234", True)
+        for bad in (rec("sha-0000000"), rec("sha-abcdef1", "pending"), rec("sha-abcdef1", "ok")):
+            ok, why, code = sl.judge_proof(dict(o, complete=bad), "abcdef1234", True)
             self.assertEqual((ok, code), (False, "sync"), bad)
         d = dict(up, image="r/svc@sha256:" + "a" * 64)
-        self.assertFalse(sl.judge_proof(dict(o, upstreams=[d], sync_tag="sha256:" + "a" * 64), "abcdef1234", True)[0])
+        self.assertFalse(sl.judge_proof(dict(o, upstreams=[d], complete=rec("sha256:" + "a" * 64)), "abcdef1234", True)[0])
 
 
 class Robust(Clocked):
@@ -1599,18 +1622,26 @@ class Sources(Fixture):
         self.assertEqual(self.gh.dm_calls, [])
 
 
-class Round3Proof(unittest.TestCase):
-    """r3-02: SYNC/TAG are read on the host under the deploy's own per-service lock."""
+class CompletionRecord(unittest.TestCase):
+    """D65: a migrating service is proven by production-deploy.sh's one atomic completion record
+    `<deploy_state>_COMPLETE` = {tag, sync, epoch}, read on the host in one call; no deploy lock."""
 
     OBS = {"flock": True, "upstreams": [{"name": "blue", "file_mtime": 10, "worker_start": 20,
                                          "image": "r/svc:sha-abcdef1", "healthy": True}],
-           "sync": "converged", "sync_tag": "sha-abcdef1", "sync_locked": True}
+           "complete": rec("sha-abcdef1")}
 
-    def test_unlocked_sync_evidence_is_not_proof(self):
+    def test_absent_or_malformed_record_is_code_record(self):
         self.assertTrue(sl.judge_proof(dict(self.OBS), "abcdef1234", True)[0])
-        o = {k: v for k, v in self.OBS.items() if k != "sync_locked"}
-        self.assertEqual(sl.judge_proof(o, "abcdef1234", True)[::2], (False, "sync"))
-        self.assertTrue(sl.judge_proof(o, "abcdef1234", False)[0])
+        for bad in (None, "", "not json", "[]", json.dumps({"tag": "sha-abcdef1", "sync": "converged"}),
+                    json.dumps({"tag": "sha-abcdef1", "sync": "converged", "epoch": "1"}),
+                    json.dumps({"tag": "sha-abcdef1", "sync": "converged", "epoch": True}),
+                    json.dumps({"tag": "", "sync": "converged", "epoch": 1})):
+            with self.subTest(bad):
+                o = dict(self.OBS, complete=bad, complete_err="ParameterNotFound" if bad is None else "")
+                self.assertEqual(sl.judge_proof(o, "abcdef1234", True)[::2], (False, "record"))
+        self.assertIn("ParameterNotFound", sl.judge_proof(dict(self.OBS, complete=None, complete_err="ParameterNotFound"),
+                                                          "abcdef1234", True)[1])
+        self.assertTrue(sl.judge_proof(dict(self.OBS, complete=None), "abcdef1234", False)[0])
 
     def ssm(self, rc_cfg, deploy=None):
         sent, other = [], []
@@ -1628,40 +1659,44 @@ class Round3Proof(unittest.TestCase):
             obs = h.serving("staging", rc_cfg)
         return obs, sent, other
 
-    def test_sync_is_read_on_the_host_under_the_deploy_lock(self):
+    def test_record_is_read_on_the_host_without_a_deploy_lock(self):  # also resolves 11.1-r4-07
         rc = {"upstream_conf": "/opt/wellmed/nginx/upstream-svc.conf", "health": "/health", "migrates": True,
-              "deploy_state": "/wellmed/{env}/svc/DEPLOY_STATE", "deploy_lock": "/var/lock/wellmed-deploy-svc.lock"}
+              "deploy_state": "/wellmed/{env}/svc/DEPLOY_STATE"}
         obs, sent, other = self.ssm(rc, {"region": "ap-southeast-3"})
-        self.assertEqual(other, [])  # no local get-parameters outside the host's locks
+        self.assertEqual(other, [])
         script = sent[0]
-        dl, nl = script.index("wellmed-deploy-svc.lock"), script.index("wellmed-nginx-edit.lock")
-        self.assertLess(dl, nl)  # the deploy's lock order: service lock, then nginx-edit
-        self.assertIn("flock -s", script[:nl])
-        self.assertIn("/wellmed/staging/svc/DEPLOY_STATE_SYNC", script)
-        self.assertTrue(obs["sync_locked"])
+        self.assertIn("/wellmed/staging/svc/DEPLOY_STATE_COMPLETE", script)
+        self.assertNotIn("flock -s", script)  # no shared wait on the deploy's lock
+        self.assertEqual(script.count("flock -w"), 1)  # only nginx-edit, within the poll budget
+        self.assertEqual(obs["complete"], self.OBS["complete"])
 
-    def test_migrating_repo_without_a_deploy_lock_stops(self):
-        rc = {"upstream_conf": "/x/*.conf", "migrates": True, "deploy_state": "/w/{env}/svc/DEPLOY_STATE"}
+    def test_migrating_repo_without_deploy_state_stops(self):
         with self.assertRaises(sl.Stop) as cm:
-            self.ssm(rc)
-        self.assertIn("deploy_lock", str(cm.exception))
+            self.ssm({"upstream_conf": "/x/*.conf", "migrates": True})
+        self.assertIn("deploy_state", str(cm.exception))
 
-    def test_host_reads_sync_and_tag_in_one_call(self):
+    def test_host_reads_the_record_in_one_call(self):
         ns = {"__name__": "host"}
         exec(sl.HOST_PY, ns)
         calls = []
 
-        def sh(c):
+        class P:
+            def __init__(self, rc, out, err):
+                self.returncode, self.stdout, self.stderr = rc, out, err
+
+        def run(c, **kw):
             calls.append(c)
-            if "get-parameters" in c:
-                return json.dumps([["/w/staging/svc/DEPLOY_STATE_TAG", "sha-abcdef1"],
-                                   ["/w/staging/svc/DEPLOY_STATE_SYNC", "converged"]])
-            return ""
-        ns["sh"] = sh
-        self.assertEqual(ns["read_sync"](["/w/staging/svc/DEPLOY_STATE_SYNC", "/w/staging/svc/DEPLOY_STATE_TAG"],
-                                         "ap-southeast-3"), ("converged", "sha-abcdef1"))
-        self.assertEqual(sum("get-parameters" in c for c in calls), 1)
-        self.assertIn("--region", calls[-1])
+            if "missing" in c[c.index("--name") + 1]:
+                return P(254, "", "An error occurred (ParameterNotFound) when calling the GetParameter operation\n")
+            return P(0, rec("sha-abcdef1") + "\n", "")
+        with mock.patch.object(ns["subprocess"], "run", run):
+            self.assertEqual(ns["read_complete"]("/w/staging/svc/DEPLOY_STATE_COMPLETE", "ap-southeast-3"),
+                             (rec("sha-abcdef1"), ""))
+            val, why = ns["read_complete"]("/w/missing_COMPLETE", None)
+        self.assertIsNone(val)
+        self.assertIn("ParameterNotFound", why)
+        self.assertEqual(sum("get-parameter" in c for c in calls), 2)
+        self.assertIn("--region", calls[0])
 
 
 class Round3Upstreams(unittest.TestCase):

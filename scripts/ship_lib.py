@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
 import time
@@ -340,104 +341,241 @@ def _glob_rx(g):
     return re.compile(rx + r"\Z")
 
 
+PUSH_KEYS = ("branches", "branches-ignore", "paths", "paths-ignore", "tags", "tags-ignore")
+
+
+def _push_unreadable(why):
+    return Stop(f"CD workflow push trigger unreadable ({why}) — rewrite it in a plain shape or fix "
+                "cd_workflow in ship.toml")
+
+
+def _flow_list(v):
+    """`[a, 'b']` or a bare scalar -> ['a', 'b']; anything else (anchors, tags, maps) raises."""
+    v = v.strip()
+    if v.startswith("[") and v.endswith("]"):
+        items = [x.strip().strip("'\"") for x in v[1:-1].split(",") if x.strip()]
+    elif len(v) >= 2 and v[0] in "'\"" and v[-1] == v[0]:
+        items = [v[1:-1]]
+    elif re.fullmatch(r"[^\s&*!|>{}\[\]'\"#%@`][^\s{}\[\]]*", v):
+        items = [v]
+    else:
+        raise _push_unreadable(f"value {v[:40]!r}")
+    if any(x.startswith("!") or not x for x in items):
+        raise _push_unreadable(f"negated or empty pattern in {v[:40]!r}")
+    return items
+
+
 def cd_filters(workflow_text):
-    """({branches}, [paths], [paths-ignore]) of a workflow's `on: push:` trigger, from its text
-    (the few shapes the fleet uses); None when it has no push trigger."""
-    lines = workflow_text.splitlines()
-    try:
-        start = next(i for i, ln in enumerate(lines) if re.match(r"\s*push:\s*$", ln))
-    except StopIteration:
-        return None
-    ind = len(lines[start]) - len(lines[start].lstrip())
-    out, key = {"branches": [], "paths": [], "paths-ignore": []}, None
-    for ln in lines[start + 1:]:
-        if not ln.strip() or ln.strip().startswith("#"):
-            continue
-        if len(ln) - len(ln.lstrip()) <= ind:
+    """{branches, branches-ignore, paths, paths-ignore, tags, tags-ignore} of a workflow's
+    `on: push` trigger read from its text, or None when the workflow has no push trigger.
+    Shapes read: `on: push`, `on: [push, ...]`, `on:` as a list or a block whose `push:` is
+    empty, a flow map, or a block of the six filter keys (flow lists or `- item` lines). Any
+    other shape raises Stop: a push trigger this reader cannot read is never "no deploy"
+    (11.1-r1-10)."""
+    lines = []
+    for ln in workflow_text.splitlines():
+        if ln.lstrip().startswith("#"):
+            ln = ""
+        lines.append(re.sub(r"\s+#.*$", "", ln).rstrip())
+    on = next((i for i, ln in enumerate(lines) if re.match(r"""^(?:on|'on'|"on"|true):""", ln)), None)
+    if on is None:
+        raise _push_unreadable("no top-level on: key")
+    out = {k: [] for k in PUSH_KEYS}
+    inline = lines[on].split(":", 1)[1].strip()
+    if inline:
+        if inline.startswith("{"):
+            raise _push_unreadable("on: as a flow map")
+        return out if "push" in _flow_list(inline) else None
+    body = []
+    for ln in lines[on + 1:]:
+        if ln and not ln[0].isspace():
             break
-        m = re.match(r"\s*(branches|paths|paths-ignore):\s*(\[.*\])?\s*$", ln)
+        body.append(ln)
+    kids = [ln for ln in body if ln.strip()]
+    if kids and kids[0].lstrip().startswith("- "):
+        return out if "push" in [k.lstrip()[2:].strip().strip("'\"") for k in kids] else None
+    ind = lambda ln: len(ln) - len(ln.lstrip())  # noqa: E731
+    at = next((i for i, ln in enumerate(body) if re.match(r"""\s*(?:push|'push'|"push"):""", ln)), None)
+    if at is None:
+        return None
+    pind, v = ind(body[at]), body[at].split(":", 1)[1].strip()
+    if v.startswith("{") and v.endswith("}"):
+        for part in re.split(r",\s*(?![^\[]*\])", v[1:-1]):
+            if not part.strip():
+                continue
+            k, _, val = part.partition(":")
+            if k.strip() not in out:
+                raise _push_unreadable(f"push key {k.strip()!r}")
+            out[k.strip()] += _flow_list(val)
+        return out
+    if v not in ("", "null", "~"):
+        raise _push_unreadable(f"push: {v[:40]!r}")
+    key = None
+    for ln in body[at + 1:]:
+        if not ln.strip():
+            continue
+        if ind(ln) <= pind:
+            break
+        m = re.match(r"\s*([\w-]+):\s*(.*)$", ln)
         if m:
+            if m.group(1) not in out:
+                raise _push_unreadable(f"push key {m.group(1)!r}")
             key = m.group(1)
             if m.group(2):
-                out[key] += [x.strip().strip("'\"") for x in m.group(2)[1:-1].split(",") if x.strip()]
+                out[key] += _flow_list(m.group(2))
+                key = None
             continue
-        m = re.match(r"\s*-\s*['\"]?([^'\"]+)['\"]?\s*$", ln)
-        if m and key:
-            out[key].append(m.group(1))
-        elif re.match(r"\s*[\w-]+:", ln):
-            key = None
-    return set(out["branches"]), out["paths"], out["paths-ignore"]
+        m = re.match(r"\s*-\s+(.*)$", ln)
+        if not (m and key):
+            raise _push_unreadable(f"line {ln.strip()[:40]!r}")
+        out[key] += _flow_list(m.group(1))
+    return out
 
 
 def deploy_expected(filters, branch, files):
     """Does a push of `files` to `branch` trigger CD? filters is cd_filters() output."""
     if filters is None:
         return False
-    branches, paths, ignore = filters
-    if branches and not any(fnmatch.fnmatchcase(branch, b) for b in branches):
+    f = filters
+    if (f["tags"] or f["tags-ignore"]) and not (f["branches"] or f["branches-ignore"]):
+        return False  # a tag-only trigger never runs for a branch push
+    if f["branches"] and not any(fnmatch.fnmatchcase(branch, b) for b in f["branches"]):
         return False
-    if paths:
-        return any(_glob_rx(p).match(f) for f in files for p in paths)
-    if ignore:
-        return any(not any(_glob_rx(p).match(f) for p in ignore) for f in files)
+    if f["branches-ignore"] and any(fnmatch.fnmatchcase(branch, b) for b in f["branches-ignore"]):
+        return False
+    if f["paths"]:
+        return any(_glob_rx(p).match(x) for x in files for p in f["paths"])
+    if f["paths-ignore"]:
+        return any(not any(_glob_rx(p).match(x) for p in f["paths-ignore"]) for x in files)
     return bool(files)
 
 
 # ---------------------------------------------------------------- deploy proof (D45, D58)
 
 
-def judge_proof(obs, merge_sha, migrates):
-    """(ok, reason) for a serving-state observation:
-      {"flock": bool, "upstreams": [{"name", "port", "file_mtime", "worker_start", "image",
-       "healthy"}], "sync": "ok"|other|None}
+def judge_proof(obs, merge_sha, migrates, since=None):
+    """(ok, reason, code) for a serving-state observation:
+      {"flock": bool, "upstreams": [{"name", "port", "file_mtime", "worker_start", "images",
+       "healthy"}], "sync": "ok"|other|None, "sync_at": epoch|None}
     Proven only when read under the nginx-edit flock, every upstream's file is loaded (the
-    nginx worker started after the file's mtime), and its container runs the merge commit's
-    `sha-<7>` tag and is healthy; a migrating service also needs DEPLOY_STATE SYNC ok."""
+    oldest live nginx worker started after the file's mtime), and exactly one container behind
+    its port runs the merge commit's `sha-<7>` tag and is healthy; a migrating service also needs
+    DEPLOY_STATE SYNC ok, written after `since` (the merge's commit time — a SYNC=ok left by the
+    previous deploy is not this one's, 11.1-r1-12). code (11.1-r1-09) names what is missing:
+    flock | mid-swap | image | unhealthy | sync | none — the engine waits on every one until its
+    deadline and only then STOPs; `image` may also be a later deploy that superseded this one."""
     want = f"sha-{merge_sha[:7]}"
     if not obs or not obs.get("flock"):
-        return False, "serving state not read under the nginx-edit flock (a deploy is mid-swap)"
+        return False, "serving state not read under the nginx-edit flock (a deploy is mid-swap)", "flock"
     ups = obs.get("upstreams") or []
     if not ups:
-        return False, "no upstream read"
+        return False, "no upstream read", "none"
     for u in ups:
-        if not (u.get("worker_start") or 0) > (u.get("file_mtime") or 0):
-            return False, f"upstream {u.get('name')}: file newer than the nginx workers (not loaded — mid-swap)"
-        if not str(u.get("image") or "").split(":")[-1].startswith(want):
-            return False, f"upstream {u.get('name')} serves {u.get('image') or 'nothing'}, want {want} (rollback?)"
+        if u.get("worker_start") is None or u.get("file_mtime") is None or \
+                not u["worker_start"] > u["file_mtime"]:
+            return False, f"upstream {u.get('name')}: file newer than the live nginx workers (not loaded — mid-swap)", \
+                "mid-swap"
+        imgs = sorted(set(u.get("images") or ([u["image"]] if u.get("image") else [])))
+        if len(imgs) != 1 or not imgs[0].split(":")[-1].startswith(want):
+            return False, f"upstream {u.get('name')} serves {', '.join(imgs) or 'nothing'}, want {want} (rollback?)", \
+                "image"
         if not u.get("healthy"):
-            return False, f"upstream {u.get('name')} ({want}) fails its health check"
-    if migrates and obs.get("sync") != "ok":
-        return False, f"DEPLOY_STATE SYNC is {obs.get('sync') or 'unread'}, not ok (tenant migration sync)"
-    return True, f"{len(ups)} upstream(s) serve {want}, healthy"
+            return False, f"upstream {u.get('name')} ({want}) fails its health check", "unhealthy"
+    if migrates:
+        if obs.get("sync") != "ok":
+            return False, f"DEPLOY_STATE SYNC is {obs.get('sync') or 'unread'}, not ok (tenant migration sync)", "sync"
+        if since is not None and not (obs.get("sync_at") or 0) > since:
+            return False, "DEPLOY_STATE SYNC=ok predates this merge (the previous deploy's)", "sync"
+    return True, f"{len(ups)} upstream(s) serve {want}, healthy", ""
 
 
-# Runs on the host via SSM, under the deploy's shared flock. Prints one JSON object.
-HOST_SCRIPT = r"""
-exec 9>{lock}
-flock -w 120 9 || {{ echo '{{"flock": false}}'; exit 0; }}
-python3 - <<'PY'
-import glob, json, os, re, subprocess, urllib.request
+# Runs on the host via SSM, under the deploy's shared flock: `python3 - '<args json>'`. Pure
+# functions first so tests exec this text and call them (11.1-r1-03/08/11); main() prints one
+# JSON object. Process start is /proc/<pid>/stat starttime (field 22) + btime, never the
+# /proc/<pid> inode mtime; draining (`shutting down`) workers are not the serving config.
+HOST_PY = r"""
+import glob, json, os, re, subprocess, sys, urllib.request
+
+
+def ports_of(conf):
+    out = []
+    for ln in conf.splitlines():
+        ln = ln.split("#", 1)[0]
+        m = re.match(r"\s*server\s+(\S+):(\d+)(?=[\s;])([^;]*);", ln)
+        if m and not re.search(r"\b(down|backup)\b", m.group(3)):
+            out.append(int(m.group(2)))
+    return out
+
+
+def proc_start(stat, btime, hz):
+    return btime + int(stat.rsplit(")", 1)[1].split()[19]) / hz
+
+
+def serving_since(procs):
+    live = [start for cmd, start in procs.values() if "shutting down" not in cmd]
+    return min(live) if live else None
+
+
+def images_on(ps_lines, port):
+    out = []
+    for ln in ps_lines:
+        img, _, ports = ln.partition("|")
+        for mp in ports.split(","):
+            m = re.search(r":(\d+)->", mp)
+            if m and int(m.group(1)) == port and img not in out:
+                out.append(img)
+    return out
+
+
 def sh(c):
     return subprocess.run(c, shell=True, capture_output=True, text=True).stdout.strip()
-pid = sh("cat {pidfile}")
-workers = [int(p) for p in sh(f"pgrep -P {{pid}}").split()] if pid else []
-wstart = min((os.stat(f"/proc/{{w}}").st_mtime for w in workers), default=0)
-ps = sh("docker ps --format '{{{{.Image}}}}|{{{{.Ports}}}}'").splitlines()
-ups = []
-for f in glob.glob("{conf}"):
-    for port in re.findall(r"server\s+[\w.]+:(\d+)", open(f).read()):
-        img = next((l.split("|")[0] for l in ps if f":{{port}}->" in l), "")
-        if "{health}" == "grpc":
-            ok = subprocess.run(["grpc_health_probe", f"-addr=127.0.0.1:{{port}}"], capture_output=True).returncode == 0
-        else:
-            try:
-                ok = urllib.request.urlopen(f"http://127.0.0.1:{{port}}{health}", timeout=5).status == 200
-            except Exception:
-                ok = False
-        ups.append({{"name": f"{{os.path.basename(f)}}:{{port}}", "port": int(port), "file_mtime": os.stat(f).st_mtime,
-                    "worker_start": wstart, "image": img, "healthy": ok}})
-print(json.dumps({{"flock": True, "upstreams": ups}}))
-PY
+
+
+def read(path):
+    try:
+        with open(path) as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def main(a):
+    btime = int(re.search(r"^btime (\d+)", read("/proc/stat"), re.M).group(1))
+    hz = os.sysconf("SC_CLK_TCK")
+    pid = read(a["pidfile"]).strip()
+    procs = {}
+    for w in (sh(f"pgrep -P {pid}").split() if pid.isdigit() else []):
+        stat = read(f"/proc/{w}/stat")
+        if stat:
+            procs[w] = (read(f"/proc/{w}/cmdline").replace("\0", " "), proc_start(stat, btime, hz))
+    wstart = serving_since(procs)
+    ps = sh("docker ps --format '{{.Image}}|{{.Ports}}'").splitlines()
+    ups = []
+    for f in glob.glob(a["conf"]):
+        for port in ports_of(read(f)):
+            imgs = images_on(ps, port)
+            if a["health"] == "grpc":
+                ok = subprocess.run(["grpc_health_probe", f"-addr=127.0.0.1:{port}"],
+                                    capture_output=True).returncode == 0
+            else:
+                try:
+                    ok = urllib.request.urlopen(f"http://127.0.0.1:{port}{a['health']}", timeout=5).status == 200
+                except Exception:
+                    ok = False
+            ups.append({"name": f"{os.path.basename(f)}:{port}", "port": port, "file_mtime": os.stat(f).st_mtime,
+                        "worker_start": wstart, "images": imgs, "healthy": ok})
+    print(json.dumps({"flock": True, "upstreams": ups}))
+
+
+if __name__ == "__main__":
+    main(json.loads(sys.argv[1]))
+"""
+
+HOST_SCRIPT = """exec 9>__LOCK__
+flock -w 120 9 || { echo '{"flock": false}'; exit 0; }
+python3 - __ARGS__ <<'SHIP_PY'
+__PY__
+SHIP_PY
 """
 
 
@@ -459,9 +597,10 @@ class Host:
         host = (self.cfg.get("hosts") or {}).get(env)
         if not host:
             raise Stop(f"no deploy host for {env} in ship.toml [deploy.hosts]")
-        script = HOST_SCRIPT.format(lock=self.cfg.get("flock", "/var/lock/nginx-edit.lock"),
-                                    pidfile=self.cfg.get("nginx_pid", "/run/nginx.pid"),
-                                    conf=repo_cfg.get("upstream_conf", ""), health=repo_cfg.get("health", "/health"))
+        args = {"pidfile": self.cfg.get("nginx_pid", "/run/nginx.pid"), "conf": repo_cfg.get("upstream_conf", ""),
+                "health": repo_cfg.get("health", "/health")}
+        script = (HOST_SCRIPT.replace("__LOCK__", shlex.quote(self.cfg.get("flock", "/var/lock/nginx-edit.lock")))
+                  .replace("__ARGS__", shlex.quote(json.dumps(args))).replace("__PY__", HOST_PY.strip("\n")))
         rc, cid, err = sh(["aws", "ssm", "send-command", "--instance-ids", host, "--document-name",
                            "AWS-RunShellScript", "--parameters", json.dumps({"commands": [script]}),
                            "--query", "Command.CommandId", "--output", "text"])
@@ -478,18 +617,36 @@ class Host:
                         obs = json.loads(text.strip().splitlines()[-1])
                     except (ValueError, IndexError):
                         raise Stop(f"serving read on {host} returned no JSON ({status})") from None
-                    obs["sync"] = self.sync(env, repo_cfg)
+                    if not isinstance(obs, dict):
+                        raise Stop(f"serving read on {host} returned {text.strip()[-80:]!r} ({status})")
+                    obs["sync"], obs["sync_at"] = self.sync(env, repo_cfg)
                     return obs
         raise Stop(f"serving read on {host} did not finish")
 
     def sync(self, env, repo_cfg):
+        """(SYNC value lower-cased, parameter LastModifiedDate epoch) of DEPLOY_STATE, or
+        (None, None) unread — the judge ties the value to the merge by the date."""
         name = repo_cfg.get("sync_param")
         if not name:
-            return None
+            return None, None
         rc, out, _ = sh(["aws", "ssm", "get-parameter", "--name", name.format(env=env), "--query",
-                         "Parameter.Value", "--output", "text"])
-        m = re.search(r"SYNC=(\w+)", out) if rc == 0 else None
-        return m.group(1).lower() if m else None
+                         "Parameter.[Value,LastModifiedDate]", "--output", "json"])
+        try:
+            val, at = json.loads(out) if rc == 0 else (None, None)
+        except ValueError:
+            return None, None
+        m = re.search(r"SYNC=(\w+)", val or "")
+        return (m.group(1).lower() if m else None), _epoch(at)
+
+
+def _epoch(v):
+    if isinstance(v, (int, float)):
+        return float(v)
+    try:
+        import datetime
+        return datetime.datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
 # ---------------------------------------------------------------- GitHub

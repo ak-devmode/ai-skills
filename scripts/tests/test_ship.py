@@ -426,7 +426,7 @@ class Contain(Fixture):
         hot = git(w, "rev-parse", "HEAD")
         self.hotfix("svc", "staging", "a.txt", "line 3\n", "line 3 staging\n")  # conflicts with the pick only
         git(w, "merge", "-q", "--no-ff", "-X", "ours", "-m", "heal", hot)
-        ship.contain(sl.Git(w), "origin/staging", hot, "HEAD")  # pick lost under -X ours: excluded, no STOP
+        ship.contain(sl.Git(w), "origin/staging", hot, "HEAD", "origin/develop")  # pick lost under -X ours: excluded, no STOP
         self.assertIn("line 9 hot", open(os.path.join(w, "a.txt")).read())
 
 
@@ -665,7 +665,22 @@ class Locks(Fixture):
         self.assertIn("locked by run other", self.stop())
 
 
-class DeployProof(Fixture):
+class Clocked(Fixture):
+    """A fake monotonic clock for the engine's wait deadlines (each read advances 10 s)."""
+
+    def setUp(self):
+        super().setUp()
+        t = {"now": 0.0}
+
+        def clock():
+            t["now"] += 10
+            return t["now"]
+        p = mock.patch.object(ship.Engine, "clock", staticmethod(clock), create=True)
+        p.start()
+        self.addCleanup(p.stop)
+
+
+class DeployProof(Clocked):
     UP = {"name": "blue", "file_mtime": 10, "worker_start": 20, "image": "r/svc:sha-abcdef1", "healthy": True}
 
     def obs(self, **kw):
@@ -682,7 +697,7 @@ class DeployProof(Fixture):
                  "sync": (self.obs(sync="failed"), "SYNC"),
                  "no flock": ({"flock": False}, "flock")}
         for name, (o, why) in cases.items():
-            ok, reason = sl.judge_proof(o, "abcdef1234", migrates=True)
+            ok, reason, _ = sl.judge_proof(o, "abcdef1234", migrates=True)
             self.assertFalse(ok, name)
             self.assertIn(why, reason, name)
         self.assertTrue(sl.judge_proof(self.obs(sync=None), "abcdef1234", migrates=False)[0])
@@ -823,6 +838,187 @@ class TomlAndInit(Fixture):
         self.scope("s1", [("svc", 1)])
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
         self.assertIn("lacks ruleset-required build", self.stop())
+
+
+class FailClosed(Clocked):
+    """11.1 fix: every tri-state / unreadable read refuses (the path audit in HANDBACK-11.1-fix.md)."""
+
+    def cd_repo(self, wf="on:\n  push:\n    branches: [staging, main]\njobs: {}\n", files=None):
+        fs = {"a.txt": "".join(f"line {i}\n" for i in range(30)), ".github/workflows/cd.yml": wf}
+        fs.update(files or {})
+        self.repo("svc", fs)
+        self.config({"svc": 'cd_workflow = ".github/workflows/cd.yml"'})
+
+    def test_unreadable_branch_lock_stops_the_plan(self):  # r1-01
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        with mock.patch.object(ship.rules_lib, "branch_locked", return_value=(None, "HTTP 403")):
+            self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
+        self.assertIn("HTTP 403", self.stop())
+
+    def test_prod_gate_covers_a_scripted_repo(self):  # r1-02
+        self.repo("chat")
+        marker = os.path.join(self.t, "promoted")
+        script = os.path.join(self.t, "promote.sh")
+        with open(script, "w") as fh:
+            fh.write(f'#!/bin/sh\necho "$1" >> {marker}\n')
+        os.chmod(script, 0o755)
+        self.config({"chat": f'script = "{script}"'})
+        self.feature("chat", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("chat", 1)])
+        self.answer = None
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        self.assertIn("needs Alex's yes", self.stop())
+        self.assertEqual(open(marker).read().split(), ["staging"])
+
+    def test_kept_edits_failure_stops_containment_and_landed(self):  # r1-06
+        w = self.repo("svc")
+        m = self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        hot = self.hotfix("svc", "main", "a.txt", "line 25\n", "line 25 hot\n")
+        g = sl.Git(w)
+        g.fetch()
+        with mock.patch.object(ship.ll, "kept_edits", return_value=None):
+            with self.assertRaises(Stop):
+                ship.contain(g, "origin/staging", "origin/main", "origin/staging", "origin/develop")
+            with self.assertRaises(Stop):
+                ship.landed_state(g, {"pr": 1, "merge": m}, "origin/staging")
+        self.assertTrue(hot)
+
+    def test_merge_tree_failure_stops_containment(self):  # r1-06 (merge-tree)
+        w = self.repo("svc")
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        git(w, "fetch", "-q", "origin")
+        git(w, "checkout", "-q", "--detach", "origin/main")
+        git(w, "merge", "-q", "--no-ff", "-m", "merge develop into main", "origin/develop")
+        git(w, "push", "-q", "origin", "HEAD:refs/heads/main")
+
+        class Old(sl.Git):
+            def run(self, *args, **kw):
+                if args[:2] == ("merge-tree", "--write-tree"):
+                    return subprocess.CompletedProcess(args, 129, "", "usage: git merge-tree")
+                return super().run(*args, **kw)
+        g = Old(w)
+        g.fetch()
+        with self.assertRaises(Stop) as cm:
+            ship.contain(g, "origin/staging", "origin/main", "origin/main", "origin/develop")
+        self.assertIn("merge-tree", str(cm.exception))
+
+    def test_short_line_hotfix_dropped_by_heal_stops(self):  # r1-07
+        self.repo("svc", {"a.txt": "".join(f"line {i}\n" for i in range(30)), "n.txt": "x\n9,\ny\n"})
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        hot = self.hotfix("svc", "main", "n.txt", "9,\n", "10,\n", "main short hotfix")
+        self.hotfix("svc", "staging", "n.txt", "9,\n", "8,\n", "staging short fix")
+        self.assertEqual(self.run_to("main", "s1"), 1, self.out)
+        self.assertIn(f"heal would drop hotfix {hot[:10]}", self.stop())
+
+    def test_cd_filters_read_every_push_shape(self):  # r1-10
+        shapes = ["on: [push]\n", "on: push\n", "on:\n  push: {branches: [main]}\n",
+                  "on:\n  push: # deploy\n    branches: [main]\n", "on:\n  push:\n  workflow_dispatch:\n",
+                  "'on':\n  push:\n    branches: [main]\n"]
+        for wf in shapes:
+            f = sl.cd_filters(wf)
+            self.assertIsNotNone(f, wf)
+            self.assertTrue(sl.deploy_expected(f, "main", ["a.go"]), wf)
+        self.assertIsNone(sl.cd_filters("on:\n  pull_request:\n  workflow_dispatch:\n"))
+        with self.assertRaises(Stop):
+            sl.cd_filters("on:\n  push:\n    branches: !!seq [main]\n    tags: *x\n")
+
+    def test_missing_cd_workflow_file_stops(self):  # r1-10 sibling: unreadable workflow is not "n/a"
+        self.repo("svc")
+        self.config({"svc": 'cd_workflow = ".github/workflows/cd.yml"'})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("cd.yml", self.stop())
+
+    def test_required_contexts_refuses_an_unmodelled_entry(self):  # r1-13
+        self.gh.rules[("org/svc", "staging")] = (None, [{"type": "required_status_checks", "parameters": {
+            "strict_required_status_checks_policy": False,
+            "required_status_checks": [{"context": "ci", "integration_id": 1, "extra": True}]}}])
+        req, why = ship.rules_lib.required_contexts(self.gh.gh, "org/svc", "staging")
+        self.assertIsNone(req)
+        self.assertTrue(why)
+
+    def test_no_serving_read_after_cd_waits_then_stops(self):  # r1-34
+        self.cd_repo()
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        reads = {"n": 0}
+
+        def obs(env, rc):
+            reads["n"] += 1
+            return FakeHost.serving(FakeHost(self.gh), env, rc) if reads["n"] == 1 else None
+        self.host.obs = obs
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("deploy not proven within", self.stop())
+
+    def test_unhealthy_during_boot_waits_then_proves(self):  # r1-09
+        self.cd_repo()
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        reads = {"n": 0}
+
+        def obs(env, rc):
+            reads["n"] += 1
+            o = FakeHost.serving(FakeHost(self.gh), env, rc)
+            o["upstreams"][0]["healthy"] = reads["n"] != 2
+            return o
+        self.host.obs = obs
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertIn("staging svc #101 deploy ok", self.steps())
+
+    def test_superseded_deploy_is_not_a_rollback(self):  # r1-09
+        self.cd_repo()
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+
+        def later(slug, base, n):
+            if base == "staging" and n == 101:
+                self.hotfix("svc", "staging", "a.txt", "line 3\n", "line 3 later\n", "later deploy")
+        self.gh.on_merge = later
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertIn("staging svc #101 deploy ok", self.steps())
+
+    def test_stale_sync_is_not_proof(self):  # r1-12
+        up = dict(DeployProof.UP)
+        o = {"flock": True, "upstreams": [up], "sync": "ok", "sync_at": 100}
+        self.assertFalse(sl.judge_proof(o, "abcdef1234", True, since=200)[0])
+        self.assertTrue(sl.judge_proof(dict(o, sync_at=300), "abcdef1234", True, since=200)[0])
+        self.assertFalse(sl.judge_proof(dict(o, sync_at=None), "abcdef1234", True, since=200)[0])
+
+
+class HostRead(unittest.TestCase):
+    """The host-side reader (ship_lib.HOST_PY) as pure functions: r1-03, r1-08, r1-11."""
+
+    def setUp(self):
+        self.ns = {"__name__": "host"}
+        exec(sl.HOST_PY, self.ns)
+
+    def test_ports_skip_comments_down_and_backup(self):
+        conf = ("upstream x {\n  server 127.0.0.1:8001;\n  # server 127.0.0.1:8002;\n"
+                "  server 127.0.0.1:8003 down;\n  server 127.0.0.1:8004 backup;\n"
+                "  server 127.0.0.1:8005 max_fails=3; # was 8006\n}\n")
+        self.assertEqual(self.ns["ports_of"](conf), [8001, 8005])
+
+    def test_process_start_is_stat_starttime_not_proc_mtime(self):
+        stat = "4242 (nginx: worker (x)) S 1 " + " ".join(["0"] * 17) + " 500 0 0"
+        self.assertEqual(self.ns["proc_start"](stat, btime=1000, hz=100), 1005.0)
+
+    def test_draining_workers_are_ignored(self):
+        procs = {11: ("nginx: worker process is shutting down", 50.0), 12: ("nginx: worker process", 90.0),
+                 13: ("nginx: worker process", 95.0)}
+        self.assertEqual(self.ns["serving_since"](procs), 90.0)
+        self.assertIsNone(self.ns["serving_since"]({11: ("nginx: worker process is shutting down", 5.0)}))
+
+    def test_images_match_the_exact_host_port(self):
+        ps = ["r/a:sha-1111111|0.0.0.0:18001->80/tcp", "r/b:sha-2222222|0.0.0.0:8001->80/tcp, :::8001->80/tcp",
+              "r/c:sha-3333333|127.0.0.1:8001->81/tcp"]
+        self.assertEqual(self.ns["images_on"](ps, 8001), ["r/b:sha-2222222", "r/c:sha-3333333"])
+        self.assertEqual(self.ns["images_on"](ps, 1800), [])
 
 
 if __name__ == "__main__":

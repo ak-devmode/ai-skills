@@ -210,9 +210,11 @@ class Engine:
             base.run("worktree", "add", "-q", "--detach", wt, f"origin/{self.cfg['ladder'][0]}")
         return sl.Git(wt, self.cfg["push_timeout"])
 
+    clock = staticmethod(time.monotonic)
+
     def wait(self, key, what):
-        dl = self.deadline.setdefault(key, time.monotonic() + 60 * self.cfg["max_wait_minutes"])
-        if time.monotonic() > dl:
+        dl = self.deadline.setdefault(key, self.clock() + 60 * self.cfg["max_wait_minutes"])
+        if self.clock() > dl:
             raise Stop(f"{what} still pending after {self.cfg['max_wait_minutes']} min")
         return "wait"
 
@@ -468,8 +470,12 @@ class Engine:
     def deploys(self, g, lv, repo, a, b):
         """Does merging a..b into `lv` trigger CD (the workflow's push filters, D41)?"""
         wf = self.rc(repo).get("cd_workflow")
-        text = g.run("show", f"{b}:{wf}", check=False).stdout if wf else ""
-        return bool(wf and text and sl.deploy_expected(sl.cd_filters(text), lv, g.run("diff", "--name-only", a, b).split()))
+        if not wf:
+            return False
+        p = g.run("show", f"{b}:{wf}", check=False)
+        if p.returncode:  # configured but unreadable is never "no deploy" (11.1-r1-10)
+            raise Stop(f"{repo}: cd_workflow {wf} is not readable at {b[:10]} — fix ship.toml (ship.py init)")
+        return sl.deploy_expected(sl.cd_filters(p.stdout), lv, g.run("diff", "--name-only", a, b).split())
 
     def baseline(self, lv, repo, pr):
         """D58: read the serving state just before a deploying merge; a mid-swap host waits."""
@@ -501,15 +507,34 @@ class Engine:
         if st != "success":
             raise Stop(f"{repo} {lv} CD failed for {sha[:8]}")
         obs = self.host.serving(self.cfg["envs"].get(lv, lv), rc)
-        ok, why = sl.judge_proof(obs, sha, rc.get("migrates", False))
-        if not ok:
-            if not obs.get("flock") or "mid-swap" in why:
-                return self.wait(("deploy", lv, repo, sha), f"{repo} deploy proof ({why})")
-            self.emit(lv, repo, n, "deploy", "fail", ref=sha)
-            raise Stop(f"{repo} {lv} deploy not proven: {why}")
+        since = int(g.run("log", "-1", "--format=%ct", sha))
+        ok, why, code = sl.judge_proof(obs, sha, rc.get("migrates", False), since)
+        if not ok and code == "image":
+            later = self.superseded(g, obs, sha)
+            if later:
+                ok, why, code = sl.judge_proof(obs, later, rc.get("migrates", False), since)
+                why = f"superseded by {later[:8]}: {why}"
+        if not ok:  # every gap waits to its deadline, then STOPs (11.1-r1-09)
+            try:
+                return self.wait(("deploy", lv, repo, sha), f"{repo} {lv} deploy proof ({why})")
+            except Stop:
+                self.emit(lv, repo, n, "deploy", "fail", ref=sha)
+                raise Stop(f"{repo} {lv} deploy not proven within {self.cfg['max_wait_minutes']} min: {why}") from None
         self.journal(event="proof", repo=repo, level=lv, sha=sha, why=why)
         self.emit(lv, repo, n, "deploy", "ok", ref=sha)
         return "done"
+
+    @staticmethod
+    def superseded(g, obs, sha):
+        """The later commit every upstream serves when it descends from `sha` (a deploy that
+        followed this one), else None."""
+        tags = {i.split(":")[-1] for u in (obs or {}).get("upstreams") or []
+                for i in (u.get("images") or [u.get("image") or ""])}
+        if len(tags) != 1:
+            return None
+        m = re.fullmatch(r"sha-([0-9a-f]{7,40})", tags.pop())
+        c = g.tip(m.group(1)) if m else None
+        return c if c and c != sha and g.ok("merge-base", "--is-ancestor", sha, c) else None
 
     def heal(self, hi, lo, repo):
         """One downward edge: `merge -X ours origin/hi` into lo via a PR, hotfixes contained."""
@@ -535,7 +560,7 @@ class Engine:
                     g.run("merge", "--abort", check=False)
                     raise Stop(f"{repo} heal {hi} -> {lo} does not merge even with -X ours: "
                                f"{(p.stdout + p.stderr).strip()[:200]}")
-            contain(g, f"origin/{lo}", f"origin/{hi}", "HEAD")
+            contain(g, f"origin/{lo}", f"origin/{hi}", "HEAD", f"origin/{self.cfg['ladder'][0]}")
             ok, err = g.push(f"HEAD:refs/heads/{head}")
             if not ok:
                 raise Stop(f"push {repo} {head}: {err[:200]}")
@@ -551,6 +576,9 @@ class Engine:
         key = f"{self.cfg['envs'].get(lv, lv)} {repo} #0 script ok@{lv}"
         if key in self.seen:
             return "done"
+        if lv == self.cfg["ladder"][-1]:  # a script's prod promotion is a prod merge (11.1-r1-02)
+            self.prod_gate()
+        self.check_locks()
         rc, out, err = sl.sh([os.path.expanduser(self.rc(repo)["script"]), lv], timeout=7200)
         self.journal(event="script", repo=repo, level=lv, rc=rc, out=out[-4000:], err=err[-2000:])
         self.emit(lv, repo, 0, "script", "ok" if rc == 0 else "fail", ref=lv)
@@ -572,8 +600,10 @@ def landed_state(g, u, target):
     if g.run("log", target, "-F", f"--grep=cherry picked from commit {m}", "--format=%H", "-n1"):
         return "landed"
     ke = ll.kept_edits(g.path, f"{m}^1", m, target)
-    if ke is None or not ke[0]:
-        return "absent"
+    if ke is None:  # a git failure is never "absent" (11.1-r1-06)
+        raise Stop(f"#{u['pr']} ({m[:10]}): its edits could not be read against {target} (git failed)")
+    if not ke[0]:
+        return "absent"  # none kept, or no edit to prove: picking it is the safe side
     if not ke[1]:
         return "landed"
     raise Stop(f"#{u['pr']} ({m[:10]}) is partly on {target}: {len(ke[0])} of {len(ke[0]) + len(ke[1])} "
@@ -626,32 +656,43 @@ def find_scope(cfg, num):
     return None
 
 
-def contain(g, lower, higher, result):
+def contain(g, lower, higher, result, first):
     """D37/D54: every hotfix edit on `higher` not on `lower` survives in `result`'s tree.
-    Hotfixes: non-merge commits in lower..higher without a `-x` pick trailer, plus each merge's
+    Hotfixes: non-merge commits in lower..higher, except `-x` picks of a commit on `first` (the
+    ladder's first level, whose flow carries it), plus each merge's
     own resolution (its tree against git's automatic merge of its parents). Edits the higher
     tip itself no longer holds (a later revert) are not required."""
     base = g.run("merge-base", lower, higher)
     for c in g.run("rev-list", "--no-merges", f"{lower}..{higher}").split():
-        if sl.PICKED.search(g.run("log", "-1", "--format=%B", c)):
-            continue
+        src = sl.PICKED.search(g.run("log", "-1", "--format=%B", c))
+        if src and g.ok("merge-base", "--is-ancestor", src.group(1), first):
+            continue  # a pick of a develop commit: the ladder carries it (11.1-r1-29: only then)
         _check(g, f"{c}^", c, higher, result, c, base)
     for mc in g.run("rev-list", "--merges", f"{lower}..{higher}").split():
+        # rc 1 = the parents conflict: the tree carries marker blobs and the merge's resolution
+        # is judged against it, i.e. owed in full. Anything else (rc > 1, no tree — git < 2.38
+        # has no --write-tree) is unreadable and STOPs, never a skipped check (11.1-r1-06).
         p = g.run("merge-tree", "--write-tree", f"{mc}^1", f"{mc}^2", check=False)
-        auto = p.stdout.split()[0] if p.stdout.split() else None
-        if auto:
-            _check(g, auto, mc, higher, result, mc, base)
+        auto = p.stdout.split()[0] if p.returncode in (0, 1) and p.stdout.split() else None
+        if not auto:
+            raise Stop(f"git merge-tree --write-tree failed on {mc[:10]} (needs git >= 2.38): "
+                       f"{(p.stderr or p.stdout).strip()[:160]}")
+        _check(g, auto, mc, higher, result, mc, base)
 
 
 def _check(g, a, b, higher, result, c, base):
     """Lost in `result`, yet still on `higher` and not already on `base` (the edge's merge base):
     a reverted hotfix (gone from higher) or a revert restoring base content owes nothing."""
     ke = ll.kept_edits(g.path, a, b, result)
-    if ke is None or not ke[1]:
+    if ke is None:  # git failed: containment unproven is a STOP, not a pass (11.1-r1-06)
+        raise Stop(f"hotfix {c[:10]}: its edits could not be read against the heal result (git failed)")
+    if not ke[1]:
         return
     hk = ll.kept_edits(g.path, a, b, higher)
     bk = ll.kept_edits(g.path, a, b, base)
-    lost = ke[1] - (hk[1] if hk else set()) - (bk[0] if bk else set())
+    if hk is None or bk is None:
+        raise Stop(f"hotfix {c[:10]}: its edits could not be read against {higher} / the merge base (git failed)")
+    lost = ke[1] - hk[1] - bk[0]
     if lost:
         subj = g.run("log", "-1", "--format=%s", c)
         raise Stop(f"heal would drop hotfix {c[:10]} ({subj[:60]}): {len(lost)} edit(s) lost under -X ours — "
@@ -709,8 +750,12 @@ def make_plan(cfg, gh, spec, rows, gitf, out=None):
     plan = {"units": units, "pending": pending, "intent": intent, "hash": sl.intent_hash(intent), "repos": repos}
     levels = cfg["ladder"][1:cfg["ladder"].index(spec["to"]) + 1]
     for r in repos:
-        if gh_locked := [lv for lv in levels if rules_lib.branch_locked(gh.gh, cfg["repos"][r]["slug"], lv)[0]]:
-            raise Stop(f"{r}: branch {', '.join(gh_locked)} is locked — unlock it on GitHub first")
+        for lv in levels:
+            locked, why = rules_lib.branch_locked(gh.gh, cfg["repos"][r]["slug"], lv)
+            if locked is None:  # unreadable is never "not locked" (11.1-r1-01)
+                raise Stop(f"{r} {lv}: lock state unreadable ({why}) — fix gh access, then re-plan")
+            if locked:
+                raise Stop(f"{r}: branch {lv} is locked — unlock it on GitHub first")
         held, info = sl.lock_read(gitf(r))
         if held and info.get("run") != spec.get("run"):
             raise Stop(f"{r} is locked by run {info.get('run')} ({info.get('owner')} on {info.get('host')})")

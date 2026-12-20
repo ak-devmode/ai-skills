@@ -78,11 +78,30 @@ class KeptEdits(unittest.TestCase):
         tree = git(self.r, "rev-parse", f"{b}^{{tree}}")
         self.assertEqual(len(ll.kept_edits(self.r, self.base, b, tree)[1]), 0)
 
-    def test_nothing_significant_proves_nothing(self):
+    def test_short_and_punctuation_lines_are_edits(self):
+        # r1-07: D54 is every edit — `}` and `9,` count, not only lines with 3 word characters
         git(self.r, "checkout", "-q", "-b", "punct", self.base)
-        self.write("a.txt", open(os.path.join(self.r, "a.txt")).read() + "}\n\n")
+        self.write("a.txt", open(os.path.join(self.r, "a.txt")).read() + "}\n9,\n")
         b = self.commit("punct")
-        self.assertIsNone(ll.kept_edits(self.r, self.base, b, self.base))
+        kept, lost = ll.kept_edits(self.r, self.base, b, self.base)
+        self.assertEqual((len(kept), len(lost)), (0, 2))
+        self.assertEqual(len(ll.kept_edits(self.r, self.base, b, b)[1]), 0)
+
+    def test_mode_only_change_is_an_edit(self):
+        # r1-07: an exec-bit flip has no hunks but is an edit a heal can drop
+        git(self.r, "checkout", "-q", "-b", "mode", self.base)
+        git(self.r, "update-index", "--chmod=+x", "a.txt")
+        b = git(self.r, "commit", "-qm", "chmod") or git(self.r, "rev-parse", "HEAD")
+        b = git(self.r, "rev-parse", "HEAD")
+        self.assertEqual(ll.kept_edits(self.r, self.base, b, self.base)[1], {("a.txt", "mode", "100755")})
+        self.assertEqual(ll.kept_edits(self.r, self.base, b, b), ({("a.txt", "mode", "100755")}, set()))
+
+    def test_blank_only_change_is_empty_not_none(self):
+        # r1-06: "nothing to prove" is ((), ()), distinct from a git failure (None)
+        git(self.r, "checkout", "-q", "-b", "blank", self.base)
+        self.write("a.txt", open(os.path.join(self.r, "a.txt")).read() + "\n\n")
+        b = self.commit("blank")
+        self.assertEqual(ll.kept_edits(self.r, self.base, b, self.base), (set(), set()))
 
     def test_git_failure_is_none(self):
         self.assertIsNone(ll.kept_edits(self.r, self.base, "0" * 40, self.base))

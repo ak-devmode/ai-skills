@@ -8,6 +8,7 @@ tests hand in a fake). Pure reads; nothing here merges, and unreadable is never 
 required".
 """
 import json
+import re
 import urllib.parse
 
 INERT = {"SKIPPED", "NEUTRAL"}
@@ -223,11 +224,24 @@ def entry_ok(c, rollup=True):
 
 
 
+# Ruleset rule types that cannot require a status check; any other unmodelled type might.
+CHECKLESS_RULES = {"deletion", "non_fast_forward", "creation", "update", "required_linear_history",
+                   "required_signatures"}
+
+
 def required_contexts(gh, slug, base):
     """(sorted required check names, '') for `base` from classic protection and rulesets, or
-    (None, why) when unreadable — /ship's gating floor: a gating list never names fewer."""
-    req, _, why = protection(gh, slug, base, strict_ok=True)
-    return (None, why) if req is None else (sorted({c for c, _ in req}), "")
+    (None, why) when unreadable — /ship's gating floor: a gating list never names fewer. A
+    required-check entry or rule this reader does not model is unreadable, not "requires
+    nothing" (11.1-r1-13): its checks would otherwise drop out of the floor silently."""
+    req, outside, why = protection(gh, slug, base, strict_ok=True)
+    if req is None:
+        return None, why
+    hid = [o for o in outside if "required_status_checks" in o or "not the modelled shape" in o
+           or (re.fullmatch(r"ruleset (\S+)", o) and o.split()[1] not in CHECKLESS_RULES)]
+    if hid:
+        return None, "required checks not fully readable: " + "; ".join(hid[:3])
+    return sorted({c for c, _ in req}), ""
 
 
 def branch_locked(gh, slug, base):

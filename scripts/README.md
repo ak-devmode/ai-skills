@@ -326,8 +326,8 @@ Exit: 0 done · 1 STOP (or drift under `init --check`) · 2 usage. Runs journal 
 | `flake_signatures` | Regexes on a failed log that allow a rerun (max 2) |
 | `report_checks` | Check names that never gate |
 | `envs` | Level → host env name for deploy proof |
-| `deploy` | `hosts`, `upstream_conf`, `nginx_pid`, `health`, `flock` for the SSM proof |
-| `repos.<name>` | `slug`, `path`, `module`, `cd_workflow`, `migrates`, `gh_account`, `script`, `deploy_state` (production-deploy.sh's SSM prefix, `{env}` filled; a migrating service needs `<prefix>_SYNC` converged with `<prefix>_TAG` = the served image) |
+| `deploy` | `hosts` (env -> instance id), `nginx_pid`, `flock` (the nginx-edit lock), `region` (SSM region for the host's SYNC read) for the SSM proof |
+| `repos.<name>` | `slug`, `path`, `module`, `cd_workflow`, `migrates`, `gh_account`, `script`, `upstream_conf` (glob of the nginx files holding this repo's upstreams), `health` (`"/path"`, `"grpc"`, or a table `{upstream = "/path" or "grpc"}` — a table selects which upstreams are this repo's and probes each its own way), `deploy_state` (production-deploy.sh's SSM prefix, `{env}` filled) and `deploy_lock` (its per-service flock path). A migrating service needs both: `<prefix>_SYNC` converged with `<prefix>_TAG` = the served image, read on the host under `deploy_lock` |
 | `repos.<name>.levels.<lv>` | `gating = [...]` (explicit, never inferred at run time) or `ci = "none"` |
 
 Paths are relative to the docs repo; `~/.config/ship/local.toml` `[paths]` overrides them

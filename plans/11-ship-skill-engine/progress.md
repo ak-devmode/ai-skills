@@ -53,6 +53,9 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-20) Alex 65 A: `production-deploy.sh` writes one atomic completion record (tag + sync + epoch) and fails the deploy if the write fails — wellmed-infrastructure lane; /promote gates on it (closes r4-02).
 - (2026-12-20) Driver: 11.1 review cap raised past 3 (convergence 35→14→9); fresh review lineage for the rebuilt engine after round 4 (reviewer's recommendation).
 - (2026-12-20) Alex 66 A: 11.1 gets one more review round (r6, `9d972f2..HEAD`, the unreviewed r5 fixes) plus a read-only probe on backbone's real history: one fix landed as three unrelated squash PRs, #1148 develop / #1146 staging / #1147 main. Not SHIP → no round 7; the driver brings Alex an engine-surface assessment.
+- (2026-12-20) 11.1 r6: DO NOT SHIP (r6-01 approval not pinned to the judged SHA; r6-02 relative PACKET_OUTBOX); backbone probe correct (landed by containment, heal keeps the fix). All findings since r4 sit in `ship.py sources` + approval.
+- (2026-12-20) Alex 67 A: the engine stops merging source PRs into develop; the /promote skill runs the driver-merge CLI per OPEN source PR, then hands develop→staging→main to the engine. End state unchanged (one command, starts at branch→develop). `ship.py sources` deleted.
+- (2026-12-20) Alex 68 A: develop merges go through driver-merge as today, incl. its narrow `--admin` (self-review only block). 64 A's no-`--admin` now covers the engine's staging/main merges only. Skill name stays `/promote` (Alex confirmed).
 - (2026-12-20) 11.4: SHIP at review round 4 (0 findings); branch `concurrency/11-11.4` @ `dd54f67` fetched back to the MBA. `/verify 11.4` waits for 11.1 (finish-conditions.md lives on the 11.1 branch).
 
 ---

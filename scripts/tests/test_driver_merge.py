@@ -71,9 +71,10 @@ LIVE_CLASSIC = {"url": "u", "required_pull_request_reviews": {
 NOT_PROTECTED = (1, "Branch not protected (HTTP 404)")
 PENDING = [{"__typename": "CheckRun", "name": "ci", "status": "IN_PROGRESS"}]
 FAILED = [{"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "FAILURE"}]
-NEW_HEAD = "d" * 40  # the head update-branch makes
-PUSHED = "e" * 40  # a head someone pushes after update-branch (11.1-efix item 1)
-BASE_TIP = "9" * 40  # develop's tip as the branches API serves it
+# placeholders; a case with "behind" builds them as real commits (11.1-gfix item 1: the tree is checked)
+SHAS = {"new": "d" * 40,  # the head update-branch makes
+        "pushed": "e" * 40,  # a head someone pushes after update-branch (11.1-efix item 1)
+        "tip": "9" * 40}  # develop's tip as the branches API serves it
 SKIPPED = [{"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SKIPPED"},
            {"__typename": "StatusContext", "context": "x", "state": "NEUTRAL"}]
 
@@ -300,9 +301,16 @@ CASES = [
     # carrying nothing but base-side files; any other head refuses at once, whatever CI says
     *[(f"app: {why} after update -> refuse", {"state": "BLOCKED", "app": "installed", "behind": 1,
                                               "merge_only": True, "pushed": pushed},
-       1, {"merged": False, "approved": True, "updated": True, "says": "after the gate judged"})
-      for why, pushed in [("commit pushed atop", "atop"), ("unrelated head", "replace"),
-                          ("merge carrying PR-side content", "smuggle"), ("second parent off the base", "offbase")]],
+       1, {"merged": False, "approved": True, "updated": True, "says": "after the gate judged",
+           "why": f"re-run driver-merge ({says}"})
+      for why, pushed, says in [("commit pushed atop", "atop", "not a merge"), ("unrelated head", "replace", "not a merge"),
+                                ("merge carrying PR-side content", "smuggle", "its content is not the merge"),
+                                ("second parent off the base", "offbase", "its second parent"),
+                                # 11.1-gfix item 1 — verify run 3's probe: parents [judged, base] plus an extra
+                                # CI-definition edit inside a file the base also changed (same filenames)
+                                ("merge with an extra edit in a base-changed file", "content", "its content is not the merge"),
+                                ("conflicting merge resolved by hand", "conflict", "merging the judged head with"),
+                                ("head not fetchable", "unfetchable", "its commits could not be fetched")]],
     ("app: config missing on an org -> refuse, never --admin", {"state": "BLOCKED", "owner_type": "Organization"},
      1, {"merged": False, "says": "never falls back to --admin"}),
     ("app: config missing, owner unreadable -> refuse", {"state": "BLOCKED", "owner_type": None},
@@ -355,16 +363,47 @@ class DriverMergeTest(unittest.TestCase):
             recs.append({"record": "acceptance", "by": "Alex (standing policy)"})
         with open(os.path.join(scope, "artifacts", "review-10.3.jsonl"), "w") as f:
             f.write("".join(json.dumps(r) + "\n" for r in recs))
+        self.shas = dict(SHAS)
+        if o.get("behind"):  # update-branch's world as real commits: update_result merges them locally
+            pushed = o.get("pushed")
+            git(repo, "checkout", "-q", "develop")
+            commit(repo, ".github/workflows/ci.yml", "on: push\n", "base: ci")
+            tip = commit(repo, ".github/workflows/ci.yml", "on: push\njobs: {}\n", "base moves")
+            if pushed == "conflict":
+                tip = commit(repo, "app/a.go", "w\n", "base edits the PR's file")
+            git(repo, "checkout", "-q", "--detach", head)
+            if pushed == "conflict":  # a merge commit GitHub's update-branch could not have made
+                new = git(repo, "commit-tree", f"{head}^{{tree}}", "-p", head, "-p", tip, "-m", "hand merge")
+            else:
+                git(repo, "merge", "-q", "--no-edit", tip)
+                new = git(repo, "rev-parse", "HEAD")
+            p = new
+            if pushed == "atop":
+                p = commit(repo, "app/late.go", "l\n", "pushed atop")
+            elif pushed == "replace":
+                git(repo, "checkout", "-q", "--detach", base)
+                p = commit(repo, "app/other.go", "o\n", "unrelated")
+            elif pushed == "smuggle":
+                p = commit(repo, "app/evil.go", "e\n", "smuggled")
+                p = git(repo, "commit-tree", f"{p}^{{tree}}", "-p", head, "-p", tip, "-m", "merge + PR-side file")
+            elif pushed == "content":
+                p = commit(repo, ".github/workflows/ci.yml", "on: push\njobs: {evil: {}}\n", "extra CI edit")
+                p = git(repo, "commit-tree", f"{p}^{{tree}}", "-p", head, "-p", tip, "-m", "merge + CI edit")
+            elif pushed == "unfetchable":
+                p = "e" * 40
+            git(repo, "checkout", "-q", "feature/x")
+            self.shas = {"new": new, "pushed": p, "tip": tip}
         if o.get("lane_ahead"):  # the checkout holds a commit the PR head lacks
             commit(repo, "app/c.go", "c\n", "unpushed fix")
         return repo, scope, base, head
 
-    def fake_gh(self, o, base, head, calls):
+    def fake_gh(self, o, base, head, calls, repo=None):
         pr = {"number": 7, "state": "OPEN", "isDraft": o.get("draft", False), "baseRefName": o.get("base", "develop"),
               "headRefName": "feature/x", "baseRefOid": base, "headRefOid": head,
               "mergeStateStatus": o.get("state", "CLEAN"), "reviewDecision": o.get("review", "REVIEW_REQUIRED"), "url": "u", "statusCheckRollup": o.get("checks", GREEN)}
 
         now = {"head": head, "wait": list(o.get("wait", [GREEN]))}
+        NEW_HEAD, PUSHED, BASE_TIP = self.shas["new"], self.shas["pushed"], self.shas["tip"]
 
         def gh(*args):
             calls.append(args)
@@ -388,11 +427,11 @@ class DriverMergeTest(unittest.TestCase):
                     return (0, json.dumps({"login": "Owner", "type": t}), "") if t else (1, "", "HTTP 502")
                 if "/compare/" in path:
                     rng = path.rsplit("/compare/", 1)[1]
-                    if rng == f"{head}...{now['head']}":  # what the head adds over the judged head
-                        extra = [{"filename": "app/evil.go"}] if o.get("pushed") == "smuggle" else []
-                        return 0, json.dumps({"files": [{"filename": "README2.md"}] + extra}), ""
-                    if rng == f"{head}...{BASE_TIP}":  # what the base changed since the fork
-                        return 0, json.dumps({"files": [{"filename": "README2.md"}]}), ""
+                    if rng.startswith(f"{head}...") and o.get("behind"):  # files changed, from the real commits
+                        r = subprocess.run(["git", "-C", repo, "diff", "--name-only", rng], capture_output=True, text=True)
+                        if r.returncode:
+                            return 1, "", "HTTP 404: No common ancestor"
+                        return 0, json.dumps({"files": [{"filename": f} for f in r.stdout.split()]}), ""
                     if rng.endswith(f"...{BASE_TIP}"):  # is the second parent on the base?
                         on = o.get("pushed") != "offbase"
                         return 0, json.dumps({"status": "ahead" if on else "diverged", "behind_by": 0 if on else 1}), ""
@@ -461,13 +500,15 @@ class DriverMergeTest(unittest.TestCase):
             return 0, "{}", ""
 
         def fake_sh(cmd, cwd=None, timeout=120):
+            if cmd[:1] == ["git"] and "fetch" in cmd:
+                return 1, "", "fatal: Could not read from remote repository."
             if dm.VERDICT_GATE not in cmd:
                 return real_sh(cmd, cwd=cwd, timeout=timeout)
             gates.append(cmd)
             grc, gdoc = o.get("gate", (0, {"verdict": "pass", "marker": ""}))
             return grc, gdoc if isinstance(gdoc, str) else json.dumps(gdoc) + "\n", ""
         with mock.patch.dict(os.environ, env, clear=True), \
-                mock.patch.object(dm, "gh", self.fake_gh(o, base, head, calls)), \
+                mock.patch.object(dm, "gh", self.fake_gh(o, base, head, calls, repo)), \
                 mock.patch.object(dm, "sh", fake_sh), mock.patch.object(dm, "APP_DIR", app_dir), \
                 mock.patch.object(dm, "CHECK_POLL", 0), mock.patch.object(dm, "CHECK_WAIT", 2), mock.patch.object(dm, "gh_as", gh_as), \
                 mock.patch.object(dm.app_lib, "installation", installation), \
@@ -512,10 +553,12 @@ class DriverMergeTest(unittest.TestCase):
                 if updates:
                     self.assertTrue(any(str(x).startswith("expected_head_sha=") for x in updates[0]), updates)
                     if want["merged"]:
-                        self.assertIn(NEW_HEAD, merges[0])
+                        self.assertIn(self.shas["new"], merges[0])
                 self.assertTrue(all("--auto" not in c for c in calls), "auto-merge must never be set")
                 if want.get("says"):
                     self.assertIn(want["says"], out)
+                if want.get("why"):
+                    self.assertIn(want["why"], out)
                 if want.get("no_gh"):
                     self.assertEqual(calls, [])
                 if want["merged"]:

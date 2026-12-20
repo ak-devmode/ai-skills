@@ -744,14 +744,14 @@ def evaluate(a):
     return rows, facts
 
 
-COMPARE_FILE_CAP = 300  # GitHub's compare lists at most 300 files; a full list cannot be proven
-
-
-def update_result(slug, base, judged, head):
-    """11.1-efix item 1 — is `head` update-branch's own result for `judged`? (ok, why). Only a merge
-    commit whose first parent is the judged head, whose second parent is the base tip (or an
-    ancestor of it, both read from the API), and whose diff against the judged head touches only
-    files the base changed since the fork. Anything else carries content no gate judged."""
+def update_result(repo, slug, n, base, judged, head):
+    """11.1-efix item 1 / 11.1-gfix item 1 — is `head` update-branch's own result for `judged`?
+    (ok, why). Only a merge commit whose first parent is the judged head, whose second parent is
+    the base tip (or an ancestor of it, both read from the API), and whose TREE is exactly the
+    tree of merging the judged head with that second parent — computed locally with
+    `git merge-tree --write-tree` after fetching what is missing. Comparing filenames let an extra
+    edit inside a base-modified file through (verify run 3). A conflict, a fetch failure or any
+    other tree refuses: that head carries content no gate judged."""
     c, why = gh_json(f"repos/{slug}/commits/{head}")
     parents = [p.get("sha") for p in (c or {}).get("parents") or [] if isinstance(p, dict)] \
         if isinstance(c, dict) else None
@@ -769,21 +769,23 @@ def update_result(slug, base, judged, head):
         if not (isinstance(cmp, dict) and cmp.get("status") in ("ahead", "identical") and cmp.get("behind_by") == 0):
             return False, f"its second parent {str(side)[:12]} is not on {base}" + (f" ({why})" if why else "")
 
-    def files(rng):
-        doc, why = gh_json(f"repos/{slug}/compare/{rng}")
-        fs = doc.get("files") if isinstance(doc, dict) else None
-        if not isinstance(fs, list) or any(not isinstance(f, dict) or not isinstance(f.get("filename"), str) for f in fs):
-            return None, why or "no file list"
-        return {f["filename"] for f in fs}, ("" if len(fs) < COMPARE_FILE_CAP else "file list truncated")
-    added, why = files(f"{judged}...{head}")
-    if added is None or why:
-        return False, f"what it adds over the judged head is unreadable ({why})"
-    based, why = files(f"{judged}...{side}")
-    if based is None:
-        return False, f"what {base} changed is unreadable ({why})"
-    extra = sorted(added - based)
-    if extra:
-        return False, f"it changes {len(extra)} file(s) {base} did not: {', '.join(extra[:4])}"
+    def missing():
+        return [s for s in (judged, side, head) if git(repo, "cat-file", "-e", f"{s}^{{commit}}")[0]]
+    if missing():
+        rc, _, err = git(repo, "fetch", "--quiet", "--no-tags", "origin", f"pull/{n}/head", base)
+        if rc:
+            return False, f"its commits could not be fetched ({first_err(err, rc)})"
+        if missing():
+            return False, f"{', '.join(s[:12] for s in missing())} not fetchable"
+    rc, out, err = git(repo, "merge-tree", "--write-tree", judged, side)
+    if rc == 1:
+        return False, f"merging the judged head with {side[:12]} conflicts — its resolution was never judged"
+    want = out.split()[0] if not rc and out.split() else ""
+    if not want:
+        return False, f"the merge of the judged head with {side[:12]} is uncomputable ({first_err(err, rc)})"
+    rc, out, err = git(repo, "rev-parse", "--verify", "--quiet", f"{head}^{{tree}}")
+    if rc or out.strip() != want:
+        return False, f"its content is not the merge of the judged head with {base} {side[:12]}"
     return True, ""
 
 
@@ -832,7 +834,7 @@ def app_clear(a, facts):
         head = doc.get("headRefOid")
         if isinstance(head, str) and head and head != judged:
             if head != proven:
-                ok, why = update_result(slug, facts["base"], judged, head)
+                ok, why = update_result(a.repo, slug, n, facts["base"], judged, head)
                 if not ok:
                     return False, (f"head moved to {head[:12]} after the gate judged {judged[:12]} — "
                                    f"re-run driver-merge ({why})")

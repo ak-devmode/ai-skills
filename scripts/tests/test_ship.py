@@ -1459,12 +1459,21 @@ class Robust(Clocked):
             sl.prblock_parse(bad)
 
 
+def host_ns():
+    """ship_lib.HOST_PY as a namespace. It runs on the Linux hosts; on a test machine without the
+    Linux-only CLOCK_BOOTTIME (macOS) boot_epoch is stubbed, so every other host function still runs."""
+    ns = {"__name__": "host"}
+    exec(sl.HOST_PY, ns)
+    if not hasattr(time, "CLOCK_BOOTTIME"):
+        ns["boot_epoch"] = lambda: time.time() - time.monotonic()
+    return ns
+
+
 class HostRead(unittest.TestCase):
     """The host-side reader (ship_lib.HOST_PY) as pure functions: r1-03, r1-08, r1-11."""
 
     def setUp(self):
-        self.ns = {"__name__": "host"}
-        exec(sl.HOST_PY, self.ns)
+        self.ns = host_ns()
 
     def test_unreadable_upstream_conf_aborts_the_read(self):  # r2-05
         d = tempfile.mkdtemp()
@@ -1476,6 +1485,7 @@ class HostRead(unittest.TestCase):
         with self.assertRaises(OSError):
             self.ns["main"]({"pidfile": "/nonexistent", "conf": os.path.join(d, "*.conf"), "health": "/h"})
 
+    @unittest.skipUnless(hasattr(time, "CLOCK_BOOTTIME"), "Linux-only boot clock; the hosts are Linux")
     def test_boot_epoch_keeps_the_fraction(self):  # r2-07
         b = self.ns["boot_epoch"]()
         self.assertLess(abs(b - (time.time() - time.clock_gettime(time.CLOCK_BOOTTIME))), 0.5)
@@ -1632,8 +1642,7 @@ class CompletionRecord(unittest.TestCase):
         self.assertIn("deploy_state", str(cm.exception))
 
     def test_host_reads_the_record_in_one_call(self):
-        ns = {"__name__": "host"}
-        exec(sl.HOST_PY, ns)
+        ns = host_ns()
         calls = []
 
         class P:
@@ -1659,8 +1668,7 @@ class Round3Upstreams(unittest.TestCase):
     """r3-03 / r3-08: every server directive parses or the read aborts; health per upstream."""
 
     def setUp(self):
-        self.ns = {"__name__": "host"}
-        exec(sl.HOST_PY, self.ns)
+        self.ns = host_ns()
 
     def servers(self, conf, default="upstream-svc.conf"):
         return self.ns["servers_of"](conf, default)

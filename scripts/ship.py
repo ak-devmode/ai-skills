@@ -509,7 +509,7 @@ class Engine:
         is never printed; no reviewer configured is a clean STOP."""
         rc, n, head = self.rc(repo), pr["number"], pr["headRefOid"]
         if (lv, repo, n, head) not in self.approved:
-            token = sl.reviewer_token(self.cfg.get("reviewer") or {})
+            token = sl.reviewer_token(self.cfg.get("reviewer") or {}, rc["slug"])
             self.check_locks()
             ok, err = self.gh.approve(rc["slug"], n, token)
             if not ok:

@@ -568,11 +568,13 @@ class Gates(Fixture):
     # D64: no --admin, ever. A review-only bot identity approves; GitHub enforces checks + freshness.
     def blocked_on_review(self, token="tok-S3CRET"):
         self.gh.mstate[("org/svc", 101)] = "BLOCKED"
+        app_dir = tempfile.mkdtemp()  # empty: the real reviewer_token STOPs on the missing app.json
+        with open(self.cfg, "a") as fh:
+            fh.write(f'[reviewer]\napp_dir = "{app_dir}"\n')
         if token is not None:
-            with open(self.cfg, "a") as fh:
-                fh.write('[reviewer]\ntoken_env = "SHIP_REVIEWER_TOKEN"\n')
-            os.environ["SHIP_REVIEWER_TOKEN"] = token
-            self.addCleanup(os.environ.pop, "SHIP_REVIEWER_TOKEN", None)
+            p = mock.patch.object(sl, "reviewer_token", lambda cfg, slug: token)
+            p.start()
+            self.addCleanup(p.stop)
 
     def test_review_required_is_approved_by_the_reviewer_identity_never_admin(self):
         self.blocked_on_review()
@@ -587,10 +589,14 @@ class Gates(Fixture):
         self.assertIn("no reviewer identity", self.stop())
         self.assertFalse([c for c in self.gh.calls if c[0] in ("approve", "merge")])
 
-    def test_empty_reviewer_token_stops_cleanly(self):
-        self.blocked_on_review(token="")
-        self.assertEqual(self.run_to("staging", "s1"), 1)
-        self.assertIn("is empty", self.stop())
+    def test_reviewer_identity_failure_stops_before_any_merge(self):
+        self.blocked_on_review(token=None)
+        def boom(cfg, slug):
+            raise sl.Stop("reviewer identity: the promote App is not installed on org (HTTP 404) — install it there")
+        with mock.patch.object(sl, "reviewer_token", boom):
+            self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("not installed on org", self.stop())
+        self.assertFalse([c for c in self.gh.calls if c[0] in ("approve", "merge")])
 
     def test_failed_approval_stops_and_never_prints_the_token(self):
         self.blocked_on_review()
@@ -1658,3 +1664,110 @@ class Round3Upstreams(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewerApp(unittest.TestCase):
+    """D64 reviewer identity contract: app.json metadata, a PEM key (keychain on darwin, app.pem
+    mode 600 elsewhere), the installation looked up per org with the App JWT, an in-memory
+    installation token scoped to one repo — never printed, never --admin."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.keydir = tempfile.mkdtemp()
+        cls.key = os.path.join(cls.keydir, "k.pem")
+        subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048",
+                        "-out", cls.key], check=True, capture_output=True)
+        subprocess.run(["openssl", "pkey", "-in", cls.key, "-pubout", "-out", cls.key + ".pub"],
+                       check=True, capture_output=True)
+        cls.pem = open(cls.key).read()
+
+    def setUp(self):
+        sl._TOKENS.clear()
+        self.dir = tempfile.mkdtemp()
+        self.cfg = {"app_dir": self.dir}
+        self.calls = []
+
+    def app(self, meta=None, pem=True, mode=0o600):
+        with open(os.path.join(self.dir, "app.json"), "w") as fh:
+            json.dump(meta or {"app_id": 4242, "slug": "promote-reviewer", "owner": "org"}, fh)
+        if pem:
+            path = os.path.join(self.dir, "app.pem")
+            with open(path, "w") as fh:
+                fh.write(self.pem)
+            os.chmod(path, mode)
+
+    def http(self, inst=(200, {"id": 77}), tok=(201, {"token": "ghs_" + "T" * 36, "expires_at": "2099-01-01T00:00:00Z"})):
+        def fake(method, url, bearer, body=None):
+            self.calls.append((method, url, bearer, body))
+            return inst if method == "GET" else tok
+        return fake
+
+    def stop(self, **kw):
+        with self.assertRaises(sl.Stop) as cm:
+            sl.reviewer_token(self.cfg, "org/svc", platform="linux", **kw)
+        return str(cm.exception)
+
+    def test_missing_app_json_stops_with_a_setup_hint(self):
+        msg = self.stop(http=self.http())
+        self.assertIn("app.json", msg)
+        self.assertIn("never falls back to --admin", msg)
+        self.assertEqual(self.calls, [])
+
+    def test_missing_key_stops(self):
+        self.app(pem=False)
+        self.assertIn("no GitHub App private key", self.stop(http=self.http()))
+
+    def test_group_readable_key_is_refused(self):
+        self.app(mode=0o640)
+        self.assertIn("must be mode 600", self.stop(http=self.http()))
+        self.assertEqual(self.calls, [])
+
+    def test_mints_a_repo_scoped_installation_token_with_a_valid_app_jwt(self):
+        self.app()
+        tok = sl.reviewer_token(self.cfg, "org/svc", platform="linux", http=self.http())
+        self.assertEqual(tok, "ghs_" + "T" * 36)
+        (m1, u1, jwt, _), (m2, u2, jwt2, body) = self.calls
+        self.assertEqual((m1, u1), ("GET", "https://api.github.com/orgs/org/installation"))
+        self.assertEqual((m2, u2), ("POST", "https://api.github.com/app/installations/77/access_tokens"))
+        self.assertEqual(body, {"repositories": ["svc"], "permissions": {"pull_requests": "write"}})
+        self.assertEqual(jwt, jwt2)
+        import base64
+        h, p, sig = jwt.split(".")
+        pad = lambda x: base64.urlsafe_b64decode(x + "=" * (-len(x) % 4))
+        claims = json.loads(pad(p))
+        self.assertEqual(claims["iss"], "4242")
+        self.assertLessEqual(claims["exp"] - claims["iat"], 600)
+        with tempfile.NamedTemporaryFile() as d, tempfile.NamedTemporaryFile() as s:
+            d.write(f"{h}.{p}".encode()); d.flush(); s.write(pad(sig)); s.flush()
+            v = subprocess.run(["openssl", "dgst", "-sha256", "-verify", self.key + ".pub", "-signature", s.name,
+                                d.name], capture_output=True, text=True)
+        self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
+        # cached in memory: a second call makes no request
+        sl.reviewer_token(self.cfg, "org/svc", platform="linux", http=self.http())
+        self.assertEqual(len(self.calls), 2)
+
+    def test_app_not_installed_on_the_org_stops(self):
+        self.app()
+        self.assertIn("not installed on org", self.stop(http=self.http(inst=(404, {"message": "Not Found"}))))
+
+    def test_token_refusal_stops_without_echoing_secrets(self):
+        self.app()
+        msg = self.stop(http=self.http(tok=(422, {"message": "bad ghs_" + "X" * 36})))
+        self.assertIn("HTTP 422", msg)
+        self.assertNotIn("X" * 36, msg)
+        self.assertNotIn("PRIVATE KEY", msg)
+        self.assertNotIn(self.calls[0][2], msg)  # the JWT
+
+    def test_darwin_reads_the_keychain_and_decodes_hex(self):
+        self.app(pem=False)
+        seen = {}
+        real = sl.sh
+        def fake(cmd, timeout=300, env=None):
+            if cmd[0] == "security":
+                seen["cmd"] = cmd
+                return 0, self.pem.encode().hex() + "\n", ""
+            return real(cmd, timeout, env)
+        with mock.patch.object(sl, "sh", fake):
+            tok = sl.reviewer_token(self.cfg, "org/svc", platform="darwin", http=self.http())
+        self.assertTrue(tok.startswith("ghs_"))
+        self.assertEqual(seen["cmd"][1:6], ["find-generic-password", "-s", "promote-github-app", "-a", "promote"])

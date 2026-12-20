@@ -773,23 +773,113 @@ def sh(cmd, timeout=300, env=None):
     return p.returncode, p.stdout, p.stderr
 
 
-def reviewer_token(cfg):
-    """D64: the review-only bot's token from `[reviewer] token_env` (an env var name) or
-    `token_cmd` (a keychain read, e.g. `secret-tool lookup service ship-reviewer`). Never
-    printed; missing or empty is a STOP naming the setup step."""
-    tok, where = "", ""
-    if cfg.get("token_env"):
-        where = f"env {cfg['token_env']}"
-        tok = os.environ.get(cfg["token_env"], "")
-    elif cfg.get("token_cmd"):
-        where = "token_cmd"
-        rc, out, _ = sh(shlex.split(cfg["token_cmd"]), timeout=30)
-        tok = out.strip() if rc == 0 else ""
-    if not tok:
-        raise Stop("no reviewer identity: set [reviewer] token_env or token_cmd in ship.toml to the review-only "
-                   "bot's token" + (f" ({where} is empty)" if where else "") + " — the bot account is a setup step; "
-                   "/ship never merges with --admin")
-    return tok
+APP_DIR = os.path.expanduser("~/.config/promote")
+KEYCHAIN = ("promote-github-app", "promote")  # (service, account) on darwin
+_TOKENS = {}  # (app_dir, slug) -> (token, expires_epoch); in memory only, never on disk
+
+
+def _b64url(data):
+    import base64
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _github_http(method, url, bearer, body=None):
+    """(status, json) from api.github.com. The bearer rides in a header, never argv or a log."""
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Authorization": f"Bearer {bearer}", "Accept": "application/vnd.github+json",
+                                          "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "promote-engine"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except ValueError:
+            return e.code, {}
+    except (OSError, ValueError) as e:
+        return 0, {"message": type(e).__name__}
+
+
+def _app_key(app_dir, platform):
+    """The App's PEM private key: the macOS keychain (service promote-github-app, account promote)
+    on darwin, else `<app_dir>/app.pem`, which must be mode 600."""
+    if platform == "darwin":
+        rc, out, _ = sh(["security", "find-generic-password", "-s", KEYCHAIN[0], "-a", KEYCHAIN[1], "-w"], timeout=30)
+        pem = out.strip() if rc == 0 else ""
+        if re.fullmatch(r"(?:[0-9a-fA-F]{2})+", pem):  # `security -w` hex-encodes a multi-line secret
+            pem = bytes.fromhex(pem).decode("utf-8", "replace")
+        where = f"keychain service {KEYCHAIN[0]} account {KEYCHAIN[1]}"
+    else:
+        path = os.path.join(app_dir, "app.pem")
+        where = path
+        try:
+            if os.stat(path).st_mode & 0o077:
+                raise Stop(f"reviewer identity: {path} must be mode 600 (chmod 600 {path})")
+            with open(path) as fh:
+                pem = fh.read()
+        except OSError:
+            pem = ""
+    if "PRIVATE KEY-----" not in pem:
+        raise Stop(f"reviewer identity: no GitHub App private key in {where} — install the promote App's key "
+                   "(a setup step); /promote never falls back to --admin")
+    return pem
+
+
+def _app_jwt(app_id, pem, now):
+    """RS256 App JWT signed by openssl with the key on stdin, so the key never touches disk or argv."""
+    head = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+    body = _b64url(json.dumps({"iat": int(now) - 60, "exp": int(now) + 540, "iss": str(app_id)}).encode())
+    signing = f"{head}.{body}".encode()
+    with tempfile.NamedTemporaryFile() as data:
+        data.write(signing)
+        data.flush()
+        try:
+            p = subprocess.run(["openssl", "dgst", "-sha256", "-binary", "-sign", "/dev/stdin", data.name],
+                               input=pem.encode(), capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise Stop(f"reviewer identity: openssl could not sign the App JWT ({type(e).__name__})")
+    if p.returncode or not p.stdout:
+        raise Stop("reviewer identity: openssl could not sign the App JWT with the configured key")
+    return f"{head}.{body}.{_b64url(p.stdout)}"
+
+
+def reviewer_token(cfg, slug, platform=None, http=None, now=None):
+    """D64: a short-lived installation token for the review-only GitHub App, scoped to one repo
+    and pull_requests:write. Metadata in `<app_dir>/app.json` (app_id, slug, owner; app_dir
+    defaults to ~/.config/promote, `[reviewer] app_dir` overrides); the installation id is looked
+    up per org with the App JWT (`GET /orgs/{org}/installation`), never stored. Tokens live in
+    memory only and never reach a message; anything missing is a STOP, never --admin."""
+    app_dir = os.path.expanduser(cfg.get("app_dir") or APP_DIR)
+    platform, http, now = platform or sys.platform, http or _github_http, now or time.time()
+    hit = _TOKENS.get((app_dir, slug))
+    if hit and hit[1] - now > 300:
+        return hit[0]
+    try:
+        with open(os.path.join(app_dir, "app.json")) as fh:
+            meta = json.load(fh)
+        app_id = meta["app_id"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Stop(f"no reviewer identity: {app_dir}/app.json (app_id, slug, owner) is missing or unreadable — "
+                   "the promote GitHub App is a setup step; /promote never falls back to --admin")
+    org, repo = slug.split("/", 1)
+    jwt = _app_jwt(app_id, _app_key(app_dir, platform), now)
+    st, inst = http("GET", f"https://api.github.com/orgs/{org}/installation", jwt)
+    if st != 200 or not isinstance(inst, dict) or not inst.get("id"):
+        raise Stop(f"reviewer identity: the promote App is not installed on {org} (HTTP {st}) — install it there")
+    st, tok = http("POST", f"https://api.github.com/app/installations/{int(inst['id'])}/access_tokens", jwt,
+                   {"repositories": [repo], "permissions": {"pull_requests": "write"}})
+    token = tok.get("token") if isinstance(tok, dict) else None
+    if st != 201 or not token:
+        msg = clip(redact(str((tok or {}).get("message", ""))), 120) if isinstance(tok, dict) else ""
+        raise Stop(f"reviewer identity: no installation token for {slug} (HTTP {st}{': ' + msg if msg else ''})")
+    exp = now + 3000
+    with contextlib.suppress(Exception):
+        import calendar
+        exp = calendar.timegm(time.strptime(tok["expires_at"], "%Y-%m-%dT%H:%M:%SZ"))
+    _TOKENS[(app_dir, slug)] = (token, exp)
+    return token
 
 
 def load_driver_merge():

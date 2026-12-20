@@ -274,6 +274,22 @@ def arrival(path, a, b, target="HEAD"):
     return None
 
 
+def kept_edits(path, a, b, x):
+    """Strict preservation (scope 11 D53/D54): (kept, lost) — the significant edits of the change
+    a..b that tree-ish x holds, and the ones it lacks (keys as `_undone` gives them) — or None
+    when git fails or the change has no significant edit (nothing to prove). Every edit counts:
+    this is not `arrival`'s majority rule, and x is read as a tree, not by ancestry, so a heal's
+    result or a target tip is judged by what it holds. Callers decide on `lost` alone: empty =
+    preserved, all = absent, anything between = a partial match."""
+    change = hunks(path, a, b)
+    if change is None:
+        return None
+    files = sorted(set(change[0]) | change[1])
+    every = _undone(path, b, a, change, files) if files else None
+    if not every:
+        return None
+    lost = _undone(path, b, x, change, files)
+    return None if lost is None else (every - lost, every & lost)
 
 
 def _trunk_lines(path, mb, target):

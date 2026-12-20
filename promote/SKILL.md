@@ -1,0 +1,101 @@
+---
+name: promote
+version: 0.1.0
+description: |
+  Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
+  heal the ladder back down, and prove every deploy on the serving colour. The engine
+  (`scripts/ship.py`) does all of it; this skill sets it up, launches it in a visible herdr
+  pane, relays its one-line events, and diagnoses any STOP. Named promote because Claude Code
+  reserves /ship as a built-in.
+
+  Use when asked to "promote scope 11", "ship these scopes to staging", "promote to prod",
+  "/promote", "resume the promotion", or "set up ship.toml". Not for feature -> develop
+  merges on their own (driver-merge) or a single hotfix.
+allowed-tools:
+  - Bash
+  - Read
+  - Grep
+---
+
+# /promote — scope promotion through the ship engine
+
+## 1. What the engine owns
+
+`scripts/ship.py` is the whole promotion: a reconcile loop that observes git, the PRs and
+the serving host, then takes one action at a time. Never re-implement a step here — no hand
+cherry-picks, no `gh pr merge`, no deploy checks by eye. Every decision (what to pick, when
+CI is green, whether `--admin` is allowed, whether a deploy is proven, whether a heal drops a
+hotfix) is the engine's, and its STOP reason is the diagnosis to start from.
+
+Prod is gated in the engine, not here: before any `main` merge it asks for `yes` on its own
+TTY, bound to the plan's intent hash (scopes, PRs, repos, migrations). Alex types it in the
+engine's pane. Never answer it for Alex, never pipe `yes` into it, never run `run` headless.
+
+## 2. Setup — once per project
+
+2.1 The project's docs repo holds `ship.toml` (Kalpa: `kalpa-docs/ship.toml`, PMG:
+`pmg-docs/ship.toml`). If it is missing or the repos changed, write or heal it:
+
+```
+python3 ~/Projects/ai-skills/scripts/ship.py init --docs <docs-repo> --project <name> <repo-path>...
+```
+
+`init` reports each drift as a `drift …` line and never removes a gating check or a tier.
+`--check` reports without writing. Show Alex the drift lines; a new gating list or tier is his
+to approve before the first run.
+
+2.2 Each scope's `progress.md` needs its PR block (written by `/plan` through
+`ship.py prblock add`). A scope without one STOPs with candidate `prblock add` commands —
+show them, let Alex confirm which PRs belong, then run the confirmed ones.
+
+## 3. Run
+
+3.1 Plan first, inline — it is read-only:
+
+```
+python3 ~/Projects/ai-skills/scripts/ship.py plan --config <docs>/ship.toml --to <staging|main> <scope>...
+```
+
+Relay the `plan …` lines: picks and already-landed PRs per level and repo, tiers, the intent
+hash, migrations. A plan STOP (prerequisite closure, partial landing, tier/go.mod mismatch,
+locked branch, held lock) is diagnosed per §4 before anything runs.
+
+3.2 Launch the run in a visible pane — the prod question needs a TTY Alex can type into:
+
+```
+PANE=$(~/Projects/ai-skills/scripts/herdr-pane.sh helper)
+herdr pane run "$PANE" "python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to <level> <scope>..."
+herdr pane wait-output "$PANE" --regex '^(DONE|STOP) ' --timeout 7200000
+herdr pane read "$PANE" --lines 60
+```
+
+Flags: `--fast` drops the per-tier deploy waits; `--whole-tip` promotes the lower branch's
+whole tip instead of picks. Pass them only when Alex asks.
+
+3.3 Relay the engine's event lines as they are, one per step:
+`<env> <repo> #<pr> <step> ok|fail|n/a` (steps: pick, ci, rerun, update, merge, cd, deploy,
+backmerge, script). Do not summarise them into prose. When the prod prompt appears, tell Alex
+to answer it in pane `$PANE`, then wait again.
+
+3.4 Resume is the same command shape: `ship.py resume <run>` in the same pane. The engine
+re-observes the world, so a resume after a crash or a STOP never repeats a done action.
+
+## 4. Diagnose a STOP
+
+Quote the STOP line, name the cause in one sentence, and give the one fix. The usual ones:
+
+| STOP says | Fix |
+|---|---|
+| `needs #N … add scope S` | Add scope S to the run, or ship it first |
+| `partly on <level>` | A PR landed by hand in part; Alex resolves the diff, then resume |
+| `heal would drop hotfix <sha>` | Merge that edge by hand keeping the hotfix, then resume |
+| `gating check(s) failed` | Read the failed run's log; fix on develop, re-plan |
+| `lacks ruleset-required …` | Re-run `ship.py init` and approve the grown gating list |
+| `locked by run …` | Wait, resume it on its host, or `ship.py unlock --config … --force` (Alex's call) |
+| `push … hung` | Unlock the 1Password SSH agent, then resume |
+| `gh is logged in as …` | `gh auth switch -u <account>`, then resume |
+| `deploy not proven: … rollback` | The host did not take the merge; check CD and the host before resuming |
+| `intent … changed` | The scopes' PRs changed since the plan; re-plan and confirm again |
+
+Never break a lock, edit a branch, or re-run with different flags to get past a STOP without
+Alex saying so.

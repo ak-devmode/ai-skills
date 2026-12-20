@@ -953,6 +953,33 @@ class DeployProof(Clocked):
         self.assertIn("staging svc #101 deploy fail", self.steps())
         self.assertEqual(len(reads), 2, "no polling until the deadline")
 
+    def test_missing_record_stops_even_when_the_image_is_old(self):  # verify 11.1 deploy-proof-serving-colour
+        o = self.obs(sync=None, up={"image": "r/svc:sha-0000000"})
+        self.assertEqual(sl.judge_proof(o, "abcdef1234", migrates=True)[::2], (False, "record"))
+        o = self.obs(up={"image": "r/svc:sha-0000000"}, complete="not json")
+        self.assertEqual(sl.judge_proof(o, "abcdef1234", migrates=True)[::2], (False, "record"))
+        self.assertEqual(sl.judge_proof(self.obs(up={"image": "r/svc:sha-0000000"}), "abcdef1234", True)[2], "image")
+        self.repo("svc", {"a.txt": "".join(f"line {i}\n" for i in range(30)),
+                          ".github/workflows/cd.yml": "on:\n  push:\n    branches: [staging, main]\njobs: {}\n"})
+        self.config({"svc": 'cd_workflow = ".github/workflows/cd.yml"\nmigrates = true'})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        real = self.host.serving
+        reads = []
+
+        def serving(env, rc):  # before the merge: the honest baseline; after CD: old image, no record
+            o = real(env, rc)
+            reads.append(1)
+            if len(reads) == 1:
+                return o
+            return dict(o, complete=None, complete_err="ParameterNotFound",
+                        upstreams=[dict(u, image="r/svc:sha-0000000") for u in o["upstreams"]])
+        self.host.serving = serving
+        self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
+        self.assertIn("completion record", self.stop())
+        self.assertIn("staging svc #101 deploy fail", self.steps())
+        self.assertEqual(len(reads), 2, "an absent record STOPs at once, never polls on the old image")
+
     def test_deploy_proof_paths_ignore_change_is_deploy_na(self):
         self.cd_repo()
         self.feature("svc", 1, [("docs/x.md", "", "doc\n")])

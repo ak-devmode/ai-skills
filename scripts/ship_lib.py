@@ -525,6 +525,7 @@ def judge_proof(obs, merge_sha, migrates):
     that write fails, so one read binds the sync result to the deploy that produced it — `sync`
     `converged` and `tag` the served image. An absent or malformed record is code `record`,
     which the engine STOPs on at once: no wait makes a deploy that never writes one prove itself.
+    It is checked right after the flock, before any upstream: an old image must not turn it into a wait.
     code (11.1-r1-09) names what is missing:
     flock | mid-swap | image | unhealthy | sync | record | none — every one but `record` waits
     until its deadline and only then STOPs; `image` may also be a later deploy that superseded
@@ -532,6 +533,21 @@ def judge_proof(obs, merge_sha, migrates):
     want = f"sha-{merge_sha[:7]}"
     if not obs or not obs.get("flock"):
         return False, "serving state not read under the nginx-edit flock (a deploy is mid-swap)", "flock"
+    rec = None
+    if migrates:  # first: an absent record STOPs even while an old image is served (verify 11.1)
+        raw = obs.get("complete")
+        if raw is None:
+            return False, (f"no deploy completion record ({clip(obs.get('complete_err') or 'absent', 120)}) — "
+                           "production-deploy.sh must write <deploy_state>_COMPLETE (D65)"), "record"
+        try:
+            rec = json.loads(raw)
+            ok = isinstance(rec, dict) and isinstance(rec.get("tag"), str) and rec["tag"] and \
+                isinstance(rec.get("sync"), str) and isinstance(rec.get("epoch"), int) and \
+                not isinstance(rec.get("epoch"), bool)
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            return False, "deploy completion record is not {tag, sync, epoch} JSON (D65)", "record"
     ups = obs.get("upstreams") or []
     if not ups:
         return False, "no upstream read", "none"
@@ -547,19 +563,6 @@ def judge_proof(obs, merge_sha, migrates):
         if not u.get("healthy"):
             return False, f"upstream {u.get('name')} ({want}) fails its health check", "unhealthy"
     if migrates:
-        raw = obs.get("complete")
-        if raw is None:
-            return False, (f"no deploy completion record ({clip(obs.get('complete_err') or 'absent', 120)}) — "
-                           "production-deploy.sh must write <deploy_state>_COMPLETE (D65)"), "record"
-        try:
-            rec = json.loads(raw)
-            ok = isinstance(rec, dict) and isinstance(rec.get("tag"), str) and rec["tag"] and \
-                isinstance(rec.get("sync"), str) and isinstance(rec.get("epoch"), int) and \
-                not isinstance(rec.get("epoch"), bool)
-        except (TypeError, ValueError):
-            ok = False
-        if not ok:
-            return False, "deploy completion record is not {tag, sync, epoch} JSON (D65)", "record"
         if rec["sync"] != "converged":
             return False, f"deploy completion record sync is {clip(rec['sync'], 40)}, not converged (tenant migration sync)", \
                 "sync"

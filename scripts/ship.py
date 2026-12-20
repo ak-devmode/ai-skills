@@ -1,0 +1,986 @@
+#!/usr/bin/env python3
+"""ship.py — promote exactly a list of scopes' PRs develop -> staging -> main (scope 11).
+
+Approach: a reconcile loop (D51). Each tick observes the world — git refs (fetched), the PRs
+on GitHub found by their head branch, the serving state of a host — decides the one next
+action for a unit (a repo at a level), and takes it. Nothing is trusted from the journal but
+what was printed and which deploys were proven; so a run killed after any action and before
+recording it re-observes and continues without doing it twice. One mechanism per level
+(D38/D46): pick each of develop's PR merge commits the scopes name (`-m 1`, one commit per PR,
+message lists the PR's commits, D36) onto a `ship/<run>/<level>` branch off the level, PR it,
+wait on the gating checks ship.toml names (D52; a known flake reruns <= 2), merge with a merge
+commit (`--admin` only for a missing self-approval, via rules_lib), prove the deploy on the
+serving colour (D45/D58), then converge every downward edge top-down with `merge -X ours`
+heals whose hotfix edits must survive on the result tree (D37/D54/D55). A main merge needs
+Alex's `yes` on this process's TTY for the plan's intent hash (D42). A lock commit at
+refs/ship/lock in every touched repo (alphabetical) holds the run (D59).
+
+Usage:
+  ship.py init --docs DIR --project NAME [--org ORG] [--gh-account LOGIN] REPO_PATH... [--check]
+  ship.py plan  --config FILE --to LEVEL [--fast] [--whole-tip] SCOPE...
+  ship.py run   --config FILE --to LEVEL [--fast] [--whole-tip] SCOPE...
+  ship.py resume RUN
+  ship.py prblock add|set|show PROGRESS.md [--repo R --pr N --unit U --title T | --level L --value V]
+  ship.py unlock --config FILE --force [REPO...]
+Output: run prints one line per step: `<env> <repo> #<pr> <step> ok|fail|n/a` (step: pick, ci,
+  rerun, update, merge, cd, deploy, backmerge, script), then `DONE <run>` or
+  `STOP <run>: <reason> — then: ship.py resume <run>`.
+Exit:   0 done / plan ok · 1 STOP · 2 usage
+State:  $SHIP_HOME (default ~/.cache/ship): runs/<run>/{run.json,journal.jsonl,prod-token}, wt/<run>/<repo>.
+"""
+import argparse
+import contextlib
+import glob
+import json
+import os
+import re
+import secrets
+import socket
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import landed_lib as ll  # noqa: E402
+import rules_lib  # noqa: E402
+import ship_lib as sl  # noqa: E402
+from ship_lib import Stop  # noqa: E402
+
+MERGE_OK = {"CLEAN", "HAS_HOOKS", "UNSTABLE"}
+GREEN = {"SUCCESS", "SKIPPED", "NEUTRAL"}
+PENDING = {"PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING", "REQUESTED", ""}
+DEFAULTS = {"ladder": ["develop", "staging", "main"], "flake_signatures": [], "report_checks": [], "tiers": [],
+            "plans": "plans", "lock_hours": 12, "poll_seconds": 30, "max_wait_minutes": 90, "push_timeout": 120,
+            "envs": {}, "go_module_prefix": "", "repos": {}, "deploy": {}}
+HEADER = ("# ship.toml — /ship config (scope 11). Written by `ship.py init`; hand edits survive:\n"
+          "# init adds what the live repos show and never removes a gate or a tier (D43).\n")
+
+
+def home():
+    return os.path.expanduser(os.environ.get("SHIP_HOME") or "~/.cache/ship")
+
+
+# ---------------------------------------------------------------- config
+
+
+def load_config(path):
+    with open(path) as fh:
+        cfg = sl.toml_loads(fh.read())
+    for k, v in DEFAULTS.items():
+        cfg.setdefault(k, v)
+    local = os.path.expanduser("~/.config/ship/local.toml")
+    over = sl.toml_loads(open(local).read()).get("paths", {}) if os.path.exists(local) else {}
+    base = os.path.dirname(os.path.abspath(path))
+    for name, rc in cfg["repos"].items():
+        rc["path"] = os.path.normpath(os.path.join(base, os.path.expanduser(over.get(name, rc.get("path", name)))))
+        rc.setdefault("levels", {})
+    cfg["_path"], cfg["_docs"] = os.path.abspath(path), base
+    return cfg
+
+
+def tier_of(cfg, repo):
+    return next((i for i, t in enumerate(cfg["tiers"]) if repo in t), len(cfg["tiers"]))
+
+
+def gating(cfg, repo, level):
+    """The gating check names for `repo` at `level`, or None when the level has no CI."""
+    lv = cfg["repos"][repo]["levels"].get(level, {})
+    if lv.get("ci") == "none":
+        return None
+    return [c for c in lv.get("gating", []) if c not in cfg["report_checks"]]
+
+
+def validate(cfg, gh, repos):
+    """STOP when a gating list names fewer checks than the level's rulesets require, a report
+    check gates, or a level has CI but no gating list (D43/D52)."""
+    for r in repos:
+        rc = cfg["repos"][r]
+        for lv in cfg["ladder"]:
+            spec = rc["levels"].get(lv, {})
+            bad = set(spec.get("gating", [])) & set(cfg["report_checks"])
+            if bad:
+                raise Stop(f"{r} {lv}: report check(s) {', '.join(sorted(bad))} listed as gating")
+            if spec.get("ci") != "none" and not spec.get("gating") and not rc.get("script"):
+                raise Stop(f"{r} {lv}: CI level with an empty gating list — name the checks or set ci = \"none\"")
+            req, why = rules_lib.required_contexts(gh.gh, rc["slug"], lv)
+            if req is None:
+                raise Stop(f"{r} {lv}: rulesets unreadable ({why})")
+            short = sorted(set(req) - set(spec.get("gating", [])))
+            if short:
+                raise Stop(f"{r} {lv}: gating list lacks ruleset-required {', '.join(short)} — run ship.py init")
+
+
+# ---------------------------------------------------------------- scopes -> PRs
+
+
+def progress_file(cfg, scope):
+    if os.path.isfile(scope):
+        return os.path.abspath(scope)
+    if os.path.isdir(scope):
+        return os.path.join(os.path.abspath(scope), "progress.md")
+    hits = sorted(glob.glob(os.path.join(cfg["_docs"], cfg["plans"], f"{scope}*", "progress.md")))
+    hits = [h for h in hits if os.path.basename(os.path.dirname(h)) in (scope,) or
+            re.match(re.escape(scope) + r"(-|$)", os.path.basename(os.path.dirname(h)))]
+    if len(hits) != 1:
+        raise Stop(f"scope {scope!r}: {'no' if not hits else len(hits)} progress.md under {cfg['plans']}/")
+    return hits[0]
+
+
+def scope_rows(cfg, gh, scopes):
+    """[(scope, progress path, row)] from each scope's PR block. A scope with none STOPs with
+    candidate PRs and the commands that write its block (the fallback, Alex confirms)."""
+    out = []
+    for s in scopes:
+        p = progress_file(cfg, s)
+        parsed = sl.prblock_parse(open(p).read())
+        if not parsed:
+            name = os.path.basename(os.path.dirname(p))
+            cands = []
+            for r, rc in sorted(cfg["repos"].items()):
+                for c in gh.pr_search(rc["slug"], name.split("-")[0]) or []:
+                    if c.get("baseRefName") == cfg["ladder"][0]:
+                        cands.append(f"ship.py prblock add {p} --repo {r} --pr {c['number']} --unit ? "
+                                     f"--title {json.dumps(c['title'])}")
+            raise Stop(f"scope {name} has no PR block — confirm its PRs and write them:\n  " +
+                       ("\n  ".join(cands) or "(no candidate PRs found; add rows by hand with ship.py prblock add)"))
+        for row in parsed[1]:
+            if row["repo"] not in cfg["repos"]:
+                raise Stop(f"scope {s}: PR block names repo {row['repo']}, not in ship.toml")
+            out.append((os.path.basename(os.path.dirname(p)), p, row))
+    return out
+
+
+def intent_of(plan_rows, migrations):
+    prs = {}
+    for scope, _, row in plan_rows:
+        prs.setdefault(row["repo"], []).append(row["pr"])
+    return {"scopes": sorted({s for s, _, _ in plan_rows}), "prs": prs, "migrations": migrations}
+
+
+# ---------------------------------------------------------------- engine
+
+
+class Engine:
+    def __init__(self, cfg, run, gh, host, ask=None, out=print, sleep=time.sleep):
+        self.cfg, self.run_id, self.gh, self.host = cfg, run["run"], gh, host
+        self.spec, self.ask, self.out, self.sleep = run, ask or tty_ask, out, sleep
+        self.dir = os.path.join(home(), "runs", self.run_id)
+        os.makedirs(self.dir, exist_ok=True)
+        self.jpath = os.path.join(self.dir, "journal.jsonl")
+        self.seen = set()
+        self.locks = {}
+        self.deadline = {}
+        self.rows = []
+        if os.path.exists(self.jpath):
+            for ln in open(self.jpath):
+                e = json.loads(ln)
+                if "line" in e:
+                    self.seen.add(e["key"])
+
+    # -- output + journal
+    def journal(self, **e):
+        e["t"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        with open(self.jpath, "a") as fh:
+            fh.write(json.dumps(e) + "\n")
+
+    def emit(self, level, repo, pr, step, status, ref=""):
+        line = f"{self.cfg['envs'].get(level, level)} {repo} #{pr} {step} {status}"
+        key = f"{line}@{ref}"
+        if key not in self.seen:
+            self.seen.add(key)
+            self.journal(key=key, line=line, level=level, repo=repo, pr=pr, step=step, status=status, ref=ref)
+            self.out(line)
+
+    def proven(self, level, repo, sha):
+        return any(k.endswith(f"@{sha}") and f" {repo} " in k and (" deploy ok" in k or " deploy n/a" in k)
+                   and k.startswith(f"{self.cfg['envs'].get(level, level)} ") for k in self.seen)
+
+    # -- helpers
+    def rc(self, repo):
+        return self.cfg["repos"][repo]
+
+    def git(self, repo):
+        """The run's own worktree of the repo (never the user's checkout)."""
+        wt = os.path.join(home(), "wt", self.run_id, repo)
+        if not os.path.isdir(wt):
+            base = sl.Git(self.rc(repo)["path"])
+            base.run("fetch", "-q", "origin")
+            os.makedirs(os.path.dirname(wt), exist_ok=True)
+            base.run("worktree", "add", "-q", "--detach", wt, f"origin/{self.cfg['ladder'][0]}")
+        return sl.Git(wt, self.cfg["push_timeout"])
+
+    def wait(self, key, what):
+        dl = self.deadline.setdefault(key, time.monotonic() + 60 * self.cfg["max_wait_minutes"])
+        if time.monotonic() > dl:
+            raise Stop(f"{what} still pending after {self.cfg['max_wait_minutes']} min")
+        return "wait"
+
+    def repos(self):
+        rs = sorted({row["repo"] for _, _, row in self.rows})
+        return sorted(rs, key=lambda r: (tier_of(self.cfg, r), r))
+
+    # -- run
+    def run(self):
+        try:
+            self.journal(event="start", host=socket.gethostname())
+            self.rows = scope_rows(self.cfg, self.gh, self.spec["scopes"])
+            for r in sorted({row["repo"] for _, _, row in self.rows}):
+                self.preflight(r)
+                self.locks[r] = sl.lock_take(self.git(r), self.run_id, self.spec["owner"], self.cfg["lock_hours"])
+            self.develop_merges()
+            self.plan = make_plan(self.cfg, self.gh, self.spec, self.rows, self.git)
+            if self.plan["hash"] != self.spec["hash"]:
+                raise Stop("intent (scopes, PRs, repos, migrations) changed since the plan — re-plan with ship.py plan")
+            levels = self.cfg["ladder"][1:self.cfg["ladder"].index(self.spec["to"]) + 1]
+            for lv in levels:
+                self.level(lv)
+                self.publish(lv)
+            self.converge()
+            for r, oid in sorted(self.locks.items()):
+                sl.lock_release(self.git(r), oid)
+            self.journal(event="done")
+            self.out(f"DONE {self.run_id}")
+            return 0
+        except Stop as e:
+            self.journal(event="stop", reason=str(e))
+            self.out(f"STOP {self.run_id}: {e} — then: ship.py resume {self.run_id}")
+            return 1
+
+    def preflight(self, repo):
+        want = self.rc(repo).get("gh_account") or self.cfg.get("gh_account")
+        if want:
+            got = self.gh.login()
+            if got != want:
+                raise Stop(f"gh is logged in as {got or 'nobody'}, {repo} needs {want} — gh auth switch -u {want}")
+
+    def check_locks(self):
+        """Tip re-check before a mutation: every lock is still this run's."""
+        for r, oid in self.locks.items():
+            held, info = sl.lock_read(self.git(r))
+            if held != oid:
+                raise Stop(f"lock on {r} is no longer this run's (now {info and info.get('run')}) — another run took over")
+
+    def develop_merges(self):
+        first = self.cfg["ladder"][0]
+        for scope, path, row in self.rows:
+            rc = self.rc(row["repo"])
+            pr = self.gh.pr_view(rc["slug"], row["pr"])
+            if pr["state"] == "MERGED":
+                continue
+            if pr["state"] != "OPEN" or pr["baseRefName"] != first:
+                raise Stop(f"{row['repo']} #{row['pr']} is {pr['state']} on {pr['baseRefName']} — fix the PR block")
+            ok, why = self.gh.develop_merge(rc["path"], row["pr"], os.path.dirname(path), row["unit"])
+            self.emit(first, row["repo"], row["pr"], "merge", "ok" if ok else "fail")
+            if not ok:
+                raise Stop(f"driver-merge refused {row['repo']} #{row['pr']}: {why}")
+
+    def level(self, lv):
+        groups = [[r for r in self.repos() if tier_of(self.cfg, r) == t]
+                  for t in sorted({tier_of(self.cfg, r) for r in self.repos()})]
+        if self.spec.get("fast"):
+            groups = [self.repos()]
+        for g in groups:
+            g = [r for r in g if lv in self.cfg["ladder"] and lv in self.rc(r)["levels"]]
+            while True:
+                states = [self.unit(lv, r) for r in g]
+                if all(s == "done" for s in states):
+                    break
+                self.sleep(self.cfg["poll_seconds"])
+
+    def converge(self):
+        lad = self.cfg["ladder"]
+        for i in range(len(lad) - 1, 0, -1):
+            hi, lo = lad[i], lad[i - 1]
+            rs = [r for r in self.repos() if hi in self.rc(r)["levels"] and lo in self.rc(r)["levels"]]
+            while True:
+                states = [self.heal(hi, lo, r) for r in rs]
+                if all(s == "done" for s in states):
+                    break
+                self.sleep(self.cfg["poll_seconds"])
+
+    def publish(self, lv):
+        """PR block cells at a level boundary: `ok <merge sha7>` or `landed`."""
+        by_file = {}
+        for scope, path, row in self.rows:
+            sha = self.done.get((lv, row["repo"]), "landed") if hasattr(self, "done") else "landed"
+            by_file.setdefault(path, []).append((row, sha))
+        for path, rows in by_file.items():
+            text = open(path).read()
+            for row, sha in rows:
+                text = sl.prblock_set(text, row["repo"], row["pr"], lv, sha if sha == "landed" else f"ok {sha[:7]}")
+            with open(path, "w") as fh:
+                fh.write(text)
+
+    # -- one unit: a repo at a level
+    def unit(self, lv, repo):
+        rc, run = self.rc(repo), self.run_id
+        if rc.get("script"):
+            return self.scripted(lv, repo)
+        head = f"ship/{run}/{lv}"
+        pr = self.gh.pr_find(rc["slug"], head)
+        if pr and pr["state"] == "CLOSED":
+            raise Stop(f"{repo} promotion PR #{pr['number']} was closed by hand")
+        if pr and pr["state"] == "MERGED":  # merged before a crash recorded it: observe, don't redo
+            self.emit(lv, repo, pr["number"], "merge", "ok", ref=pr["mergeCommit"])
+            return self.after_merge(lv, repo, pr, "promote")
+        g = self.git(repo)
+        g.fetch()
+        ll.reset()
+        if not pr:
+            todo = self.todo(repo, lv)
+            if todo is None:
+                return "done"
+            self.build(repo, lv, head, todo)
+            n = self.gh.pr_create(rc["slug"], lv, head, f"ship: {', '.join(self.spec['scopes'])} -> {lv} ({run})",
+                                  self.pr_body(repo, lv))
+            pr = self.gh.pr_view(rc["slug"], n)
+        return self.drive(lv, repo, pr, "merge", "promote")
+
+    def todo(self, repo, lv):
+        """Plan rows of `repo` not yet on `lv` (None: nothing to ship), develop merge order."""
+        if self.spec.get("whole_tip"):
+            g = self.git(repo)
+            prev = self.cfg["ladder"][self.cfg["ladder"].index(lv) - 1]
+            return None if g.ok("merge-base", "--is-ancestor", f"origin/{prev}", f"origin/{lv}") else []
+        rows = [u for u in self.plan["units"].get(repo, [])]
+        left = [u for u in rows if landed_state(self.git(repo), u, f"origin/{lv}") == "absent"]
+        return left or None
+
+    def build(self, repo, lv, head, todo):
+        g = self.git(repo)
+        if g.tip(f"origin/{head}"):
+            g.run("checkout", "-q", "-B", head, f"origin/{head}")
+            todo = [u for u in todo if landed_state(g, u, "HEAD") == "absent"]
+        else:
+            g.run("checkout", "-q", "-B", head, f"origin/{lv}")
+        if self.spec.get("whole_tip"):
+            prev = self.cfg["ladder"][self.cfg["ladder"].index(lv) - 1]
+            g.run("merge", "-q", "--no-ff", "-m", f"ship: {prev} -> {lv} whole tip ({self.run_id})", f"origin/{prev}")
+        for u in todo:
+            pick(g, u, self.cfg, self.plan)
+            self.emit(lv, repo, u["pr"], "pick", "ok", ref=u["merge"])
+        ok, err = g.push(f"HEAD:refs/heads/{head}")
+        if not ok:
+            raise Stop(f"push {repo} {head}: {err[:200]}")
+
+    def pr_body(self, repo, lv):
+        lines = [f"- #{u['pr']} {u['title']} ({u['scope']})" for u in self.plan["units"].get(repo, [])]
+        return (f"/ship run {self.run_id}: {', '.join(self.spec['scopes'])} -> {lv}.\n\n" + "\n".join(lines) +
+                "\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")
+
+    def drive(self, lv, repo, pr, step, kind):
+        """An open PR into `lv`: keep it current, wait on gating checks, merge."""
+        rc, n = self.rc(repo), pr["number"]
+        g = self.git(repo)
+        g.fetch()
+        if g.tip(f"origin/{lv}") and not g.ok("merge-base", "--is-ancestor", f"origin/{lv}", pr["headRefOid"]):
+            self.gh.update_branch(rc["slug"], n)
+            self.emit(lv, repo, n, "update", "ok", ref=g.tip(f"origin/{lv}"))
+            return "wait"
+        need = gating(self.cfg, repo, lv)
+        if need is None:
+            if kind == "promote" and not all(self.gh.pr_checks_green(rc["slug"], u["pr"])
+                                             for u in self.plan["units"].get(repo, [])):
+                raise Stop(f"{repo} {lv} has no CI (ci = \"none\") and a picked PR was not green on develop")
+            self.emit(lv, repo, n, "ci", "n/a", ref=pr["headRefOid"])
+        else:
+            st = self.ci(lv, repo, pr, need)
+            if st != "ok":
+                return st
+        if lv == self.cfg["ladder"][-1]:
+            self.prod_gate()
+        self.check_locks()
+        pr = self.gh.pr_view(rc["slug"], n)
+        if pr["state"] == "MERGED":
+            return self.after_merge(lv, repo, pr, kind)
+        admin = False
+        if pr.get("mergeStateStatus") == "BEHIND":
+            self.gh.update_branch(rc["slug"], n)
+            self.emit(lv, repo, n, "update", "ok", ref=pr["headRefOid"])
+            return "wait"
+        if pr.get("mergeStateStatus") not in MERGE_OK:
+            admin = self.admin_ok(lv, repo, pr)
+        if not self.baseline(lv, repo, pr):
+            return self.wait(("baseline", lv, repo, n), f"{repo} serving state before the merge")
+        ok, err = self.gh.merge(rc["slug"], n, admin)
+        pr = self.gh.pr_view(rc["slug"], n)  # read back: a 502 can follow a merge that landed
+        if pr["state"] != "MERGED":
+            self.emit(lv, repo, n, step, "fail", ref=pr["headRefOid"])
+            raise Stop(f"{repo} #{n} did not merge: {err or pr.get('mergeStateStatus')}")
+        self.emit(lv, repo, n, step, "ok", ref=pr["mergeCommit"])
+        return self.after_merge(lv, repo, pr, kind)
+
+    def ci(self, lv, repo, pr, need):
+        rc, n, head = self.rc(repo), pr["number"], pr["headRefOid"]
+        rows = self.gh.checks(rc["slug"], n)
+        by = {}
+        for r in rows:
+            by.setdefault(r["name"], []).append(r)
+        if any(c not in by or any(r["state"] in PENDING for r in by[c]) for c in need):
+            return self.wait(("ci", lv, repo, head), f"{repo} #{n} gating checks")
+        bad = [r for c in need for r in by[c] if r["state"] not in GREEN]
+        if not bad:
+            self.emit(lv, repo, n, "ci", "ok", ref=head)
+            return "ok"
+        log = "\n".join(self.gh.failed_log(rc["slug"], r["run_id"]) for r in bad if r.get("run_id"))
+        tries = sum(1 for k in self.seen if f" {repo} #{n} rerun ok@{head}" in k)
+        flake = any(re.search(s, log) for s in self.cfg["flake_signatures"])
+        if flake and tries < 2 and all(r.get("run_id") for r in bad):
+            for rid in sorted({r["run_id"] for r in bad}):
+                self.gh.rerun(rc["slug"], rid)
+            self.emit(lv, repo, n, "rerun", "ok", ref=f"{head}#{tries + 1}")
+            return "wait"
+        self.emit(lv, repo, n, "ci", "fail", ref=head)
+        raise Stop(f"{repo} #{n} gating check(s) failed: {', '.join(sorted({r['name'] for r in bad}))}"
+                   + (" (flake reruns used up)" if flake else ""))
+
+    def admin_ok(self, lv, repo, pr):
+        """--admin only where Alex self-approves: BLOCKED on a missing review, every gating check
+        green (already read), and the base's protection exactly the modelled shape (D40)."""
+        if pr.get("mergeStateStatus") != "BLOCKED" or pr.get("reviewDecision") != "REVIEW_REQUIRED":
+            raise Stop(f"{repo} #{pr['number']} is {pr.get('mergeStateStatus')} "
+                       f"(review {pr.get('reviewDecision') or 'none'}) — not a missing self-approval; no --admin")
+        req, outside, why = rules_lib.protection(self.gh.gh, self.rc(repo)["slug"], lv, strict_ok=True)
+        if req is None or outside:
+            raise Stop(f"{repo} {lv}: {why or ', '.join(outside[:4])} — no --admin")
+        return True
+
+    def prod_gate(self):
+        """D42: Alex's `yes` on this process's TTY for exactly the plan's intent."""
+        cur = make_intent_hash(self.cfg, self.gh, self.spec["scopes"], self.git, self.spec)
+        if cur != self.spec["hash"]:
+            raise Stop("intent (scopes, PRs, repos, migrations) changed since the plan — prod merge refused; re-plan")
+        tok = os.path.join(self.dir, "prod-token")
+        if os.path.exists(tok) and open(tok).read().strip() == cur:
+            return
+        summary = ", ".join(f"{r} {sorted(p)}" for r, p in sorted(self.plan["intent"]["prs"].items()))
+        ans = self.ask(f"PROD {self.cfg['ladder'][-1]}: scopes {', '.join(self.spec['scopes'])}; PRs {summary}; "
+                       f"migrations {self.plan['intent']['migrations'] or 'none'}; intent {cur[:12]}. Type yes: ")
+        if ans is None:
+            raise Stop("prod merge needs Alex's yes on the engine's TTY — run it in a herdr pane, not headless")
+        if ans.strip() != "yes":
+            raise Stop("prod merge declined")
+        with open(tok, "w") as fh:
+            fh.write(cur)
+        self.journal(event="prod-confirm", hash=cur)
+
+    def deploys(self, g, lv, repo, a, b):
+        """Does merging a..b into `lv` trigger CD (the workflow's push filters, D41)?"""
+        wf = self.rc(repo).get("cd_workflow")
+        text = g.run("show", f"{b}:{wf}", check=False).stdout if wf else ""
+        return bool(wf and text and sl.deploy_expected(sl.cd_filters(text), lv, g.run("diff", "--name-only", a, b).split()))
+
+    def baseline(self, lv, repo, pr):
+        """D58: read the serving state just before a deploying merge; a mid-swap host waits."""
+        g = self.git(repo)
+        if not self.deploys(g, lv, repo, f"origin/{lv}", pr["headRefOid"]):
+            return True
+        obs = self.host.serving(self.cfg["envs"].get(lv, lv), self.rc(repo))
+        self.journal(event="baseline", repo=repo, level=lv, pr=pr["number"], obs=obs)
+        return bool(obs and obs.get("flock"))
+
+    def after_merge(self, lv, repo, pr, kind):
+        """CD wait + deploy proof for a merge into `lv` (D41/D45/D58)."""
+        rc, n, sha = self.rc(repo), pr["number"], pr["mergeCommit"]
+        self.done = getattr(self, "done", {})
+        if kind == "promote":
+            self.done[(lv, repo)] = sha
+        if self.proven(lv, repo, sha):
+            return "done"
+        g = self.git(repo)
+        g.fetch()
+        wf = rc.get("cd_workflow")
+        if not self.deploys(g, lv, repo, f"{sha}^1", sha):
+            self.emit(lv, repo, n, "deploy", "n/a", ref=sha)
+            return "done"
+        st = self.gh.cd_run(rc["slug"], lv, sha, wf)
+        if st in (None, "pending"):
+            return self.wait(("cd", lv, repo, sha), f"{repo} CD for {sha[:8]}")
+        self.emit(lv, repo, n, "cd", "ok" if st == "success" else "fail", ref=sha)
+        if st != "success":
+            raise Stop(f"{repo} {lv} CD failed for {sha[:8]}")
+        obs = self.host.serving(self.cfg["envs"].get(lv, lv), rc)
+        ok, why = sl.judge_proof(obs, sha, rc.get("migrates", False))
+        if not ok:
+            if not obs.get("flock") or "mid-swap" in why:
+                return self.wait(("deploy", lv, repo, sha), f"{repo} deploy proof ({why})")
+            self.emit(lv, repo, n, "deploy", "fail", ref=sha)
+            raise Stop(f"{repo} {lv} deploy not proven: {why}")
+        self.journal(event="proof", repo=repo, level=lv, sha=sha, why=why)
+        self.emit(lv, repo, n, "deploy", "ok", ref=sha)
+        return "done"
+
+    def heal(self, hi, lo, repo):
+        """One downward edge: `merge -X ours origin/hi` into lo via a PR, hotfixes contained."""
+        rc = self.rc(repo)
+        head = f"ship/{self.run_id}/heal-{hi}-{lo}"
+        pr = self.gh.pr_find(rc["slug"], head)
+        if pr and pr["state"] == "CLOSED":
+            raise Stop(f"{repo} heal PR #{pr['number']} was closed by hand")
+        if pr and pr["state"] == "MERGED":
+            self.emit(lo, repo, pr["number"], "backmerge", "ok", ref=pr["mergeCommit"])
+            return self.after_merge(lo, repo, pr, "heal")
+        g = self.git(repo)
+        g.fetch()
+        ll.reset()
+        if not pr:
+            if g.ok("merge-base", "--is-ancestor", f"origin/{hi}", f"origin/{lo}"):
+                return "done"
+            g.run("checkout", "-q", "-B", head, f"origin/{head}" if g.tip(f"origin/{head}") else f"origin/{lo}")
+            if not g.ok("merge-base", "--is-ancestor", f"origin/{hi}", "HEAD"):
+                p = g.run("merge", "-q", "--no-ff", "-X", "ours", "-m", f"ship: heal {hi} into {lo} ({self.run_id})",
+                          f"origin/{hi}", check=False)
+                if p.returncode:
+                    g.run("merge", "--abort", check=False)
+                    raise Stop(f"{repo} heal {hi} -> {lo} does not merge even with -X ours: "
+                               f"{(p.stdout + p.stderr).strip()[:200]}")
+            contain(g, f"origin/{lo}", f"origin/{hi}", "HEAD")
+            ok, err = g.push(f"HEAD:refs/heads/{head}")
+            if not ok:
+                raise Stop(f"push {repo} {head}: {err[:200]}")
+            n = self.gh.pr_create(rc["slug"], lo, head, f"ship: heal {hi} into {lo} ({self.run_id})",
+                                  f"/ship run {self.run_id}: `merge -X ours {hi}` into {lo}; hotfix edits checked "
+                                  "on the result tree.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")
+            pr = self.gh.pr_view(rc["slug"], n)
+        st = self.drive(lo, repo, pr, "backmerge", "heal")
+        return st
+
+    def scripted(self, lv, repo):
+        """A repo with its own promotion (pmg-chatwoot, D27): run its script, report one line."""
+        key = f"{self.cfg['envs'].get(lv, lv)} {repo} #0 script ok@{lv}"
+        if key in self.seen:
+            return "done"
+        rc, out, err = sl.sh([os.path.expanduser(self.rc(repo)["script"]), lv], timeout=7200)
+        self.journal(event="script", repo=repo, level=lv, rc=rc, out=out[-4000:], err=err[-2000:])
+        self.emit(lv, repo, 0, "script", "ok" if rc == 0 else "fail", ref=lv)
+        if rc:
+            raise Stop(f"{repo} {self.rc(repo)['script']} {lv} exited {rc}: {(err or out).strip()[-200:]}")
+        return "done"
+
+
+# ---------------------------------------------------------------- git decisions
+
+
+def landed_state(g, u, target):
+    """D53: 'landed' when M is an ancestor of target, or a `-x` pick of it is on target, or
+    every significant edit of M^1..M is in target's tree; 'absent' when none is; a partial
+    match STOPs. Never arrival()'s majority rule."""
+    m = u["merge"]
+    if g.ok("merge-base", "--is-ancestor", m, target):
+        return "landed"
+    if g.run("log", target, "-F", f"--grep=cherry picked from commit {m}", "--format=%H", "-n1"):
+        return "landed"
+    ke = ll.kept_edits(g.path, f"{m}^1", m, target)
+    if ke is None or not ke[0]:
+        return "absent"
+    if not ke[1]:
+        return "landed"
+    raise Stop(f"#{u['pr']} ({m[:10]}) is partly on {target}: {len(ke[0])} of {len(ke[0]) + len(ke[1])} "
+               "edits — a partial or reverted landing; resolve by hand")
+
+
+def pick(g, u, cfg, plan):
+    """One `cherry-pick -m 1 --no-commit` of the PR's merge commit + a composed message (D36)."""
+    m = u["merge"]
+    parents = g.run("rev-list", "--parents", "-n1", m).split()[1:]
+    p = g.run("cherry-pick", "--no-commit", *(["-m", "1"] if len(parents) > 1 else []), m, check=False)
+    if p.returncode:
+        files = g.run("diff", "--name-only", "--diff-filter=U").split()
+        g.run("reset", "-q", "--hard", "HEAD")
+        g.run("cherry-pick", "--quit", check=False)
+        raise Stop(prereq_reason(g, u, files, cfg, plan))
+    if g.ok("diff", "--cached", "--quiet"):
+        return False
+    subs = (g.run("log", "--no-merges", "--format=%s", f"{m}^1..{m}^2").splitlines() if len(parents) > 1
+            else [g.run("log", "-1", "--format=%s", m)])
+    msg = (f"{u['title']} (#{u['pr']})\n\nPR commits:\n" + "\n".join(f"- {s}" for s in reversed(subs)) +
+           f"\n\n(cherry picked from commit {m})\n")
+    g.run("commit", "-q", "--no-verify", "--author", g.run("log", "-1", "--format=%an <%ae>", m), "-m", msg)
+    return True
+
+
+def prereq_reason(g, u, files, cfg, plan):
+    """Name the unlisted develop PR the failed pick most likely needs (prerequisite closure)."""
+    m = u["merge"]
+    listed = {x["merge"] for xs in plan["units"].values() for x in xs}
+    first = cfg["ladder"][0]
+    log = g.run("log", "--first-parent", "--format=%H %s", f"HEAD..{m}^1", "--", *files).splitlines() if files else []
+    for ln in log:
+        sha, subj = ln.split(" ", 1)
+        if sha in listed:
+            continue
+        num = sl.PR_MERGE.search(subj)
+        scope = find_scope(cfg, num.group(1)) if num else None
+        return (f"#{u['pr']} does not pick cleanly onto the target ({', '.join(files[:4])}): it needs "
+                f"{'#' + num.group(1) if num else sha[:10]} ({subj[:60]}) from {first}, not in this run — "
+                f"add {('scope ' + scope) if scope else 'its scope'} to the run")
+    return f"#{u['pr']} does not pick cleanly onto the target ({', '.join(files[:4]) or 'no file named'}) — resolve by hand"
+
+
+def find_scope(cfg, num):
+    for p in glob.glob(os.path.join(cfg["_docs"], cfg["plans"], "*", "progress.md")):
+        parsed = sl.prblock_parse(open(p).read())
+        if parsed and any(r["pr"] == int(num) for r in parsed[1]):
+            return os.path.basename(os.path.dirname(p))
+    return None
+
+
+def contain(g, lower, higher, result):
+    """D37/D54: every hotfix edit on `higher` not on `lower` survives in `result`'s tree.
+    Hotfixes: non-merge commits in lower..higher without a `-x` pick trailer, plus each merge's
+    own resolution (its tree against git's automatic merge of its parents). Edits the higher
+    tip itself no longer holds (a later revert) are not required."""
+    base = g.run("merge-base", lower, higher)
+    for c in g.run("rev-list", "--no-merges", f"{lower}..{higher}").split():
+        if sl.PICKED.search(g.run("log", "-1", "--format=%B", c)):
+            continue
+        _check(g, f"{c}^", c, higher, result, c, base)
+    for mc in g.run("rev-list", "--merges", f"{lower}..{higher}").split():
+        p = g.run("merge-tree", "--write-tree", f"{mc}^1", f"{mc}^2", check=False)
+        auto = p.stdout.split()[0] if p.stdout.split() else None
+        if auto:
+            _check(g, auto, mc, higher, result, mc, base)
+
+
+def _check(g, a, b, higher, result, c, base):
+    """Lost in `result`, yet still on `higher` and not already on `base` (the edge's merge base):
+    a reverted hotfix (gone from higher) or a revert restoring base content owes nothing."""
+    ke = ll.kept_edits(g.path, a, b, result)
+    if ke is None or not ke[1]:
+        return
+    hk = ll.kept_edits(g.path, a, b, higher)
+    bk = ll.kept_edits(g.path, a, b, base)
+    lost = ke[1] - (hk[1] if hk else set()) - (bk[0] if bk else set())
+    if lost:
+        subj = g.run("log", "-1", "--format=%s", c)
+        raise Stop(f"heal would drop hotfix {c[:10]} ({subj[:60]}): {len(lost)} edit(s) lost under -X ours — "
+                   "merge that edge by hand, then resume")
+
+
+def go_requires(text, prefix):
+    out = {}
+    for m in re.finditer(r"^\s*(?:require\s+)?(\S+)\s+(v[^\s/]+)", text, re.M):
+        if prefix and m.group(1).startswith(prefix):
+            out[m.group(1)] = m.group(2)
+    return out
+
+
+# ---------------------------------------------------------------- plan
+
+
+def make_intent_hash(cfg, gh, scopes, gitf, spec):
+    rows = scope_rows(cfg, gh, scopes)
+    return sl.intent_hash(intent_of(rows, [m for m in spec.get("migrations", [])
+                                           if m.split(":")[0] in {r["repo"] for _, _, r in rows}]))
+
+
+def make_plan(cfg, gh, spec, rows, gitf, out=None):
+    """Resolve PR merge commits, validate tiers against go.mod, run the guards, and per level
+    and repo list the picks; trial-pick them on a scratch branch (prerequisite closure)."""
+    say = out or (lambda s: None)
+    first = cfg["ladder"][0]
+    units, pending, migrations = {}, [], set()
+    for scope, path, row in rows:
+        rc = cfg["repos"][row["repo"]]
+        pr = gh.pr_view(rc["slug"], row["pr"])
+        if pr["state"] != "MERGED":
+            pending.append(row)
+            continue
+        if pr["baseRefName"] != first:
+            raise Stop(f"{row['repo']} #{row['pr']} merged into {pr['baseRefName']}, not {first}")
+        u = {"pr": row["pr"], "merge": pr["mergeCommit"], "scope": scope, "title": row["title"] or pr.get("title", "")}
+        units.setdefault(row["repo"], []).append(u)
+    repos = sorted({r["repo"] for _, _, r in rows}, key=lambda r: (tier_of(cfg, r), r))
+    for r in repos:
+        g = gitf(r)
+        g.fetch()
+        order = g.run("rev-list", "--first-parent", f"origin/{first}").split()
+        pos = {s: i for i, s in enumerate(order)}
+        for u in units.get(r, []):
+            if u["merge"] not in pos:
+                raise Stop(f"{r} #{u['pr']}: merge commit {u['merge'][:10]} is not on {first}'s first-parent line")
+            for f in g.run("diff", "--name-only", f"{u['merge']}^1", u["merge"]).split():
+                if sl.MIGRATION.search(f):
+                    migrations.add(f"{r}:{f}")
+        units.get(r, []).sort(key=lambda u: -pos[u["merge"]])
+    check_tiers(cfg, repos, gitf)
+    intent = intent_of(rows, sorted(migrations))
+    plan = {"units": units, "pending": pending, "intent": intent, "hash": sl.intent_hash(intent), "repos": repos}
+    levels = cfg["ladder"][1:cfg["ladder"].index(spec["to"]) + 1]
+    for r in repos:
+        if gh_locked := [lv for lv in levels if rules_lib.branch_locked(gh.gh, cfg["repos"][r]["slug"], lv)[0]]:
+            raise Stop(f"{r}: branch {', '.join(gh_locked)} is locked — unlock it on GitHub first")
+        held, info = sl.lock_read(gitf(r))
+        if held and info.get("run") != spec.get("run"):
+            raise Stop(f"{r} is locked by run {info.get('run')} ({info.get('owner')} on {info.get('host')})")
+    for lv in levels:
+        for r in repos:
+            if lv not in cfg["repos"][r]["levels"] or cfg["repos"][r].get("script") or spec.get("whole_tip"):
+                continue
+            g = gitf(r)
+            todo = [u for u in units.get(r, []) if landed_state(g, u, f"origin/{lv}") == "absent"]
+            say(f"{lv} {r} pick {' '.join('#' + str(u['pr']) for u in todo) or '-'}"
+                f"  landed {' '.join('#' + str(u['pr']) for u in units.get(r, []) if u not in todo) or '-'}")
+            with scratch(g, f"origin/{lv}") as s:
+                for u in todo:
+                    pick(s, u, cfg, plan)
+            go_closure(cfg, r, lv, todo, units, gitf)
+    return plan
+
+
+@contextlib.contextmanager
+def scratch(g, ref):
+    d = tempfile.mkdtemp(prefix="ship-trial-")
+    g.run("worktree", "add", "-q", "--detach", d, ref)
+    try:
+        yield sl.Git(d)
+    finally:
+        g.run("worktree", "remove", "--force", d, check=False)
+
+
+def check_tiers(cfg, repos, gitf):
+    """D52: a repo whose go.mod requires another configured repo's module must sit in a later tier."""
+    mods = {rc.get("module"): name for name, rc in cfg["repos"].items() if rc.get("module")}
+    for r in repos:
+        g = gitf(r)
+        text = g.run("show", f"origin/{cfg['ladder'][0]}:go.mod", check=False).stdout
+        for mod in go_requires(text, cfg["go_module_prefix"] or "\0"):
+            dep = mods.get(mod)
+            if dep and dep != r and tier_of(cfg, dep) >= tier_of(cfg, r):
+                raise Stop(f"tiers in ship.toml disagree with go.mod: {r} requires {dep} but is not in a later tier")
+
+
+def go_closure(cfg, repo, lv, todo, units, gitf):
+    """Cross-repo prerequisite: a pick that raises a kalpa module require needs that module's
+    commit on `lv` already, or shipped earlier in this run."""
+    mods = {rc.get("module"): name for name, rc in cfg["repos"].items() if rc.get("module")}
+    g = gitf(repo)
+    for u in todo:
+        diff = g.run("diff", f"{u['merge']}^1", u["merge"], "--", "go.mod")
+        added = go_requires("\n".join(ln[1:] for ln in diff.splitlines() if ln.startswith("+")),
+                            cfg["go_module_prefix"] or "\0")
+        for mod, ver in added.items():
+            dep = mods.get(mod)
+            if not dep:
+                continue
+            dg = gitf(dep)
+            dg.fetch()
+            m = re.search(r"-([0-9a-f]{12})$", ver)
+            c = dg.tip(m.group(1)) if m else dg.tip(f"refs/tags/{ver}")
+            if c and (dg.ok("merge-base", "--is-ancestor", c, f"origin/{lv}") or
+                      any(dg.ok("merge-base", "--is-ancestor", c, x["merge"]) for x in units.get(dep, []))):
+                continue
+            raise Stop(f"{repo} #{u['pr']} requires {mod} {ver}, not on {dep} {lv} and not in this run — "
+                       f"add the scope that ships it")
+
+
+# ---------------------------------------------------------------- init (D43)
+
+
+def init(docs, project, paths, gh, org=None, account=None, check=False, out=print):
+    """Write or heal <docs>/ship.toml from the live repos; report every drift. Never removes a
+    gate or a tier: gating lists only grow (ruleset-required checks are added), tiers keep
+    their members and new repos join by go.mod depth. --check reports without writing."""
+    path = os.path.join(docs, "ship.toml")
+    cur = sl.toml_loads(open(path).read()) if os.path.exists(path) else {}
+    cfg = {k: cur.get(k, v) for k, v in DEFAULTS.items() if k not in ("repos", "deploy", "envs")}
+    cfg.update({k: v for k, v in cur.items() if k not in cfg})
+    cfg["project"] = project
+    cfg.setdefault("repos", {})
+    if account:
+        cfg["gh_account"] = account
+    drift = []
+    for p in paths:
+        p = os.path.abspath(os.path.expanduser(p))
+        name = os.path.basename(p)
+        g = sl.Git(p)
+        g.fetch()
+        m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?/?$", g.run("remote", "get-url", "origin"))
+        slug = f"{org or m.group(1)}/{m.group(2)}"
+        old = cfg["repos"].get(name, {})
+        rc = dict(old)
+        rc.update({"path": os.path.relpath(p, docs), "slug": slug})
+        levels = {lv: dict((old.get("levels") or {}).get(lv, {})) for lv in cfg["ladder"] if g.tip(f"origin/{lv}")}
+        for lv, spec in levels.items():
+            wfs = g.run("ls-tree", "--name-only", f"origin/{lv}", ".github/workflows/", check=False).stdout.split()
+            texts = {w: g.run("show", f"origin/{lv}:{w}", check=False).stdout for w in wfs}
+            has_ci = any("pull_request" in t for t in texts.values())
+            req, why = rules_lib.required_contexts(gh.gh, slug, lv)
+            if req is None:
+                raise Stop(f"{name} {lv}: rulesets unreadable ({why}) — init cannot set the gating floor")
+            bad = set(req) & set(cfg["report_checks"])
+            if bad:
+                raise Stop(f"{name} {lv}: ruleset requires report check(s) {', '.join(sorted(bad))} — fix report_checks")
+            gate = list(spec.get("gating", []))
+            seed = req or (levels.get(cfg["ladder"][0], {}).get("gating", []) if has_ci else [])
+            gate += [c for c in seed if c not in gate]
+            if has_ci or gate:
+                spec.pop("ci", None)
+                spec["gating"] = gate
+            elif spec.get("ci") != "none" and not gate:
+                spec["ci"] = "none"
+                spec.pop("gating", None)
+            cd = next((w for w in wfs if re.search(r"(^|/)(cd|deploy)[^/]*\.ya?ml$", w)), None)
+            if cd and not rc.get("cd_workflow"):
+                rc["cd_workflow"] = cd
+        rc["levels"] = levels
+        gomod = g.run("show", f"origin/{cfg['ladder'][0]}:go.mod", check=False).stdout
+        mm = re.search(r"^module\s+(\S+)", gomod, re.M)
+        if mm:
+            rc.setdefault("module", mm.group(1))
+        for k in sorted(set(rc) | set(old)):
+            if rc.get(k) != old.get(k) and k != "path":
+                drift.append(f"drift {name} {k}: {json.dumps(old.get(k))} -> {json.dumps(rc.get(k))}")
+        cfg["repos"][name] = rc
+    tiers = [list(t) for t in cfg.get("tiers", [])]
+    placed = {r for t in tiers for r in t}
+    mods = {rc.get("module"): n for n, rc in cfg["repos"].items() if rc.get("module")}
+    prefix = cfg.get("go_module_prefix") or "\0"
+    for name in sorted(cfg["repos"]):
+        if name in placed:
+            continue
+        p = os.path.join(docs, cfg["repos"][name]["path"])
+        text = sl.Git(p).run("show", f"origin/{cfg['ladder'][0]}:go.mod", check=False).stdout
+        deps = [mods[m] for m in go_requires(text, prefix) if m in mods and mods[m] != name]
+        depth = max([next(i for i, t in enumerate(tiers) if d in t) for d in deps if d in placed] + [-1]) + 1
+        while len(tiers) <= depth:
+            tiers.append([])
+        tiers[depth].append(name)
+        placed.add(name)
+        drift.append(f"drift tiers: {name} joins tier {depth + 1}")
+    cfg["tiers"] = tiers
+    for d in drift:
+        out(d)
+    if check:
+        out(f"init --check: {len(drift)} drift(s); ship.toml {'unchanged' if not drift else 'would change'}")
+        return 1 if drift else 0
+    with open(path, "w") as fh:
+        fh.write(sl.toml_dumps(cfg, HEADER))
+    out(f"init: wrote {path} ({len(drift)} drift(s) healed)")
+    return 0
+
+
+# ---------------------------------------------------------------- CLI
+
+
+def tty_ask(prompt):
+    try:
+        with open("/dev/tty", "r+") as tty:
+            tty.write(prompt)
+            tty.flush()
+            return tty.readline()
+    except OSError:
+        return None
+
+
+def new_run(cfg, a, gh):
+    rows = scope_rows(cfg, gh, a.scopes)
+    run = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
+    spec = {"run": run, "config": cfg["_path"], "scopes": a.scopes, "to": a.to, "fast": a.fast,
+            "whole_tip": a.whole_tip, "owner": os.environ.get("USER", "?"), "host": socket.gethostname()}
+    return spec, rows
+
+
+def main(argv=None, gh=None, host=None, ask=None, out=print):
+    ap = argparse.ArgumentParser(prog="ship.py", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    i = sub.add_parser("init")
+    i.add_argument("--docs", required=True)
+    i.add_argument("--project", required=True)
+    i.add_argument("--org")
+    i.add_argument("--gh-account")
+    i.add_argument("--check", action="store_true")
+    i.add_argument("paths", nargs="+")
+    for name in ("plan", "run"):
+        s = sub.add_parser(name)
+        s.add_argument("--config", required=True)
+        s.add_argument("--to", required=True)
+        s.add_argument("--fast", action="store_true")
+        s.add_argument("--whole-tip", action="store_true")
+        s.add_argument("scopes", nargs="+")
+    r = sub.add_parser("resume")
+    r.add_argument("run")
+    b = sub.add_parser("prblock")
+    b.add_argument("op", choices=["add", "set", "show"])
+    b.add_argument("file")
+    for k in ("--repo", "--unit", "--title", "--level", "--value", "--levels"):
+        b.add_argument(k)
+    b.add_argument("--pr", type=int)
+    u = sub.add_parser("unlock")
+    u.add_argument("--config", required=True)
+    u.add_argument("--force", action="store_true", required=True)
+    u.add_argument("repos", nargs="*")
+    a = ap.parse_args(argv)
+    gh = gh or sl.GitHub()
+    try:
+        if a.cmd == "prblock":
+            return prblock_cmd(a, out)
+        if a.cmd == "init":
+            return init(a.docs, a.project, a.paths, gh, a.org, a.gh_account, a.check, out)
+        if a.cmd == "resume":
+            spec = json.load(open(os.path.join(home(), "runs", a.run, "run.json")))
+            cfg = load_config(spec["config"])
+        else:
+            cfg = load_config(a.config)
+        if a.cmd == "unlock":
+            for name in a.repos or sorted(cfg["repos"]):
+                g = sl.Git(cfg["repos"][name]["path"])
+                oid, info = sl.lock_read(g)
+                if oid:
+                    ok = sl.lock_release(g, oid)
+                    out(f"unlock {name}: {'released' if ok else 'FAILED'} run {info.get('run')} ({info.get('host')})")
+            return 0
+        host = host or sl.Host(cfg["deploy"])
+        if a.cmd in ("plan", "run"):
+            if a.to not in cfg["ladder"][1:]:
+                raise Stop(f"--to {a.to}: not a level above {cfg['ladder'][0]} in {cfg['ladder']}")
+            spec, rows = new_run(cfg, a, gh)
+            validate(cfg, gh, sorted({row["repo"] for _, _, row in rows}))
+            gits = {}
+
+            def gitf(repo):
+                if repo not in gits:
+                    gits[repo] = sl.Git(cfg["repos"][repo]["path"], cfg["push_timeout"])
+                return gits[repo]
+            plan = make_plan(cfg, gh, spec, rows, gitf, out=lambda s: out(f"plan {s}"))
+            for row in plan["pending"]:
+                out(f"plan develop {row['repo']} #{row['pr']} needs its {cfg['ladder'][0]} merge (driver-merge gates)")
+            spec["hash"], spec["migrations"] = plan["hash"], plan["intent"]["migrations"]
+            out(f"plan tiers {' > '.join(','.join(t) for t in cfg['tiers'] if set(t) & set(plan['repos'])) or '-'}")
+            out(f"plan intent {spec['hash'][:12]} scopes {' '.join(spec['scopes'])} migrations "
+                f"{' '.join(spec['migrations']) or 'none'}")
+            if a.cmd == "plan":
+                return 0
+            os.makedirs(os.path.join(home(), "runs", spec["run"]), exist_ok=True)
+            with open(os.path.join(home(), "runs", spec["run"], "run.json"), "w") as fh:
+                json.dump(spec, fh, indent=1)
+            out(f"run {spec['run']}")
+        return Engine(cfg, spec, gh, host, ask=ask, out=out).run()
+    except Stop as e:
+        out(f"STOP: {e}")
+        return 1
+
+
+def prblock_cmd(a, out):
+    text = open(a.file).read() if os.path.exists(a.file) else ""
+    if a.op == "show":
+        parsed = sl.prblock_parse(text)
+        out(json.dumps(parsed and {"levels": parsed[0], "rows": parsed[1]}, indent=1))
+        return 0 if parsed else 1
+    if a.op == "add":
+        if not (a.repo and a.pr):
+            raise SystemExit("prblock add needs --repo and --pr")
+        new = sl.prblock_add(text, (a.levels or "develop,staging,main").split(","), a.repo, a.pr, a.unit or "",
+                             a.title or "")
+    else:
+        if not (a.repo and a.pr and a.level and a.value is not None):
+            raise SystemExit("prblock set needs --repo --pr --level --value")
+        new = sl.prblock_set(text, a.repo, a.pr, a.level, a.value)
+    with open(a.file, "w") as fh:
+        fh.write(new)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

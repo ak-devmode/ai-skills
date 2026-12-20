@@ -1,0 +1,829 @@
+"""Tests for ship.py / ship_lib.py — the /ship engine (scope 11 D50-D60).
+
+Approach: real git everywhere it matters. Each repo is a bare remote with develop/staging/main
+plus a clone as the "user checkout"; feature PRs are real merge commits on develop. GitHub is a
+fake (FakeGH) that keeps PRs in a dict and merges with git plumbing inside the bare remote, so
+the engine's picks, heals, containment and landed checks all run against real trees. The host
+adapter is a fake that reports the level's tip as the serving image unless a test scripts it.
+Test names carry the finish-table selectors: output_format, prod_gate, pr_block, deploy_proof.
+"""
+import json
+import os
+import re
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+from _helpers import load
+
+ship = load("ship.py")
+sl = ship.sl  # the ship_lib ship.py imported: one Stop class for engine and tests
+Stop = sl.Stop
+
+LINE = re.compile(r"^(develop|staging|main) [\w-]+ #\d+ (pick|ci|rerun|update|merge|cd|deploy|backmerge|script) "
+                  r"(ok|fail|n/a)$")
+
+
+def git(path, *args, inp=None):
+    p = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, input=inp)
+    if p.returncode:
+        raise AssertionError(f"git {args}: {p.stderr}")
+    return p.stdout.strip()
+
+
+def bare_merge(bare, base, head, msg, into=None):
+    """Merge commit of `head` into `base` inside a bare repo (what GitHub does); None on conflict."""
+    p = subprocess.run(["git", "-C", bare, "merge-tree", "--write-tree", base, head], capture_output=True, text=True)
+    if p.returncode:
+        return None
+    tree = p.stdout.split()[0]
+    c = git(bare, "commit-tree", tree, "-p", git(bare, "rev-parse", base), "-p", git(bare, "rev-parse", head),
+            "-m", msg)
+    git(bare, "update-ref", f"refs/heads/{into or base}", c)
+    return c
+
+
+class Crash(Exception):
+    """A kill between an external action and its record."""
+
+
+class FakeGH:
+    def __init__(self):
+        self.remotes, self.paths, self.prs, self.n = {}, {}, {}, 100
+        self.checks_of, self.mstate, self.rules = {}, {}, {}
+        self.merges, self.reruns, self.updates, self.calls = [], [], [], []
+        self.cd, self.flake_log, self.merge_err, self.crash_on, self.on_merge = "success", "", None, None, None
+
+    # PR model
+    def _view(self, slug, n):
+        p = dict(self.prs[(slug, n)])
+        bare = self.remotes[slug]
+        if p["state"] == "OPEN":
+            p["headRefOid"] = git(bare, "rev-parse", p["headRefName"])
+            behind = subprocess.run(["git", "-C", bare, "merge-base", "--is-ancestor", p["baseRefName"],
+                                     p["headRefName"]]).returncode
+            p["mergeStateStatus"] = "BEHIND" if behind else self.mstate.get((slug, n), "CLEAN")
+            p["reviewDecision"] = "REVIEW_REQUIRED" if p["mergeStateStatus"] == "BLOCKED" else "APPROVED"
+        return p
+
+    def pr_view(self, slug, n):
+        return self._view(slug, n)
+
+    def pr_find(self, slug, head):
+        hits = sorted(n for (s, n), p in self.prs.items() if s == slug and p["headRefName"] == head)
+        return self._view(slug, hits[-1]) if hits else None
+
+    def pr_search(self, slug, text):
+        return []
+
+    def pr_create(self, slug, base, head, title, body):
+        self.n += 1
+        self.prs[(slug, self.n)] = {"number": self.n, "state": "OPEN", "headRefName": head, "baseRefName": base,
+                                    "mergeCommit": None, "title": title, "headRefOid": None}
+        return self.n
+
+    def register(self, slug, n, head, base, merge, title):
+        self.prs[(slug, n)] = {"number": n, "state": "MERGED", "headRefName": head, "baseRefName": base,
+                               "mergeCommit": merge, "title": title, "headRefOid": None}
+
+    def checks(self, slug, n):
+        v = self.checks_of.get((slug, n)) or self.checks_of.get(slug)
+        if callable(v):
+            return v()
+        return v if v is not None else [{"name": "test", "state": "SUCCESS", "run_id": "1"},
+                                        {"name": "lint-report", "state": "PENDING", "run_id": "2"}]
+
+    def failed_log(self, slug, run_id):
+        return self.flake_log
+
+    def rerun(self, slug, run_id):
+        self.reruns.append((slug, run_id))
+
+    def update_branch(self, slug, n):
+        p = self.prs[(slug, n)]
+        bare_merge(self.remotes[slug], p["headRefName"], p["baseRefName"], f"Merge {p['baseRefName']} into head")
+        self.updates.append((slug, n))
+
+    def merge(self, slug, n, admin):
+        v = self._view(slug, n)
+        self.calls.append(("merge", slug, n, admin))
+        if v["mergeStateStatus"] not in ("CLEAN", "UNSTABLE") and not admin:
+            return False, f"not mergeable: {v['mergeStateStatus']}"
+        c = bare_merge(self.remotes[slug], v["baseRefName"], v["headRefName"],
+                       f"Merge pull request #{n} from {v['headRefName']}")
+        if not c:
+            return False, "conflict"
+        self.prs[(slug, n)].update(state="MERGED", mergeCommit=c, headRefOid=v["headRefOid"])
+        self.merges.append((slug, v["baseRefName"], n))
+        if self.on_merge:
+            self.on_merge(slug, v["baseRefName"], n)
+        if self.crash_on == (slug, v["baseRefName"]):
+            self.crash_on = None
+            raise Crash()
+        if self.merge_err:
+            return False, self.merge_err
+        return True, ""
+
+    def cd_run(self, slug, branch, sha, workflow):
+        return self.cd
+
+    def pr_checks_green(self, slug, n):
+        return True
+
+    def login(self):
+        return "alex"
+
+    def develop_merge(self, repo_path, pr, scope, unit):
+        slug = self.paths[os.path.realpath(repo_path)]
+        p = self.prs[(slug, pr)]
+        c = bare_merge(self.remotes[slug], p["baseRefName"], p["headRefName"], f"Merge pull request #{pr}")
+        p.update(state="MERGED", mergeCommit=c)
+        return True, "merged"
+
+    def gh(self, *args):
+        path = args[-1]
+        m = re.match(r"repos/([^/]+/[^/]+)/(branches|rules/branches)/([^/?]+)", path)
+        if not m:
+            return 1, "", "unexpected"
+        prot, rules = self.rules.get((m.group(1), m.group(3)), (None, []))
+        if m.group(2) == "branches":
+            return (1, "", "gh: Branch not protected (HTTP 404)") if prot is None else (0, json.dumps(prot), "")
+        return 0, json.dumps([rules]), ""
+
+
+class FakeHost:
+    def __init__(self, gh):
+        self.gh, self.obs, self.reads = gh, None, []
+
+    def serving(self, env, rc):
+        self.reads.append((env, rc["slug"]))
+        if self.obs:
+            return self.obs(env, rc)
+        tip = git(self.gh.remotes[rc["slug"]], "rev-parse", env)
+        return {"flock": True, "sync": "ok", "upstreams": [
+            {"name": "blue", "file_mtime": 1, "worker_start": 2, "image": f"r/x:sha-{tip[:7]}", "healthy": True}]}
+
+
+class Fixture(unittest.TestCase):
+    """Bare remotes + clones, a docs dir with ship.toml and scopes, the fakes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = self.tmp.name
+        env = {"HOME": self.t, "SHIP_HOME": os.path.join(self.t, "ship"), "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_CONFIG_GLOBAL": os.devnull, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+        self.env = mock.patch.dict(os.environ, env)
+        self.env.start()
+        self.gh = FakeGH()
+        self.host = FakeHost(self.gh)
+        self.docs = os.path.join(self.t, "docs")
+        os.makedirs(self.docs)
+        self.src, self.out, self.asked = {}, [], []
+        self.answer = "yes"
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    # repos and PRs
+    def repo(self, name, files=None):
+        bare = os.path.join(self.t, "remotes", f"{name}.git")
+        work = os.path.join(self.t, "src", name)
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "develop", bare], check=True)
+        subprocess.run(["git", "clone", "-q", bare, work], check=True, capture_output=True)
+        for f, text in (files or {"a.txt": "".join(f"line {i}\n" for i in range(30))}).items():
+            self.write(name, f, text)
+        git(work, "add", "-A")
+        git(work, "commit", "-qm", "base")
+        for b in ("develop", "staging", "main"):
+            git(work, "push", "-q", "origin", f"HEAD:refs/heads/{b}")
+        slug = f"org/{name}"
+        self.gh.remotes[slug], self.gh.paths[os.path.realpath(work)] = bare, slug
+        self.src[name] = work
+        return work
+
+    def write(self, repo, f, text):
+        p = os.path.join(self.src[repo] if repo in self.src else os.path.join(self.t, "src", repo), f)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as fh:
+            fh.write(text)
+
+    def read(self, repo, ref, f):
+        return git(self.gh.remotes[f"org/{repo}"], "show", f"{ref}:{f}")
+
+    def edit(self, repo, f, old, new):
+        p = os.path.join(self.src[repo], f)
+        text = open(p).read() if os.path.exists(p) else ""
+        self.write(repo, f, text.replace(old, new) if old else text + new)
+
+    def feature(self, repo, n, commits, merge_develop_first=False):
+        """A PR #n of `commits` [(file, old, new)] branched off develop and merged into it."""
+        w = self.src[repo]
+        git(w, "fetch", "-q", "origin")
+        git(w, "checkout", "-q", "-B", f"f{n}", "origin/develop")
+        for i, (f, old, new) in enumerate(commits):
+            if merge_develop_first and i == 1:
+                git(w, "fetch", "-q", "origin")
+                git(w, "merge", "-q", "--no-ff", "-m", "Merge develop into feature", "origin/develop")
+            self.edit(repo, f, old, new)
+            git(w, "add", "-A")
+            git(w, "commit", "-qm", f"pr{n} commit {i}")
+        git(w, "push", "-q", "-f", "origin", f"HEAD:refs/heads/f{n}")
+        bare = self.gh.remotes[f"org/{repo}"]
+        m = bare_merge(bare, "develop", f"f{n}", f"Merge pull request #{n} from org/f{n}")
+        self.gh.register(f"org/{repo}", n, f"f{n}", "develop", m, f"pr {n}")
+        return m
+
+    def hotfix(self, repo, level, f, old, new, msg="hotfix"):
+        w = self.src[repo]
+        git(w, "fetch", "-q", "origin")
+        git(w, "checkout", "-q", "--detach", f"origin/{level}")
+        self.edit(repo, f, old, new)
+        git(w, "commit", "-qam", msg)
+        git(w, "push", "-q", "origin", f"HEAD:refs/heads/{level}")
+        return git(w, "rev-parse", "HEAD")
+
+    def config(self, repos, tiers=None, extra="", levels=None):
+        lines = ['ladder = ["develop", "staging", "main"]', 'flake_signatures = ["ECONNRESET"]',
+                 'report_checks = ["lint-report"]', "poll_seconds = 0", "max_wait_minutes = 1",
+                 'go_module_prefix = "example.com/kh/"',
+                 "tiers = " + json.dumps(tiers if tiers is not None else [sorted(repos)]), extra]
+        for r, more in sorted(repos.items()):
+            lines += [f"[repos.{r}]", f'path = "../src/{r}"', f'slug = "org/{r}"', more]
+            for lv in levels or ("develop", "staging", "main"):
+                lines += [f"[repos.{r}.levels.{lv}]", 'gating = ["test"]']
+        self.cfg = os.path.join(self.docs, "ship.toml")
+        with open(self.cfg, "w") as fh:
+            fh.write("\n".join(lines) + "\n")
+        return self.cfg
+
+    def scope(self, name, rows):
+        d = os.path.join(self.docs, "plans", name)
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, "progress.md")
+        text = f"# {name}\n"
+        for repo, pr in rows:
+            text = sl.prblock_add(text, ["develop", "staging", "main"], repo, pr, "1.1", f"pr {pr}")
+        with open(p, "w") as fh:
+            fh.write(text)
+        return p
+
+    def ship(self, *argv):
+        def ask(prompt):
+            self.asked.append(prompt)
+            return self.answer
+        return ship.main(list(argv), gh=self.gh, host=self.host, ask=ask, out=self.out.append)
+
+    def run_to(self, to, *scopes):
+        return self.ship("run", "--config", self.cfg, "--to", to, *scopes)
+
+    def steps(self):
+        return [ln for ln in self.out if LINE.match(ln)]
+
+    def stop(self):
+        return next((ln for ln in self.out if ln.startswith("STOP")), "")
+
+
+class Picks(Fixture):
+    def test_m1_pick_of_pr_with_inner_develop_merge_carries_no_rider(self):
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("rider.txt", "", "unlisted\n")])
+        self.feature("svc", 2, [("a.txt", "line 3\n", "line 3 pr2\n"), ("b.txt", "", "pr2\n")],
+                     merge_develop_first=True)
+        self.scope("s1", [("svc", 2)])
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        for lv in ("staging", "main"):
+            self.assertIn("line 3 pr2", self.read("svc", lv, "a.txt"))
+            self.assertEqual(self.read("svc", lv, "b.txt"), "pr2")
+        tree = git(self.gh.remotes["org/svc"], "ls-tree", "--name-only", "staging~1")  # before the heal
+        self.assertNotIn("rider.txt", tree.split())
+        msg = git(self.gh.remotes["org/svc"], "log", "-1", "--format=%B", "staging^1^2")
+        self.assertIn("pr2 commit 0", msg)
+        self.assertIn("cherry picked from commit", msg)
+
+    def test_already_landed_by_x_provenance_or_full_containment_is_skipped(self):
+        self.repo("svc")
+        self.config({"svc": ""})
+        m1 = self.feature("svc", 1, [("a.txt", "line 3\n", "line 3 one\n")])
+        m2 = self.feature("svc", 2, [("a.txt", "line 20\n", "line 20 two\n")])
+        w = self.src["svc"]
+        git(w, "fetch", "-q", "origin")
+        git(w, "checkout", "-q", "--detach", "origin/staging")
+        git(w, "cherry-pick", "-x", "-m", "1", m1)
+        git(w, "push", "-q", "origin", "HEAD:refs/heads/staging")
+        self.hotfix("svc", "staging", "a.txt", "line 20\n", "line 20 two\n", "same edit by hand")
+        self.scope("s1", [("svc", 1), ("svc", 2)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 0, self.out)
+        self.assertIn("plan staging svc pick -  landed #1 #2", self.out)
+        self.assertEqual(m2, self.gh.prs[("org/svc", 2)]["mergeCommit"])
+
+    def test_partial_landing_stops(self):
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("a.txt", "line 3\n", "line 3 one\n"), ("a.txt", "line 20\n", "line 20 one\n")])
+        self.hotfix("svc", "staging", "a.txt", "line 3\n", "line 3 one\n", "half of #1")
+        self.scope("s1", [("svc", 1)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
+        self.assertIn("partly on origin/staging: 1 of 2", self.stop())
+
+    def test_prerequisite_closure_stop_names_the_unlisted_pr_and_scope(self):
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("new.txt", "", "x=1\n")])
+        self.feature("svc", 2, [("new.txt", "x=1\n", "x=2\n")])
+        self.scope("s0", [("svc", 1)])
+        self.scope("s1", [("svc", 2)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
+        self.assertIn("needs #1", self.stop())
+        self.assertIn("add scope s0", self.stop())
+
+    def test_go_mod_closure_stops_when_producer_commit_is_not_on_target(self):
+        self.repo("lib", {"go.mod": "module example.com/kh/lib\n\ngo 1.22\n", "l.go": "package lib\n"})
+        self.repo("svc", {"go.mod": "module example.com/kh/svc\n\ngo 1.22\n\nrequire example.com/kh/lib v0.1.0\n"})
+        self.config({"lib": 'module = "example.com/kh/lib"', "svc": 'module = "example.com/kh/svc"'},
+                    tiers=[["lib"], ["svc"]])
+        lm = self.feature("lib", 1, [("l.go", "", "// new api\n")])
+        ver = f"v0.0.0-20261220000000-{lm[:12]}"
+        self.feature("svc", 2, [("go.mod", "lib v0.1.0", f"lib {ver}")])
+        self.scope("s1", [("svc", 2)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
+        self.assertIn("requires example.com/kh/lib", self.stop())
+
+    def test_tiers_disagreeing_with_go_mod_fail_the_plan(self):
+        self.repo("lib", {"go.mod": "module example.com/kh/lib\n"})
+        self.repo("svc", {"go.mod": "module example.com/kh/svc\n\nrequire example.com/kh/lib v0.1.0\n"})
+        self.config({"lib": 'module = "example.com/kh/lib"', "svc": 'module = "example.com/kh/svc"'},
+                    tiers=[["svc"], ["lib"]])
+        self.feature("svc", 2, [("go.mod", "", "// x\n")])
+        self.scope("s1", [("svc", 2)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
+        self.assertIn("tiers in ship.toml disagree with go.mod", self.stop())
+
+
+class Heals(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+
+    def test_top_down_convergence_carries_main_hotfix_to_develop(self):
+        self.hotfix("svc", "main", "a.txt", "line 25\n", "line 25 hot\n")
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        for lv in ("staging", "develop"):
+            self.assertIn("line 25 hot", self.read("svc", lv, "a.txt"))
+        bare = self.gh.remotes["org/svc"]
+        for hi, lo in (("main", "staging"), ("staging", "develop")):
+            self.assertEqual(subprocess.run(["git", "-C", bare, "merge-base", "--is-ancestor", hi, lo]).returncode, 0)
+        order = [b for _, b, _ in self.gh.merges]
+        self.assertEqual(order, ["staging", "main", "staging", "develop"])
+        self.assertTrue(any(" backmerge ok" in s for s in self.steps()))
+
+    def test_hotfix_dropped_by_x_ours_stops_naming_the_commit(self):
+        hot = self.hotfix("svc", "main", "a.txt", "line 25\n", "line 25 main\n", "main hotfix")
+        self.hotfix("svc", "staging", "a.txt", "line 25\n", "line 25 staging\n", "staging fix")
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        self.assertIn(f"heal would drop hotfix {hot[:10]}", self.stop())
+
+    def test_merge_resolution_only_hotfix_is_checked(self):
+        w = self.src["svc"]
+        git(w, "fetch", "-q", "origin")
+        git(w, "checkout", "-q", "-B", "side", "origin/main")
+        self.edit("svc", "side.txt", "", "side\n")
+        git(w, "add", "-A")
+        git(w, "commit", "-qm", "side")
+        git(w, "checkout", "-q", "--detach", "origin/main")
+        git(w, "merge", "-q", "--no-ff", "--no-commit", "side")
+        self.edit("svc", "a.txt", "line 25\n", "line 25 evil\n")
+        git(w, "commit", "-qam", "merge side with a resolution edit")
+        evil = git(w, "rev-parse", "HEAD")
+        git(w, "push", "-q", "origin", "HEAD:refs/heads/main")
+        self.hotfix("svc", "staging", "a.txt", "line 25\n", "line 25 staging\n")
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        self.assertIn(f"heal would drop hotfix {evil[:10]}", self.stop())
+
+    def test_reverted_hotfix_on_higher_is_not_a_stop(self):
+        self.hotfix("svc", "main", "a.txt", "line 25\n", "line 25 main\n")
+        self.hotfix("svc", "main", "a.txt", "line 25 main\n", "line 25\n", "revert")
+        self.hotfix("svc", "staging", "a.txt", "line 25\n", "line 25 staging\n")
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+
+
+class Contain(Fixture):
+    def test_contain_excludes_x_picks_and_passes_a_kept_hotfix(self):
+        self.repo("svc")
+        m = self.feature("svc", 1, [("a.txt", "line 3\n", "line 3 one\n")])
+        w = self.src["svc"]
+        git(w, "fetch", "-q", "origin")
+        git(w, "checkout", "-q", "--detach", "origin/main")
+        git(w, "cherry-pick", "-x", "-m", "1", m)
+        self.edit("svc", "a.txt", "line 9\n", "line 9 hot\n")
+        git(w, "commit", "-qam", "hot")
+        hot = git(w, "rev-parse", "HEAD")
+        self.hotfix("svc", "staging", "a.txt", "line 3\n", "line 3 staging\n")  # conflicts with the pick only
+        git(w, "merge", "-q", "--no-ff", "-X", "ours", "-m", "heal", hot)
+        ship.contain(sl.Git(w), "origin/staging", hot, "HEAD")  # pick lost under -X ours: excluded, no STOP
+        self.assertIn("line 9 hot", open(os.path.join(w, "a.txt")).read())
+
+
+class Gates(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+
+    def test_output_format_one_line_per_step(self):
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        steps = self.steps()
+        self.assertEqual(len(steps), len(set(steps)), steps)
+        for ln in self.out:
+            self.assertTrue(LINE.match(ln) or re.match(r"^(plan |run |DONE )", ln), ln)
+        self.assertIn("staging svc #1 pick ok", steps)
+        self.assertIn("staging svc #101 ci ok", steps)
+        self.assertIn("staging svc #101 merge ok", steps)
+        self.assertIn("staging svc #101 deploy n/a", steps)
+        self.assertTrue(self.out[-1].startswith("DONE "))
+
+    def test_gating_checks_only_wait_and_report_checks_never_block(self):
+        self.gh.checks_of["org/svc"] = [{"name": "test", "state": "SUCCESS", "run_id": "1"},
+                                       {"name": "lint-report", "state": "FAILURE", "run_id": "2"}]
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+
+    def test_flake_signature_reruns_then_unknown_failure_stops(self):
+        state = {"n": 0}
+
+        def checks():
+            state["n"] += 1
+            return [{"name": "test", "state": "FAILURE" if state["n"] == 1 else "SUCCESS", "run_id": "7"}]
+        self.gh.checks_of["org/svc"] = checks
+        self.gh.flake_log = "dial tcp: ECONNRESET"
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertIn("staging svc #101 rerun ok", self.steps())
+        self.assertEqual(self.gh.reruns, [("org/svc", "7")])
+
+    def test_unknown_failure_stops_without_rerun(self):
+        self.gh.checks_of["org/svc"] = [{"name": "test", "state": "FAILURE", "run_id": "7"}]
+        self.gh.flake_log = "assertion failed"
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("staging svc #101 ci fail", self.steps())
+        self.assertEqual(self.gh.reruns, [])
+
+    def test_flake_reruns_capped_at_two(self):
+        self.gh.checks_of["org/svc"] = [{"name": "test", "state": "FAILURE", "run_id": "7"}]
+        self.gh.flake_log = "ECONNRESET"
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertEqual(len(self.gh.reruns), 2)
+        self.assertIn("flake reruns used up", self.stop())
+
+    def test_moved_pr_base_updates_branch_and_rewaits(self):
+        moved = {"done": False}
+
+        def checks():
+            if not moved["done"]:
+                moved["done"] = True
+                self.hotfix("svc", "staging", "a.txt", "line 28\n", "line 28 moved\n")
+            return [{"name": "test", "state": "SUCCESS", "run_id": "1"}]
+        self.gh.checks_of["org/svc"] = checks
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertEqual(self.gh.updates, [("org/svc", 101)])
+        self.assertIn("staging svc #101 update ok", self.steps())
+
+    def test_admin_only_for_missing_self_approval_in_modelled_shape(self):
+        self.gh.mstate[("org/svc", 101)] = "BLOCKED"
+        rules = [{"type": "required_status_checks", "parameters": {
+                     "required_status_checks": [{"context": "test"}], "strict_required_status_checks_policy": True}},
+                 {"type": "pull_request", "parameters": {"required_approving_review_count": 1,
+                                                         "required_review_thread_resolution": False}}]
+        self.gh.rules[("org/svc", "staging")] = (None, rules)
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertIn(("merge", "org/svc", 101, True), self.gh.calls)
+
+    def test_admin_refused_outside_modelled_shape(self):
+        self.gh.mstate[("org/svc", 101)] = "BLOCKED"
+        self.gh.rules[("org/svc", "staging")] = (None, [{"type": "required_signatures", "parameters": {}}])
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("no --admin", self.stop())
+
+    def test_merge_502_rereads_the_pr_and_continues(self):
+        self.gh.merge_err = "HTTP 502"
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertEqual(len([c for c in self.gh.calls if c[0] == "merge"]), 2)  # promotion + heal
+
+    def test_merges_are_always_merge_commits(self):
+        gh = sl.GitHub()
+        seen = []
+        gh.gh = lambda *a: seen.append(a) or (0, "", "")
+        gh.merge("org/svc", 5, admin=False)
+        self.assertIn("--merge", seen[0])
+        self.assertNotIn("--squash", seen[0])
+
+    def test_push_hang_stops_with_agent_hint(self):
+        w = self.src["svc"]
+        git(w, "remote", "set-url", "origin", "ext::sleep 5")
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.ext.allow",
+                                          "GIT_CONFIG_VALUE_0": "always"}):
+            with self.assertRaises(Stop) as cm:
+                sl.Git(w, push_timeout=1).push("HEAD:refs/heads/x")
+        self.assertIn("1Password SSH agent", str(cm.exception))
+
+    def test_ci_none_level_proceeds_on_green_source_prs(self):
+        with open(self.cfg) as fh:
+            text = fh.read()
+        text = text.replace('[repos.svc.levels.staging]\ngating = ["test"]', '[repos.svc.levels.staging]\nci = "none"')
+        with open(self.cfg, "w") as fh:
+            fh.write(text)
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertIn("staging svc #101 ci n/a", self.steps())
+
+
+class ProdGate(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.feature("svc", 2, [("c.txt", "", "pr2\n")])
+        self.p = self.scope("s1", [("svc", 1)])
+
+    def test_prod_gate_refuses_main_without_a_tty_yes(self):
+        self.answer = None
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        self.assertIn("needs Alex's yes on the engine's TTY", self.stop())
+        self.assertNotIn("main", [b for _, b, _ in self.gh.merges])
+        self.assertIn("staging", [b for _, b, _ in self.gh.merges])
+
+    def test_prod_gate_refuses_a_no(self):
+        self.answer = "no"
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        self.assertIn("prod merge declined", self.stop())
+
+    def test_prod_gate_refuses_after_intent_changed(self):
+        def grow(slug, base, n):
+            if base == "staging":
+                with open(self.p) as fh:
+                    text = fh.read()
+                with open(self.p, "w") as fh:
+                    fh.write(sl.prblock_add(text, ["develop", "staging", "main"], "svc", 2, "1.2", "pr 2"))
+        self.gh.on_merge = grow
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        self.assertIn("intent (scopes, PRs, repos, migrations) changed", self.stop())
+        self.assertEqual(self.asked, [])
+
+    def test_prod_gate_yes_merges_main_once_and_tip_move_continues(self):
+        def move(slug, base, n):
+            if base == "staging" and n == 101:  # the promotion, not the later heal into staging
+                self.hotfix("svc", "main", "a.txt", "line 27\n", "line 27 hot\n")
+        self.gh.on_merge = move
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        self.assertEqual(len(self.asked), 1)
+        self.assertIn("intent", self.asked[0])
+        self.assertIn("main", [b for _, b, _ in self.gh.merges])
+
+    def test_prod_gate_intent_hash_ignores_tips(self):
+        a = sl.intent_hash({"scopes": ["s1"], "prs": {"svc": [2, 1]}, "migrations": []})
+        b = sl.intent_hash({"scopes": ["s1"], "prs": {"svc": [1, 2]}, "migrations": []})
+        c = sl.intent_hash({"scopes": ["s1"], "prs": {"svc": [1, 2]}, "migrations": ["svc:migrations/1.sql"]})
+        self.assertEqual(a, b)
+        self.assertNotEqual(b, c)
+
+
+class Resume(Fixture):
+    def test_crash_after_merge_before_record_resumes_without_double_merge(self):
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        self.gh.crash_on = ("org/svc", "staging")
+        with self.assertRaises(Crash):
+            self.run_to("main", "s1")
+        run = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+        self.assertNotIn("staging svc #101 merge ok", self.out)
+        self.assertEqual(self.ship("resume", run), 0, self.out)
+        self.assertEqual([b for _, b, _ in self.gh.merges].count("main"), 1)
+        self.assertEqual([(s, b) for s, b, n in self.gh.merges if n == 101], [("org/svc", "staging")])
+        self.assertIn("staging svc #101 merge ok", self.out)
+        self.assertEqual(len(self.steps()), len(set(self.steps())))
+
+    def test_resume_after_stop_does_not_reprint_done_steps(self):
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        self.answer = "no"
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        run = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+        first = list(self.steps())
+        self.out.clear()
+        self.answer = "yes"
+        self.assertEqual(self.ship("resume", run), 0, self.out)
+        self.assertFalse(set(first) & set(self.steps()), self.steps())
+
+
+class Locks(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.w = self.repo("svc")
+
+    def test_competing_lock_owners_one_wins(self):
+        g = sl.Git(self.w)
+        oid = sl.lock_take(g, "run-a", "alex", 12)
+        with self.assertRaises(Stop) as cm:
+            sl.lock_take(g, "run-b", "alex", 12)
+        self.assertIn("locked by run run-a", str(cm.exception))
+        self.assertIn("unlock --force", str(cm.exception))
+        self.assertEqual(sl.lock_take(g, "run-a", "alex", 12), oid)  # same run, same host: adopt
+
+    def test_expired_lock_is_reported_and_unlock_force_breaks_it(self):
+        g = sl.Git(self.w)
+        sl.lock_take(g, "old", "alex", 1, now=1000)
+        with self.assertRaises(Stop) as cm:
+            sl.lock_take(g, "new", "alex", 1)
+        self.assertIn("expired", str(cm.exception))
+        self.config({"svc": ""})
+        self.assertEqual(self.ship("unlock", "--config", self.cfg, "--force"), 0)
+        self.assertIn("unlock svc: released run old", self.out[-1])
+        sl.lock_take(g, "new", "alex", 1)
+
+    def test_release_only_by_expected_oid(self):
+        g = sl.Git(self.w)
+        sl.lock_take(g, "run-a", "alex", 12)
+        self.assertFalse(sl.lock_release(g, "0" * 40))
+        self.assertEqual(sl.lock_read(g)[1]["run"], "run-a")
+
+    def test_plan_refuses_a_repo_locked_by_another_run(self):
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        sl.lock_take(sl.Git(self.w), "other", "alex", 12)
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
+        self.assertIn("locked by run other", self.stop())
+
+
+class DeployProof(Fixture):
+    UP = {"name": "blue", "file_mtime": 10, "worker_start": 20, "image": "r/svc:sha-abcdef1", "healthy": True}
+
+    def obs(self, **kw):
+        up = dict(self.UP, **kw.pop("up", {}))
+        return dict({"flock": True, "upstreams": [up], "sync": "ok"}, **kw)
+
+    def test_deploy_proof_accepts_loaded_healthy_merge_commit(self):
+        self.assertTrue(sl.judge_proof(self.obs(), "abcdef1234", migrates=True)[0])
+
+    def test_deploy_proof_rejects_rollback_mid_swap_unhealthy_sync_and_no_flock(self):
+        cases = {"rollback": (self.obs(up={"image": "r/svc:sha-0000000"}), "want sha-abcdef1"),
+                 "mid-swap": (self.obs(up={"file_mtime": 30}), "mid-swap"),
+                 "unhealthy": (self.obs(up={"healthy": False}), "health"),
+                 "sync": (self.obs(sync="failed"), "SYNC"),
+                 "no flock": ({"flock": False}, "flock")}
+        for name, (o, why) in cases.items():
+            ok, reason = sl.judge_proof(o, "abcdef1234", migrates=True)
+            self.assertFalse(ok, name)
+            self.assertIn(why, reason, name)
+        self.assertTrue(sl.judge_proof(self.obs(sync=None), "abcdef1234", migrates=False)[0])
+
+    def test_deploy_proof_every_upstream_must_serve_the_merge(self):
+        o = self.obs()
+        o["upstreams"].append(dict(self.UP, name="green", image="r/svc:sha-0000000"))
+        self.assertFalse(sl.judge_proof(o, "abcdef1234", migrates=False)[0])
+
+    def cd_repo(self):
+        self.repo("svc", {"a.txt": "".join(f"line {i}\n" for i in range(30)),
+                          ".github/workflows/cd.yml": "on:\n  push:\n    branches: [staging, main]\n"
+                                                      "    paths-ignore:\n      - 'docs/**'\njobs: {}\n"})
+        self.config({"svc": 'cd_workflow = ".github/workflows/cd.yml"'})
+
+    def test_deploy_proof_engine_reads_before_merge_and_after_cd(self):
+        self.cd_repo()
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertIn("staging svc #101 cd ok", self.steps())
+        self.assertIn("staging svc #101 deploy ok", self.steps())
+        self.assertGreaterEqual(self.host.reads.count(("staging", "org/svc")), 2)
+
+    def test_deploy_proof_silent_rollback_after_cd_success_stops(self):
+        self.cd_repo()
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        self.host.obs = lambda env, rc: self.obs(up={"image": "r/svc:sha-0000000"})
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("staging svc #101 deploy fail", self.steps())
+        self.assertIn("rollback", self.stop())
+
+    def test_deploy_proof_paths_ignore_change_is_deploy_na(self):
+        self.cd_repo()
+        self.feature("svc", 1, [("docs/x.md", "", "doc\n")])
+        self.scope("s1", [("svc", 1)])
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertIn("staging svc #101 deploy n/a", self.steps())
+        self.assertNotIn(("staging", "org/svc"), self.host.reads)
+
+    def test_deploy_proof_cd_filters(self):
+        f = sl.cd_filters("on:\n  push:\n    branches:\n      - main\n    paths:\n      - 'src/**'\n")
+        self.assertTrue(sl.deploy_expected(f, "main", ["src/a/b.go"]))
+        self.assertFalse(sl.deploy_expected(f, "main", ["README.md"]))
+        self.assertFalse(sl.deploy_expected(f, "staging", ["src/a.go"]))
+        self.assertIsNone(sl.cd_filters("on:\n  workflow_dispatch:\n"))
+
+
+class PrBlock(Fixture):
+    def test_pr_block_roundtrip_add_set_parse(self):
+        p = os.path.join(self.t, "progress.md")
+        with open(p, "w") as fh:
+            fh.write("# s1\n\nnotes\n")
+        self.assertEqual(self.ship("prblock", "add", p, "--repo", "svc", "--pr", "12", "--unit", "1.1",
+                                   "--title", "a | b"), 0)
+        self.ship("prblock", "add", p, "--repo", "gw", "--pr", "3", "--unit", "1.2", "--title", "gw")
+        self.ship("prblock", "add", p, "--repo", "svc", "--pr", "12", "--unit", "1.1", "--title", "dup")
+        self.ship("prblock", "set", p, "--repo", "svc", "--pr", "12", "--level", "staging", "--value", "ok abc1234")
+        text = open(p).read()
+        self.assertTrue(text.startswith("# s1\n\nnotes\n"))
+        levels, rows = sl.prblock_parse(text)
+        self.assertEqual(levels, ["develop", "staging", "main"])
+        self.assertEqual([(r["repo"], r["pr"], r["title"]) for r in rows], [("svc", 12, "a | b"), ("gw", 3, "gw")])
+        self.assertEqual(rows[0]["cells"], {"develop": "", "staging": "ok abc1234", "main": ""})
+        self.assertEqual(sl.prblock_write(text, levels, rows), text)
+
+    def test_pr_block_malformed_is_an_error_not_empty(self):
+        bad = f"{sl.BLOCK_BEGIN}\n| Repo | PR | Unit | Title | develop |\n|---|\n| svc | 12 | 1 | t | - |\n{sl.BLOCK_END}"
+        with self.assertRaises(ValueError):
+            sl.prblock_parse(bad)
+        self.assertIsNone(sl.prblock_parse("no block"))
+
+    def test_pr_block_cells_updated_by_ship_at_level_boundary(self):
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        p = self.scope("s1", [("svc", 1)])
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        row = sl.prblock_parse(open(p).read())[1][0]
+        self.assertRegex(row["cells"]["staging"], r"^ok [0-9a-f]{7}$")
+        self.assertEqual(row["cells"]["main"], "")
+
+    def test_pr_block_missing_scope_block_stops_with_fallback(self):
+        self.repo("svc")
+        self.config({"svc": ""})
+        d = os.path.join(self.docs, "plans", "s9")
+        os.makedirs(d)
+        with open(os.path.join(d, "progress.md"), "w") as fh:
+            fh.write("# s9\n")
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s9"), 1)
+        self.assertIn("has no PR block", self.stop())
+
+
+class TomlAndInit(Fixture):
+    def test_toml_subset_roundtrip(self):
+        doc = {"ladder": ["develop", "main"], "tiers": [["a"], ["b", "c"]], "n": 3, "f": False,
+               "repos": {"svc": {"path": "../svc", "levels": {"main": {"gating": ["test \"q\""]}}}}}
+        self.assertEqual(sl.toml_loads(sl.toml_dumps(doc, "# hi\n")), doc)
+        with self.assertRaises(ValueError):
+            sl.toml_loads("a = 1\na = 2\n")
+
+    def ci_repo(self):
+        self.repo("svc", {"a.txt": "x\n", ".github/workflows/ci.yml": "on: [pull_request]\njobs: {}\n",
+                          ".github/workflows/cd.yml": "on:\n  push:\n    branches: [main]\n"})
+        rules = [{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "test"}, {"context": "build"}],
+            "strict_required_status_checks_policy": False}}]
+        self.gh.rules[("org/svc", "staging")] = (None, rules)
+
+    def test_init_gating_never_below_ruleset_and_never_removed(self):
+        self.ci_repo()
+        with open(os.path.join(self.docs, "ship.toml"), "w") as fh:
+            fh.write('report_checks = ["lint-report"]\n[repos.svc.levels.staging]\ngating = ["e2e"]\n')
+        self.assertEqual(ship.init(self.docs, "kalpa", [self.src["svc"]], self.gh, org="org",
+                                   out=self.out.append), 0, self.out)
+        cfg = sl.toml_loads(open(os.path.join(self.docs, "ship.toml")).read())
+        self.assertEqual(cfg["repos"]["svc"]["levels"]["staging"]["gating"], ["e2e", "build", "test"])
+        self.assertEqual(cfg["repos"]["svc"]["cd_workflow"], ".github/workflows/cd.yml")
+        self.assertEqual(cfg["tiers"], [["svc"]])
+        self.assertTrue(any(ln.startswith("drift svc") for ln in self.out))
+        self.out.clear()
+        self.assertEqual(ship.init(self.docs, "kalpa", [self.src["svc"]], self.gh, org="org", check=True,
+                                   out=self.out.append), 0, self.out)
+
+    def test_init_refuses_a_ruleset_required_report_check(self):
+        self.ci_repo()
+        with open(os.path.join(self.docs, "ship.toml"), "w") as fh:
+            fh.write('report_checks = ["build"]\n')
+        with self.assertRaises(Stop) as cm:
+            ship.init(self.docs, "kalpa", [self.src["svc"]], self.gh, org="org", out=self.out.append)
+        self.assertIn("report check", str(cm.exception))
+
+    def test_validate_refuses_gating_shorter_than_ruleset(self):
+        self.ci_repo()
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
+        self.assertIn("lacks ruleset-required build", self.stop())
+
+
+if __name__ == "__main__":
+    unittest.main()

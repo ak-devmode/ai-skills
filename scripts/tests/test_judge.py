@@ -99,6 +99,24 @@ class TestJudge(unittest.TestCase):
         self.assertIn("(1 commits)", prompt)
         self.assertIn(self.rid, prompt)
 
+    def test_prepare_reads_up_to_the_reviewed_head(self):
+        # §4.3a: once the trunk moves on, the judge reads base..reviewed head, the code the runner
+        # pinned to — never base..HEAD, where a later unit's work would count for this one
+        self.ledger(self.base)
+        reviewed = git(self.svc, "rev-parse", "HEAD")
+        git(self.svc, "commit", "-q", "--allow-empty", "-m", "another unit")
+        cases = [("reviewed head", reviewed, 0, f"`{self.base}..{reviewed}` (1 commits)"),
+                 ("head not in the clone", "f" * 40, 3, "reviewed head is not in svc")]
+        for name, head, code, want in cases:
+            with self.subTest(case=name):
+                with open(os.path.join(self.scope, "artifacts", "review-9.1.jsonl"), "w") as fh:
+                    fh.write(json.dumps({"record": "review", "review_id": "9.1-r1",
+                                         "range": {"svc": f"{self.base}..{head}"}}) + "\n")
+                p = self.judge("prepare", "--out-dir", os.path.join(self.tmp.name, name.replace(" ", "-")))
+                self.assertEqual(p.returncode, code, p.stdout + p.stderr)
+                got = read(p.stdout.split("prompt: ")[1].split()[0]) if code == 0 else p.stdout + p.stderr
+                self.assertIn(want, got)
+
     # ---- prepare --lean (plan 7)
     def commit_file(self, name, lines):
         with open(os.path.join(self.svc, name), "w") as fh:

@@ -452,6 +452,22 @@ def scope_bases(scope, unit):
     return out
 
 
+def unit_heads(scope, unit, projects=None):
+    """{repo key: (sha, source)} — per repo, the head the unit was reviewed at: the range end of
+    the latest `review` record naming it in `artifacts/review-<unit>.jsonl` (file order; later
+    rounds win). The runner runs its rows there and the judge reads the diff up to it (§4.3a)."""
+    log = os.path.join(scope or "", "artifacts", f"review-{unit}.jsonl")
+    out = {}
+    for r in read_jsonl(log):
+        if r.get("record") != "review":
+            continue
+        for key, rng in (r.get("range") or {}).items():
+            head = rng.split("..", 1)[1] if ".." in rng else ""
+            if head:
+                out[canonical_key(key, projects)] = (head, f"review {r.get('review_id')}")
+    return out
+
+
 def select(rows, owner):
     """§3.4: `5.1` selects `5.1` and every `5.1/…` row; `None` selects all (closeout)."""
     if owner is None:

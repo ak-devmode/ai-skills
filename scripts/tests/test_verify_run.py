@@ -285,7 +285,6 @@ class TestPin(RunnerTest):
             ("moved checkout pins to the reviewed head", "reviewed", (), "reviewed", "review 5.1-r2 (detached", False),
             ("checkout already at the head", "later", (), "later", "already at it", True),
             ("no review record", None, (), "later", "unpinned: no review record", True),
-            ("head not in this clone", "f" * 40, (), "later", "is not in this clone", True),
             ("explicit --range end wins", "later", ("--range", "svc={base}..{reviewed}"), "reviewed", "--range", False),
             ("explicit --range ..HEAD stays put", "reviewed", ("--range", "svc={base}..HEAD"), "later", "--range", True),
         ]
@@ -305,6 +304,59 @@ class TestPin(RunnerTest):
                 self.assertEqual(self.worktrees(), 1, "the pinned worktree outlived the run")
                 self.assertEqual(git(self.svc, "rev-parse", "HEAD"), self.later, "the checkout itself moved")
 
+    def test_unusable_head_blocks_the_row(self):
+        # fail closed: a named head the runner cannot check out never falls back to other code
+        p = self.go([row("at", "true")], "f" * 40)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        rec = self.pending("at")
+        self.assertEqual((rec["result"], rec["exit_code"]), ("inconclusive", None))
+        self.assertIn("is not in this clone", rec["reason"])
+        self.assertIsNone(rec["pin"]["sha"])
+
+    def test_each_unit_gets_its_own_head(self):
+        # a run with no --owner spans units: each row pins to its own unit's review, and its
+        # own unit's ledger base (review adhoc-04)
+        table = self.env.table([row("a", "git rev-parse HEAD; echo B=$VERIFY_BASE", owner="5.1"),
+                                row("b", "git rev-parse HEAD; echo B=$VERIFY_BASE", owner="5.2")])
+        self.review_log(table, self.reviewed)
+        with open(os.path.join(os.path.dirname(table), "artifacts", "review-5.2.jsonl"), "w") as fh:
+            fh.write(json.dumps({"record": "review", "review_id": "5.2-r1",
+                                 "range": {"svc": f"{self.reviewed}..{self.later}"}}) + "\n")
+        with open(os.path.join(os.path.dirname(table), "closeout-prep.md"), "w") as fh:
+            fh.write(f"- base: 5.1 svc {'a' * 40}\n- base: 5.2 svc {self.reviewed}\n")
+        p = run("verify-run.py", "run", "--table", table, "--log", self.env.priv_log, "--projects",
+                self.env.projects)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        recs = {r["check_id"]: r for r in self.env.records()}
+        self.assertEqual(recs["a"]["sha"], self.reviewed)
+        self.assertEqual(recs["b"]["sha"], self.later)
+        self.assertIn("B=" + "a" * 40, recs["a"]["output_tail"])
+        self.assertIn("B=" + self.reviewed, recs["b"]["output_tail"])
+
+    def test_dirty_is_read_not_assumed(self):
+        # a row that changes a tracked file leaves the next row's checkout dirty (review adhoc-06)
+        p = self.go([row("write", "echo changed > f.txt"), row("after", "true")], self.reviewed)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIs(self.pending("write")["dirty"], False)
+        self.assertIs(self.pending("after")["dirty"], True)
+
+    def test_retry_line_recreates_the_pin(self):
+        # the run's worktree is gone by the time anyone reads the failure (review adhoc-05)
+        p = self.go([row("bad", "exit 1")], self.reviewed)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn(f"worktree add --detach /tmp/pin-{self.reviewed[:10]} {self.reviewed} && "
+                      f"cd /tmp/pin-{self.reviewed[:10]}/sub && exit 1", p.stdout)
+
+    def test_cleanup_failure_is_reported(self):
+        # a worktree git will not remove is named on stderr, never dropped silently (adhoc-07)
+        p = self.go([row("lock", "git worktree lock \"$(git rev-parse --show-toplevel)\"")], self.reviewed)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("[WARN] pinned worktree", p.stderr)
+        wt = [ln.split(" ", 1)[1] for ln in git(self.svc, "worktree", "list", "--porcelain").splitlines()
+              if ln.startswith("worktree ") and "verify-pin-" in ln]
+        self.assertEqual(len(wt), 1)
+        git(self.svc, "worktree", "remove", "-f", "-f", wt[0])
+
     def test_judge_rows_are_not_pinned(self):
         p = self.go([row("jr", "judge", rung="2")], self.reviewed)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -318,7 +370,10 @@ class TestPin(RunnerTest):
         git(self.svc, "add", "-A")
         git(self.svc, "commit", "-q", "-m", "lockfile")
         reviewed = git(self.svc, "rev-parse", "HEAD")
-        git(self.svc, "commit", "-q", "--allow-empty", "-m", "later")
+        with open(os.path.join(self.svc, "sub", "after.txt"), "w") as fh:
+            fh.write("only after the reviewed head\n")
+        git(self.svc, "add", "-A")
+        git(self.svc, "commit", "-q", "-m", "later")
         os.makedirs(os.path.join(self.svc, "sub", "node_modules", "dep"))
         # a build output's node_modules, in a dir the pin does not track: skipped, never a crash
         os.makedirs(os.path.join(self.svc, "sub", ".output", "server", "node_modules"))
@@ -326,18 +381,44 @@ class TestPin(RunnerTest):
             fh.write("node_modules/\n.output/\n")
         check = "test -f node_modules/dep/ok && echo LINKED"
         open(os.path.join(self.svc, "sub", "node_modules", "dep", "ok"), "w").close()
-        cases = [("same lockfile", "v1\n", "pass", "LINKED"), ("lockfile differs", "v2\n", "inconclusive", None)]
-        for name, lock, result, out in cases:
+        link = os.path.join(self.svc, "sub", "node_modules", "@ws", "pkg")
+        venv_pth = os.path.join(self.svc, "sub", ".venv", "lib", "python3.12", "site-packages", "_e.pth")
+        # (name, lockfile, workspace link target or None, editable .venv, result, expected text)
+        cases = [("same lockfile", "v1\n", None, False, "pass", "LINKED"),
+                 ("lockfile differs", "v2\n", None, False, "inconclusive", "installed from other lockfiles"),
+                 ("workspace link re-pointed into the worktree", "v1\n", "sub", False, "pass", "WS-AT-PIN"),
+                 ("workspace package the head lacks", "v1\n", "sub/later-pkg", False, "inconclusive",
+                  "workspace packages the head lacks (@ws/pkg)"),
+                 ("editable install leads back", "v1\n", None, True, "inconclusive", "links back")]
+        check += "; test -f node_modules/@ws/pkg/after.txt || echo WS-AT-PIN"
+        for name, lock, workspace, editable, result, out in cases:
             with self.subTest(case=name):
                 with open(os.path.join(self.svc, "sub", "package-lock.json"), "w") as fh:
                     fh.write(lock)
+                if os.path.lexists(link):
+                    os.remove(link)
+                if workspace:
+                    os.makedirs(os.path.join(self.svc, workspace), exist_ok=True)
+                    os.makedirs(os.path.dirname(link), exist_ok=True)
+                    os.symlink(os.path.join(self.svc, workspace), link)
+                if editable:
+                    os.makedirs(os.path.dirname(venv_pth), exist_ok=True)
+                    with open(venv_pth, "w") as fh:
+                        fh.write(os.path.realpath(self.svc) + "/sub\n")
+                    with open(os.path.join(self.svc, "sub", "uv.lock"), "w") as fh:
+                        fh.write("u\n")
+                    git(self.svc, "add", "sub/uv.lock")
+                    git(self.svc, "commit", "-q", "-m", "uv lock")
+                    reviewed = git(self.svc, "rev-parse", "HEAD")
+                    git(self.svc, "commit", "-q", "--allow-empty", "-m", "later again")
                 p = self.go([row("deps", check), row("root", "true", d=".")], reviewed)
                 rec = self.pending("deps")
                 self.assertEqual(rec["result"], result, p.stdout + p.stderr)
-                if out:
+                if result == "pass":
                     self.assertIn(out, rec["output_tail"])
+                    self.assertIs(rec["dirty"], False)  # the lent link is not a change
                 else:
-                    self.assertIn("deps differ (sub/node_modules", rec["reason"])
+                    self.assertIn(out, rec["reason"])
                     self.assertEqual(self.pending("root")["result"], "pass")  # outside the dep dir: runs
                 self.assertTrue(os.path.isfile(os.path.join(self.svc, "sub", "node_modules", "dep", "ok")),
                                 "removing the worktree deleted the checkout's deps")

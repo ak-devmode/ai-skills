@@ -110,6 +110,7 @@ def cmd_prepare(a):
                    "none", p["log"], f"verify-run.py run --table {p['table']} --log {p['log']} --owner {a.unit}")
     overrides = dict(r.split("=", 1) for r in a.range)
     base = vl.scope_bases(a.scope, a.unit)
+    reviewed = vl.unit_heads(a.scope, a.unit, a.projects)  # the head the runner pinned to (§4.3a)
     repos = sorted({r["repo"] for r in pend})
     vl.require_at_matches(a.projects, repos)
     ranges, stats, judged = [], [], []   # judged: (repo, path, range) with commits, for a lean bundle
@@ -119,6 +120,14 @@ def cmd_prepare(a):
         if head is None:
             return err(f"cannot read repo {repo}", f"a git repo at {path}", "not readable", repo,
                        f"git -C {path} status", cause="environment")
+        want, source = reviewed.get(vl.canonical_key(repo, a.projects), (None, None))
+        if want and repo not in overrides:
+            pinned = subprocess.run(["git", "-C", path, "rev-parse", "--verify", "-q", f"{want}^{{commit}}"],
+                                    capture_output=True, text=True)
+            if pinned.returncode != 0:
+                return err(f"the unit's reviewed head is not in {repo}", f"{want[:10]} ({source}) in the clone",
+                           "missing", path, f"git -C {path} fetch, then re-run", cause="environment")
+            head = pinned.stdout.strip()
         if repo in overrides:
             rng = overrides[repo]
         elif repo in base:

@@ -181,25 +181,37 @@ else `null`) · `command` · `exit_code` (`null` if not run) · `duration_s` · 
 4.3a **Rows run at the reviewed head** (lever `pinned-sha-runner`, Alex 2026-12-20). A unit
 verified after its repo moved on — merged, then other units landed on the trunk — would
 otherwise be evidenced by code it never contained (WellMed 211.9 and 243.5 ran suites at
-later SHAs). Per repo the runner takes the unit's head: the end of an explicit
-`--range REPO=BASE..REV`, else the range end of the latest `review` record naming that repo
-in `artifacts/review-<unit>.jsonl`. Then:
+later SHAs). Per row, the runner takes its own unit's head for the row's repo
+(`verify_lib.unit_heads`): the end of an explicit `--range REPO=BASE..REV`, else the range
+end of the latest `review` record naming that repo in `artifacts/review-<unit>.jsonl`. A run
+with no `--owner` spans units, so heads and ledger bases are resolved per row's unit. Then:
 - the checkout's HEAD is that head → the row runs in place, dirty tree and all (§5.2's
   pre-PR case is unchanged);
-- the checkout has moved → the repo's rows run in one detached worktree at the head, made for
-  the run and removed after it; `sha` is the head and `dirty` is `false`;
-- no review record names the repo, or the clone lacks the head (never fetched — the runner
-  does not fetch) → the row runs in place, and `pin` says why it is unpinned.
+- the checkout has moved → the row runs in a detached worktree at the head, shared by the
+  run's rows pinned there and removed after the run (a removal git refuses is a `[WARN]`
+  naming the path); `sha` is the head and `dirty` is read before each row like anywhere else;
+- no review record names the repo → the row runs in place, and `pin` says it is unpinned;
+- a head is named but the clone lacks it (the runner never fetches), or the worktree cannot
+  be made → the row is not run: `inconclusive`, never evidence from other code.
 
-`pin` is `{sha, source}`: `sha` is the pinned head, or `null` when unpinned; `source` names
-where it came from (`review <id>`, `--range`) or why there is none (`unpinned: …`). The
-judge reads it from the record; an unpinned row is evidence about the checkout's HEAD only.
+`pin` is `{sha, source}` (plus `lent`, the dep dirs a worktree borrowed): `sha` is the pinned
+head, or `null`; `source` names where it came from (`review <id>`, `--range`) or why there is
+none (`unpinned: …`). `judge.py prepare` reads the diff up to the same head, so the judge and
+the runner see one unit's code; it stops (exit 3) when the head is not in the clone.
 
 An installed-dependency dir the worktree lacks (`node_modules`, `.venv`, up to three levels
-down) is lent from the checkout as a symlink when its lockfiles at the head match the
-checkout's working tree. When they differ, a row whose `cwd` sits under that dir's parent is
-not run: `inconclusive`, reason `deps differ` — install them in a checkout at the head and run
-the row there. Never a pass from deps built for other code.
+down, in a directory the head tracks a lockfile in) is lent from the checkout as a symlink when
+its lockfiles at the head match the checkout's working tree. Nothing borrowed may lead back
+into the checkout, which would run its later source: a dep dir whose top-level (or `@scope/`)
+entries include workspace-package symlinks into the checkout (pnpm/npm workspaces — wellmed-fe's
+`core`, `layers/*`) is lent as a *shadow*, a real dir in the worktree whose entries link to the
+checkout's, except each workspace link, re-pointed at the same package inside the worktree; a
+workspace package the head lacks, or an editable install's `.pth` or `direct_url.json` (.venv)
+naming the checkout, is not lent at all. Otherwise a row whose
+`cwd` sits under that dir's parent is not run: `inconclusive`, reason `deps differ` — install
+them in a checkout at the head and run the row there. Never a pass from deps built for other
+code. A pinned worktree is gone after the run: a row whose evidence is a file it writes must
+write it outside the repo, and its §10 `next` line recreates the worktree at the pin.
 
 4.4 **`judged`** — one record per check the judge assessed: `check_id` · `judge` (§4.6) ·
 `verdict` (`pass | fail | inconclusive`) · `rung_reached` · `reason`.

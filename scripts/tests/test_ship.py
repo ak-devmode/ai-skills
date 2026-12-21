@@ -2378,6 +2378,94 @@ class CommitFromHealthEngine(Clocked):
         self.assertIn("staging hq #101 deploy ok", self.steps())
 
 
+GATEWAY_CONF = """# /etc/nginx/conf.d/gateway-go.conf (shape read 2026-12-21)
+upstream gateway_http {
+    server 127.0.0.1:18080;
+}
+upstream gateway_grpc {
+    server 127.0.0.1:19090;
+}
+server {
+    listen 443 ssl http2;
+    server_name api.example;
+    include /etc/nginx/gateway-extra.d/*.conf;
+    location / { proxy_pass http://gateway_http; }
+    location /grpc { grpc_pass grpc://gateway_grpc; }
+}
+"""
+
+
+class OuterInclude(unittest.TestCase):
+    """11.2 item 4: `[repos.X] upstreams` names the upstreams to inventory; with it, an include
+    outside any upstream is allowed and only the named upstreams are read. Without it the refusal
+    stays — a health table alone no longer licenses an outer include."""
+
+    def setUp(self):
+        self.ns = host_ns()
+
+    def run_main(self, args, conf=GATEWAY_CONF):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "gateway-go.conf"), "w") as fh:
+            fh.write(conf)
+        probes = []
+        self.ns["sh"] = lambda c: ""
+        self.ns["probe"] = lambda port, how: probes.append((port, how)) or True
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.ns["main"](dict({"pidfile": "/nonexistent", "conf": os.path.join(d, "gateway-go.conf")}, **args))
+        return json.loads(buf.getvalue()), probes
+
+    HEALTH = {"gateway_http": "/health", "gateway_grpc": "grpc"}
+
+    def test_named_upstreams_read_past_a_server_level_include(self):
+        obs, probes = self.run_main({"health": self.HEALTH, "upstreams": ["gateway_http", "gateway_grpc"]})
+        self.assertEqual(sorted(probes), [(18080, "/health"), (19090, "grpc")])
+        self.assertEqual(sorted(u["name"] for u in obs["upstreams"]), ["gateway_grpc:19090", "gateway_http:18080"])
+
+    def test_only_the_named_upstreams_are_read(self):
+        obs, probes = self.run_main({"health": "/health", "upstreams": ["gateway_http"]})
+        self.assertEqual(probes, [(18080, "/health")])
+
+    def test_without_upstreams_the_outer_include_is_refused(self):
+        for health in (self.HEALTH, "/health"):
+            with self.subTest(health=health), self.assertRaises(ValueError):
+                self.run_main({"health": health})
+
+    def test_a_named_upstream_that_is_absent_aborts(self):
+        with self.assertRaises(ValueError):
+            self.run_main({"health": "/health", "upstreams": ["gateway_http", "gateway_ws"]})
+
+    def test_an_include_inside_an_upstream_still_aborts(self):
+        conf = GATEWAY_CONF.replace("server 127.0.0.1:18080;", "server 127.0.0.1:18080; include /etc/x.conf;")
+        with self.assertRaises(ValueError):
+            self.run_main({"health": "/health", "upstreams": ["gateway_http"]}, conf)
+
+    def test_host_passes_the_named_upstreams(self):
+        sent = []
+
+        def fake(cmd, **kw):
+            if "send-command" in cmd:
+                sent.append(json.loads(cmd[cmd.index("--parameters") + 1])["commands"][0])
+                return 0, "cid\n", ""
+            return 0, json.dumps(["Success", json.dumps({"flock": True, "upstreams": []})]), ""
+        cfg = fleet()
+        with mock.patch.object(sl, "sh", fake), mock.patch.object(sl.time, "sleep", lambda s: None):
+            sl.Host(cfg["deploy"]).serving("staging", sl.deploy_target(cfg, "gateway-go", "staging"))
+        self.assertIn('"upstreams": ["gateway_http", "gateway_grpc"]', sent[0])
+
+    def test_bad_upstreams_config_is_named(self):
+        for mutate, key in ((lambda r: r.update(upstreams="gateway_http"), "[repos.gateway-go] upstreams"),
+                            (lambda r: r.update(upstreams=[]), "[repos.gateway-go] upstreams"),
+                            (lambda r: r["health"].pop("gateway_grpc"), "[repos.gateway-go] health"),
+                            (lambda r: r["health"].update(gateway_ws="/h"), "[repos.gateway-go] health")):
+            with self.subTest(key):
+                cfg = fleet()
+                mutate(cfg["repos"]["gateway-go"])
+                self.assertTrue(any(key in m for m in sl.deploy_missing(cfg, "gateway-go", "main")),
+                                sl.deploy_missing(cfg, "gateway-go", "main"))
+        self.assertEqual(sl.deploy_missing(fleet(), "gateway-go", "main"), [])
+
+
 if __name__ == "__main__":
     unittest.main()
 

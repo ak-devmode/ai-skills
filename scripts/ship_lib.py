@@ -661,8 +661,8 @@ def servers_of(conf, default, outer_include=False):
     # or at top level of an include file (named `default`, the file's basename). A server
     # directive anywhere else, one whose address is not host:port, or unbalanced braces raise
     # ValueError. `down` and `backup` servers do not serve. An `include` inside an upstream hides
-    # servers and always raises; elsewhere it raises unless the caller names its upstreams
-    # (`outer_include`) — nginx refuses a duplicate upstream name, so an outer include cannot add
+    # servers and always raises; elsewhere it raises unless ship.toml names the upstreams to read
+    # (`[repos.X] upstreams` -> `outer_include`) — nginx refuses a duplicate upstream name, so an outer include cannot add
     # servers to a named one (11.1-r4-03).
     stack, stmt, out = [], [], []
     for kind, t in tokens(conf):
@@ -798,6 +798,7 @@ def main(a):
             procs[w] = (read(f"/proc/{w}/cmdline").replace("\0", " "), proc_start(stat, btime, hz))
     wstart = serving_since(procs)
     ps = [] if ver else sh("docker ps --format '{{.Image}}|{{.Ports}}'").splitlines()
+    names = a.get("upstreams")  # only these are read, and an include outside any upstream is allowed
     files = sorted(glob.glob(a["conf"]))
     if not files:
         raise ValueError(f"upstream_conf {a['conf']} matches no file")
@@ -805,12 +806,17 @@ def main(a):
     for f in files:
         with open(f) as fh:  # unreadable upstream config aborts the read, never "no ports" (11.1-r2-05)
             conf = fh.read()
-        found += [(f, name, port) for name, port in servers_of(conf, os.path.basename(f), isinstance(health, dict))]
-    if isinstance(health, dict):  # the table selects: legacy nginx.conf holds other services' upstreams
-        missing = sorted(u for u in health if not any(nm == u for _, nm, _ in found))
+        found += [(f, name, port) for name, port in servers_of(conf, os.path.basename(f), bool(names))]
+    select = names or (list(health) if isinstance(health, dict) else None)
+    if select:  # the named upstreams (11.2 item 4), else a health table, select this repo's servers
+        missing = sorted(u for u in select if not any(nm == u for _, nm, _ in found))
         if missing:
             raise ValueError(f"no active server for upstream(s) {', '.join(missing)} in {a['conf']}")
-        found = [x for x in found if x[1] in health]
+        found = [x for x in found if x[1] in select]
+    if isinstance(health, dict):
+        unprobed = sorted({nm for _, nm, _ in found if nm not in health})
+        if unprobed:
+            raise ValueError(f"no health probe for upstream(s) {', '.join(unprobed)}")
     if not found:
         raise ValueError(f"no active upstream server in {a['conf']}")
     ups = []
@@ -920,6 +926,11 @@ def deploy_missing(cfg, repo, lv):
             missing.append(f"[deploy.roles.{role}] nginx_pid")
         if not eff.get("upstream_conf"):
             missing.append(f"[repos.{repo}] upstream_conf or serve_port")
+    ups = eff.get("upstreams")  # 11.2 item 4: the upstreams to inventory, past an outer include
+    if ups is not None and (not isinstance(ups, list) or not ups or not all(isinstance(x, str) and x for x in ups)):
+        missing.append(f"[repos.{repo}] upstreams (a non-empty list of upstream names, not {json.dumps(ups)})")
+    elif ups and isinstance(health, dict) and set(health) != set(ups):
+        missing.append(f"[repos.{repo}] health (a table names exactly the upstreams {', '.join(ups)})")
     vf = eff.get("version_from", "image")
     if vf not in ("image", "health"):
         missing.append(f"[repos.{repo}] version_from (\"image\" or \"health\", not {json.dumps(vf)})")
@@ -966,6 +977,8 @@ class Host:
         args["health"] = repo_cfg.get("health", "/health")
         if repo_cfg.get("version_from") == "health":
             args["version"] = repo_cfg["version_field"]
+        if repo_cfg.get("upstreams"):
+            args["upstreams"] = list(repo_cfg["upstreams"])
         prefix = repo_cfg.get("deploy_state")
         if repo_cfg.get("migrates") and not prefix:
             raise Stop("a migrating repo needs deploy_state in ship.toml [repos.<name>] — its "

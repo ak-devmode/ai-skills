@@ -2120,7 +2120,7 @@ class HostByRole(unittest.TestCase):
             (lambda c: c["deploy"]["roles"]["app"].pop("flock"), "[deploy.roles.app] flock"),
             (lambda c: c["deploy"]["roles"]["app"].pop("nginx_pid"), "[deploy.roles.app] nginx_pid"),
             (lambda c: c["deploy"].pop("roles"), "[deploy.roles.app] flock"),
-            (lambda c: c["repos"]["backbone"].pop("upstream_conf"), "[repos.backbone] upstream_conf"),
+            (lambda c: c["repos"]["backbone"].pop("upstream_conf"), "[repos.backbone] upstream_conf or serve_port"),
         ]
         for mutate, key in cases:
             with self.subTest(key):
@@ -2226,6 +2226,156 @@ class TagMatch(unittest.TestCase):
         self.assertEqual(ship.Engine.superseded(g, self.obs(f"k/b:sha-{later[:8]}"), merge), later)
         self.assertIsNone(ship.Engine.superseded(g, self.obs(f"k/b:sha-{later[:6]}"), merge))
         self.assertIsNone(ship.Engine.superseded(g, self.obs(f"k/b:sha-{later[:8]}-rc"), merge))
+
+
+class CommitFromHealth(unittest.TestCase):
+    """11.2 item 3: `version_from = "health"` reads the served commit from the health JSON
+    (`version_field`) on each upstream port, by the tag_proves prefix rule on bare hex; flock,
+    loaded-upstream and health checks stay. `serve_port` is a fixed port with no nginx: no
+    upstream file, no worker-start check, no flock unless configured (wellmed-hq)."""
+
+    SHA = "3f9c2e1d" + "a" * 32
+
+    def setUp(self):
+        self.ns = host_ns()
+
+    def test_fleet_config_resolves(self):
+        cfg = fleet()
+        cfg["repos"]["wellmed-fe"]["flock"] = "/opt/wellmed/.host.lock"
+        for repo in ("wellmed-fe", "wellmed-hq"):
+            for lv in ("staging", "main"):
+                with self.subTest(repo=repo, lv=lv):
+                    self.assertEqual(sl.deploy_missing(cfg, repo, lv), [])
+        hq = sl.deploy_target(cfg, "wellmed-hq", "staging")
+        self.assertIsNone(hq["flock"])  # the app role's nginx lock is not hq's: no nginx in front of it
+        self.assertEqual(hq["serve_port"], 8082)
+        self.assertEqual(sl.deploy_target(cfg, "wellmed-hq", "main")["instance"], "i-0163828b80f03e8a5")
+
+    def test_bad_version_settings_are_named(self):
+        cases = [
+            (lambda r: r.pop("version_field"), "wellmed-fe", "[repos.wellmed-fe] version_field"),
+            (lambda r: r.update(version_from="tag"), "wellmed-fe", "[repos.wellmed-fe] version_from"),
+            (lambda r: r.update(health="grpc"), "wellmed-fe", "[repos.wellmed-fe] health"),
+            (lambda r: r.update(migrates=True, deploy_state="/w/{env}/fe/DEPLOY_STATE"), "wellmed-fe",
+             "[repos.wellmed-fe] version_from"),
+            (lambda r: r.update(upstream_conf="/opt/x.conf"), "wellmed-hq", "[repos.wellmed-hq] serve_port"),
+            (lambda r: r.update(serve_port="8082"), "wellmed-hq", "[repos.wellmed-hq] serve_port"),
+            (lambda r: r.pop("serve_port"), "wellmed-hq", "[repos.wellmed-hq] upstream_conf"),
+        ]
+        for mutate, repo, key in cases:
+            with self.subTest(key=key, repo=repo):
+                cfg = fleet()
+                cfg["repos"]["wellmed-fe"]["flock"] = "/opt/wellmed/.host.lock"
+                mutate(cfg["repos"][repo])
+                self.assertTrue(any(key in m for m in sl.deploy_missing(cfg, repo, "main")),
+                                sl.deploy_missing(cfg, repo, "main"))
+
+    def test_judge_reads_the_health_commit_by_the_prefix_rule(self):
+        def obs(version, **kw):
+            return {"flock": True, "upstreams": [dict({"name": "upstream.conf:3001", "port": 3001, "file_mtime": 10,
+                                                       "worker_start": 20, "version": version, "healthy": True}, **kw)]}
+        for v, ok in ((self.SHA, True), (self.SHA[:7], True), (self.SHA[:8], True), (self.SHA[:6], False),
+                      ("3f9c2e1e", False), ("sha-" + self.SHA[:7], False), (None, False), (7, False)):
+            with self.subTest(v):
+                self.assertEqual(sl.judge_proof(obs(v), self.SHA, False)[0], ok)
+        self.assertEqual(sl.judge_proof(obs(self.SHA, healthy=False), self.SHA, False)[2], "unhealthy")
+        self.assertEqual(sl.judge_proof(obs(self.SHA, worker_start=5), self.SHA, False)[2], "mid-swap")
+        fixed = obs(self.SHA[:7], file_mtime=None, worker_start=None)
+        self.assertEqual(sl.judge_proof(fixed, self.SHA, False)[2], "mid-swap")  # nginx proofs keep the check
+        self.assertTrue(sl.judge_proof(fixed, self.SHA, False, nginx=False)[0])
+
+    def run_main(self, args, files=None, body='{"version": "3f9c2e1"}'):
+        d = tempfile.mkdtemp()
+        for name, text in (files or {}).items():
+            with open(os.path.join(d, name), "w") as fh:
+                fh.write(text)
+        calls = []
+        self.ns["sh"] = lambda c: calls.append(c) or ""
+        self.ns["fetch"] = lambda port, path: calls.append((port, path)) or (True, body)
+        self.ns["probe"] = lambda port, how: self.fail("version mode reads health through fetch")
+        if files:
+            args = dict(args, conf=os.path.join(d, "*.conf"))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.ns["main"](args)
+        return json.loads(buf.getvalue()), calls
+
+    def test_host_serve_port_reads_one_fixed_port(self):  # wellmed-hq: systemd on 127.0.0.1:8082
+        obs, calls = self.run_main({"port": 8082, "health": "/health", "version": "version"})
+        self.assertEqual(obs["upstreams"], [{"name": "port:8082", "port": 8082, "file_mtime": None,
+                                             "worker_start": None, "version": "3f9c2e1", "healthy": True}])
+        self.assertEqual(calls, [(8082, "/health")])  # no pgrep, no docker ps
+        self.assertTrue(sl.judge_proof(obs, self.SHA, False, nginx=False)[0])
+
+    def test_host_version_behind_the_nginx_upstream(self):  # wellmed-fe: PM2 behind upstream.conf
+        obs, calls = self.run_main({"pidfile": "/nonexistent", "health": "/api/health", "version": "version"},
+                                   {"upstream.conf": "server 127.0.0.1:3001;\n"}, body=json.dumps({"version": self.SHA}))
+        u = obs["upstreams"][0]
+        self.assertEqual((u["port"], u["version"], u["healthy"]), (3001, self.SHA, True))
+        self.assertNotIn("images", u)
+        self.assertIn((3001, "/api/health"), calls)
+
+    def test_serve_port_in_image_mode_reads_the_container_on_that_port(self):
+        self.ns["sh"] = lambda c: "kalpa/hq:sha-3f9c2e1|0.0.0.0:8082->8082/tcp" if "docker" in c else ""
+        self.ns["probe"] = lambda port, how: True
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.ns["main"]({"port": 8082, "health": "/health"})
+        obs = json.loads(buf.getvalue())
+        self.assertEqual(obs["upstreams"][0]["images"], ["kalpa/hq:sha-3f9c2e1"])
+        self.assertTrue(sl.judge_proof(obs, self.SHA, False, nginx=False)[0])
+
+    def test_unreadable_health_json_serves_no_commit(self):
+        for body in ("not json", "[]", "{}", '{"version": {"sha": "x"}}'):
+            with self.subTest(body):
+                obs, _ = self.run_main({"port": 8082, "health": "/health", "version": "version"}, body=body)
+                self.assertIsNone(obs["upstreams"][0]["version"])
+                self.assertEqual(sl.judge_proof(obs, self.SHA, False, nginx=False)[2], "image")
+        obs, _ = self.run_main({"port": 8082, "health": "/health", "version": "build.sha"},
+                               body='{"build": {"sha": "3f9c2e1"}}')
+        self.assertEqual(obs["upstreams"][0]["version"], "3f9c2e1")
+
+    def test_serve_port_host_script_takes_no_lock_and_no_pidfile(self):
+        sent = []
+
+        def fake(cmd, **kw):
+            if "send-command" in cmd:
+                sent.append(json.loads(cmd[cmd.index("--parameters") + 1])["commands"][0])
+                return 0, "cid\n", ""
+            return 0, json.dumps(["Success", json.dumps({"flock": True, "upstreams": []})]), ""
+        cfg = fleet()
+        with mock.patch.object(sl, "sh", fake), mock.patch.object(sl.time, "sleep", lambda s: None):
+            sl.Host(cfg["deploy"]).serving("prod", sl.deploy_target(cfg, "wellmed-hq", "main"))
+            cfg["repos"]["wellmed-hq"]["flock"] = "/opt/wellmed/hq.lock"
+            sl.Host(cfg["deploy"]).serving("prod", sl.deploy_target(cfg, "wellmed-hq", "main"))
+        self.assertNotIn("flock", sent[0].split("python3 -")[0])
+        self.assertIn('"port": 8082', sent[0])
+        self.assertNotIn("pidfile", sent[0].split("<<'SHIP_PY'")[0])
+        self.assertIn("exec 9>/opt/wellmed/hq.lock", sent[1])
+
+
+class CommitFromHealthEngine(Clocked):
+    def test_serve_port_health_version_proves_and_follows_a_later_deploy(self):
+        self.repo("hq", {"a.txt": "".join(f"line {i}\n" for i in range(30)),
+                         ".github/workflows/cd.yml": "on:\n  push:\n    branches: [staging, main]\njobs: {}\n"})
+        self.config({"hq": 'cd_workflow = ".github/workflows/cd.yml"\nserve_port = 8082\nversion_from = "health"\n'
+                           'version_field = "version"'})
+        self.feature("hq", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("hq", 1)])
+
+        def obs(env, rc):
+            self.assertEqual(rc["serve_port"], 8082)
+            tip = git(self.gh.remotes["org/hq"], "rev-parse", env)
+            return {"flock": True, "upstreams": [{"name": "port:8082", "port": 8082, "file_mtime": None,
+                                                  "worker_start": None, "version": tip[:7], "healthy": True}]}
+        self.host.obs = obs
+
+        def later(slug, base, n):
+            if base == "staging" and n == 101:
+                self.hotfix("hq", "staging", "a.txt", "line 3\n", "line 3 later\n", "later deploy")
+        self.gh.on_merge = later
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertIn("staging hq #101 deploy ok", self.steps())
 
 
 if __name__ == "__main__":

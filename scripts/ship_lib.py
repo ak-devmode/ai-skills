@@ -528,6 +528,19 @@ def tag_hex(tag):
     return m.group(1) if m else None
 
 
+HEX_VERSION = re.compile(r"[0-9a-f]{7,40}")
+
+
+def served_of(u):
+    """[(shown, hex or None)] for one upstream: the commit its health JSON reports (`version`,
+    11.2 item 3: bare 7-40 hex) or each distinct image behind its port (a `sha-<hex>` tag)."""
+    if "version" in u:
+        v = u["version"]
+        return [(str(v), v if isinstance(v, str) and HEX_VERSION.fullmatch(v) else None)]
+    imgs = sorted(set(u.get("images") or ([u["image"]] if u.get("image") else [])))
+    return [(i, tag_hex(image_tag(i))) for i in imgs]
+
+
 def tag_proves(tag, sha):
     """11.2 item 2: `sha-<hex>`, 7-40 lowercase hex, a prefix of `sha` — the short length varies by
     repo (`git rev-parse --short`: backbone 8, finance 7), so neither a fixed slice nor startswith."""
@@ -535,7 +548,7 @@ def tag_proves(tag, sha):
     return bool(h and sha and sha.startswith(h))
 
 
-def judge_proof(obs, merge_sha, migrates):
+def judge_proof(obs, merge_sha, migrates, nginx=True):
     """(ok, reason, code) for a serving-state observation:
       {"flock": bool, "upstreams": [{"name", "port", "file_mtime", "worker_start", "images",
        "healthy"}], "complete": str|None, "complete_err": str}
@@ -548,11 +561,12 @@ def judge_proof(obs, merge_sha, migrates):
     `converged` and `tag` the served image. An absent or malformed record is code `record`,
     which the engine STOPs on at once: no wait makes a deploy that never writes one prove itself.
     It is checked right after the flock, before any upstream: an old image must not turn it into a wait.
+    `nginx=False` (a `serve_port` service, 11.2 item 3) skips the loaded-upstream check: no nginx.
     code (11.1-r1-09) names what is missing:
     flock | mid-swap | image | unhealthy | sync | record | none — every one but `record` waits
     until its deadline and only then STOPs; `image` may also be a later deploy that superseded
     this one."""
-    want = f"sha-{merge_sha[:7]}"
+    want = f"sha-{merge_sha[:7]}"  # shown only: the match is tag_proves' >= 7-hex prefix
     if not obs or not obs.get("flock"):
         return False, "serving state not read under the nginx-edit flock (a deploy is mid-swap)", "flock"
     rec = None
@@ -574,12 +588,13 @@ def judge_proof(obs, merge_sha, migrates):
     if not ups:
         return False, "no upstream read", "none"
     for u in ups:
-        if u.get("worker_start") is None or u.get("file_mtime") is None or \
-                not u["worker_start"] > u["file_mtime"]:
+        if nginx and (u.get("worker_start") is None or u.get("file_mtime") is None or
+                      not u["worker_start"] > u["file_mtime"]):
             return False, f"upstream {u.get('name')}: file newer than the live nginx workers (not loaded — mid-swap)", \
                 "mid-swap"
-        imgs = sorted(set(u.get("images") or ([u["image"]] if u.get("image") else [])))
-        if len(imgs) != 1 or not tag_proves(image_tag(imgs[0]), merge_sha):
+        served = served_of(u)
+        imgs = [x for x, _ in served]
+        if len(served) != 1 or not (served[0][1] and merge_sha.startswith(served[0][1])):
             return False, f"upstream {u.get('name')} serves {', '.join(imgs) or 'nothing'}, want {want} (rollback?)", \
                 "image"
         if not u.get("healthy"):
@@ -682,13 +697,32 @@ def servers_of(conf, default, outer_include=False):
     return out
 
 
+def fetch(port, path):
+    # (status 200, body): a refused or failed GET is (False, "")
+    try:
+        r = urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=5)
+        return r.status == 200, r.read(65536).decode("utf-8", "replace")
+    except Exception:
+        return False, ""
+
+
 def probe(port, how):
     if how == "grpc":
         return subprocess.run(["grpc_health_probe", f"-addr=127.0.0.1:{port}"], capture_output=True).returncode == 0
+    return fetch(port, how)[0]
+
+
+def version_of(body, field):
+    # the served commit from a health JSON body (`field` may be dotted), or None: never a guess
     try:
-        return urllib.request.urlopen(f"http://127.0.0.1:{port}{how}", timeout=5).status == 200
-    except Exception:
-        return False
+        v = json.loads(body)
+    except ValueError:
+        return None
+    for k in field.split("."):
+        if not isinstance(v, dict):
+            return None
+        v = v.get(k)
+    return v if isinstance(v, str) else None
 
 
 def read_complete(name, region):
@@ -740,6 +774,20 @@ def boot_epoch():
 
 
 def main(a):
+    health = a["health"]  # one probe for every upstream, or {upstream: "grpc" | "/path"} (11.1-r3-08)
+    ver = a.get("version")  # version_from health: the JSON field naming the served commit (11.2 item 3)
+    if a.get("port"):  # serve_port: one fixed port, no nginx in front — no pidfile, no upstream file
+        ups, port = [], a["port"]
+        u = {"name": f"port:{port}", "port": port, "file_mtime": None, "worker_start": None}
+        if ver:
+            u["healthy"], body = fetch(port, health)
+            u["version"] = version_of(body, ver)
+        else:
+            u["images"] = images_on(sh("docker ps --format '{{.Image}}|{{.Ports}}'").splitlines(), port)
+            u["healthy"] = probe(port, health)
+        ups.append(u)
+        print(json.dumps({"flock": True, "upstreams": ups}))
+        return
     btime = boot_epoch()
     hz = os.sysconf("SC_CLK_TCK")
     pid = read(a["pidfile"]).strip()
@@ -749,8 +797,7 @@ def main(a):
         if stat:
             procs[w] = (read(f"/proc/{w}/cmdline").replace("\0", " "), proc_start(stat, btime, hz))
     wstart = serving_since(procs)
-    ps = sh("docker ps --format '{{.Image}}|{{.Ports}}'").splitlines()
-    health = a["health"]  # one probe for every upstream, or {upstream: "grpc" | "/path"} (11.1-r3-08)
+    ps = [] if ver else sh("docker ps --format '{{.Image}}|{{.Ports}}'").splitlines()
     files = sorted(glob.glob(a["conf"]))
     if not files:
         raise ValueError(f"upstream_conf {a['conf']} matches no file")
@@ -768,9 +815,14 @@ def main(a):
         raise ValueError(f"no active upstream server in {a['conf']}")
     ups = []
     for f, name, port in found:
-        ups.append({"name": f"{name}:{port}", "port": port, "file_mtime": os.stat(f).st_mtime,
-                    "worker_start": wstart, "images": images_on(ps, port),
-                    "healthy": probe(port, health[name] if isinstance(health, dict) else health)})
+        how = health[name] if isinstance(health, dict) else health
+        u = {"name": f"{name}:{port}", "port": port, "file_mtime": os.stat(f).st_mtime, "worker_start": wstart}
+        if ver:
+            u["healthy"], body = fetch(port, how)
+            u["version"] = version_of(body, ver)
+        else:
+            u["images"], u["healthy"] = images_on(ps, port), probe(port, how)
+        ups.append(u)
     obs = {"flock": True, "upstreams": ups}
     if a.get("complete"):
         obs["complete"], obs["complete_err"] = read_complete(a["complete"]["name"], a["complete"].get("region"))
@@ -784,9 +836,11 @@ if __name__ == "__main__":
         print(json.dumps({"error": f"{type(e).__name__}: {e}"}))
 """
 
-HOST_SCRIPT = """exec 9>__LOCK__
+HOST_LOCK = """exec 9>__LOCK__
 flock -w 120 9 || { echo '{"flock": false}'; exit 0; }
-python3 - __ARGS__ <<'SHIP_PY'
+"""
+# no lock lines for a serve_port service with no flock configured (11.2 item 3): nothing swaps under it
+HOST_SCRIPT = """__LOCKLINES__python3 - __ARGS__ <<'SHIP_PY'
 __PY__
 SHIP_PY
 """
@@ -822,7 +876,7 @@ def reviewer_token(cfg, slug, platform=None, http=None, now=None):
 # `[repos.X] host` names the role and `[repos.X.levels.<lv>]` may override it (wellmed-hq: the app
 # host in staging, the webhost in prod), `[deploy.roles.<role>]` holds the nginx settings. Every
 # key a proof needs is read from ship.toml or named as missing — never a default host or lock.
-DEPLOY_KEYS = ("host", "flock", "upstream_conf", "health")
+DEPLOY_KEYS = ("host", "flock", "upstream_conf", "serve_port", "health", "version_from", "version_field", "upstreams")
 
 
 def _deploy_cfg(cfg, repo, lv):
@@ -851,12 +905,33 @@ def deploy_missing(cfg, repo, lv):
     eff, _ = _deploy_cfg(cfg, repo, lv)
     role, _, missing = deploy_host(cfg, repo, lv)
     rs = ((cfg.get("deploy") or {}).get("roles") or {}).get(role) or {} if role else {}
-    if role and not (eff.get("flock") or rs.get("flock")):
-        missing.append(f"[deploy.roles.{role}] flock")
-    if role and not rs.get("nginx_pid"):
-        missing.append(f"[deploy.roles.{role}] nginx_pid")
-    if not eff.get("upstream_conf"):
-        missing.append(f"[repos.{repo}] upstream_conf")
+    port, health = eff.get("serve_port"), eff.get("health", "/health")
+    if port is not None:  # a fixed port, no nginx: no upstream file, pidfile or role lock (11.2 item 3)
+        if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
+            missing.append(f"[repos.{repo}] serve_port (an integer port, not {json.dumps(port)})")
+        if eff.get("upstream_conf") or eff.get("upstreams"):
+            missing.append(f"[repos.{repo}] serve_port or upstream_conf, not both")
+        if isinstance(health, dict):
+            missing.append(f"[repos.{repo}] health (one probe: a serve_port has no named upstreams)")
+    else:
+        if role and not (eff.get("flock") or rs.get("flock")):
+            missing.append(f"[deploy.roles.{role}] flock")
+        if role and not rs.get("nginx_pid"):
+            missing.append(f"[deploy.roles.{role}] nginx_pid")
+        if not eff.get("upstream_conf"):
+            missing.append(f"[repos.{repo}] upstream_conf or serve_port")
+    vf = eff.get("version_from", "image")
+    if vf not in ("image", "health"):
+        missing.append(f"[repos.{repo}] version_from (\"image\" or \"health\", not {json.dumps(vf)})")
+    elif vf == "health":
+        if not isinstance(eff.get("version_field"), str) or not eff["version_field"]:
+            missing.append(f"[repos.{repo}] version_field")
+        if any(not (isinstance(h, str) and h.startswith("/")) for h in
+               (health.values() if isinstance(health, dict) else [health])):
+            missing.append(f"[repos.{repo}] health (an HTTP path: the served commit is read from its JSON)")
+        if eff.get("migrates"):
+            missing.append(f"[repos.{repo}] version_from = \"image\" (a migrating repo's D65 record names the "
+                           "served image)")
     return missing
 
 
@@ -868,9 +943,11 @@ def deploy_target(cfg, repo, lv):
         raise Stop(f"{repo} {lv} deploy proof unconfigured: set {', '.join(missing)} in ship.toml")
     eff, _ = _deploy_cfg(cfg, repo, lv)
     role, inst, _ = deploy_host(cfg, repo, lv)
-    rs = cfg["deploy"]["roles"][role]
+    rs = ((cfg.get("deploy") or {}).get("roles") or {}).get(role) or {}
+    fixed = eff.get("serve_port") is not None
     return dict(eff, env=(cfg.get("envs") or {}).get(lv, lv), role=role, instance=inst,
-                flock=eff.get("flock") or rs.get("flock"), nginx_pid=rs.get("nginx_pid"))
+                flock=eff.get("flock") if fixed else eff.get("flock") or rs.get("flock"),
+                nginx_pid=None if fixed else rs.get("nginx_pid"))
 
 
 class Host:
@@ -881,18 +958,22 @@ class Host:
 
     def serving(self, env, repo_cfg):
         """`repo_cfg` is a deploy_target(): the instance, lock and pidfile are already resolved."""
-        host = repo_cfg.get("instance")
-        if not host or not repo_cfg.get("flock") or not repo_cfg.get("nginx_pid"):
+        host, fixed = repo_cfg.get("instance"), repo_cfg.get("serve_port") is not None
+        if not host or not fixed and not (repo_cfg.get("flock") and repo_cfg.get("nginx_pid")):
             raise Stop(f"unresolved deploy target for {env} (no instance/flock/nginx_pid) — ship_lib.deploy_target")
-        args = {"pidfile": repo_cfg["nginx_pid"], "conf": repo_cfg.get("upstream_conf", ""),
-                "health": repo_cfg.get("health", "/health")}
+        args = {"port": repo_cfg["serve_port"]} if fixed else \
+            {"pidfile": repo_cfg["nginx_pid"], "conf": repo_cfg.get("upstream_conf", "")}
+        args["health"] = repo_cfg.get("health", "/health")
+        if repo_cfg.get("version_from") == "health":
+            args["version"] = repo_cfg["version_field"]
         prefix = repo_cfg.get("deploy_state")
         if repo_cfg.get("migrates") and not prefix:
             raise Stop("a migrating repo needs deploy_state in ship.toml [repos.<name>] — its "
                        "<deploy_state>_COMPLETE record is the migration proof (D65)")
         if prefix:
             args["complete"] = {"name": f"{prefix.format(env=env)}_COMPLETE", "region": self.cfg.get("region")}
-        script = (HOST_SCRIPT.replace("__LOCK__", shlex.quote(repo_cfg["flock"]))
+        lock = HOST_LOCK.replace("__LOCK__", shlex.quote(repo_cfg["flock"])) if repo_cfg.get("flock") else ""
+        script = (HOST_SCRIPT.replace("__LOCKLINES__", lock)
                   .replace("__ARGS__", shlex.quote(json.dumps(args))).replace("__PY__", HOST_PY.strip("\n")))
         rc, cid, err = sh(["aws", "ssm", "send-command", "--instance-ids", host, "--document-name",
                            "AWS-RunShellScript", "--parameters", json.dumps({"commands": [script]}),

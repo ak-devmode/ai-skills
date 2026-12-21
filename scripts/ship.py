@@ -616,12 +616,14 @@ class Engine:
         self.emit(lv, repo, n, "cd", "ok" if st == "success" else "fail", ref=sha)
         if st != "success":
             raise Stop(f"{repo} {lv} CD failed for {sha[:8]}")
-        obs = self.host.serving(self.cfg["envs"].get(lv, lv), sl.deploy_target(self.cfg, repo, lv))
-        ok, why, code = sl.judge_proof(obs, sha, rc.get("migrates", False))
+        t = sl.deploy_target(self.cfg, repo, lv)
+        nginx = t.get("serve_port") is None
+        obs = self.host.serving(self.cfg["envs"].get(lv, lv), t)
+        ok, why, code = sl.judge_proof(obs, sha, rc.get("migrates", False), nginx=nginx)
         if not ok and code == "image":
             later = self.superseded(g, obs, sha)
             if later:
-                ok, why, code = sl.judge_proof(obs, later, rc.get("migrates", False))
+                ok, why, code = sl.judge_proof(obs, later, rc.get("migrates", False), nginx=nginx)
                 why = f"superseded by {later[:8]}: {why}"
         if not ok and code == "record":  # D65: no wait makes a missing completion record appear
             self.emit(lv, repo, n, "deploy", "fail", ref=sha)
@@ -640,11 +642,10 @@ class Engine:
     def superseded(g, obs, sha):
         """The later commit every upstream serves when it descends from `sha` (a deploy that
         followed this one), else None."""
-        tags = {sl.image_tag(i) for u in (obs or {}).get("upstreams") or []
-                for i in (u.get("images") or [u.get("image") or ""])}
-        if len(tags) != 1:
+        served = {x for u in (obs or {}).get("upstreams") or [] for x in sl.served_of(u) or [("", None)]}
+        if len(served) != 1:
             return None
-        h = sl.tag_hex(tags.pop())  # the tag_proves rule (11.2 item 2)
+        h = served.pop()[1]  # the tag_proves rule (11.2 items 2-3): image tag or health commit
         c = g.tip(h) if h else None
         if c and not c.startswith(h):
             return None

@@ -305,6 +305,8 @@ class Fixture(unittest.TestCase):
                 lines.append('host = "app"')
             if deploy and not re.search(r"^(upstream_conf|serve_port)\s*=", more, re.M):
                 lines.append(f'upstream_conf = "/opt/wellmed/nginx/upstream-{r}.conf"')
+            if deploy and re.search(r"^migrates\s*=", more, re.M) and not re.search(r"^deploy_state\s*=", more, re.M):
+                lines.append(f'deploy_state = "/wellmed/{{env}}/{r}/DEPLOY_STATE"')  # 11.2 item 6
             for lv in levels or ("develop", "staging", "main"):
                 lines += [f"[repos.{r}.levels.{lv}]", 'gating = ["test"]']
         if deploy:
@@ -2775,3 +2777,76 @@ class InitDeployDrift(Clocked):
         self.out.clear()
         self.init("fe", check=True)
         self.assertEqual(self.unconfigured(), [])
+
+
+class MigratesModes(Clocked):
+    """11.2 item 6: `[repos.X] migrates = "sync" | "self"` (true = "sync"). "sync" (consultation,
+    cashier, pharmacy, supply-chain, catalog, lab, radiology: migrated by backbone's tenant fan-out)
+    proves only with record sync == converged; "self" (backbone: a gating deploy step migrates and
+    fails the deploy on error) proves with the record present, its tag the served image, and sync ==
+    none. Every other sync value is code `sync`: it waits to the deadline, then STOPs naming it."""
+
+    SHA = "46124bd0aa11223344556677889900aabbccddee"
+    SYNC = ("converged", "deferred", "timeout", "failed", "backbone_unreachable", "skipped_override", "none")
+
+    def obs(self, sync, tag="sha-46124bd0"):
+        return {"flock": True, "complete": rec(tag, sync), "upstreams": [
+            {"name": "backbone:52051", "file_mtime": 1, "worker_start": 2,
+             "images": ["kalpa/backbone:sha-46124bd0"], "healthy": True}]}
+
+    def test_mode_names(self):
+        for raw, mode in ((True, "sync"), ("sync", "sync"), ("self", "self"), (False, None), (None, None)):
+            with self.subTest(raw=raw):
+                self.assertEqual(sl.migrate_mode(raw), mode)
+        with self.assertRaises(ValueError):
+            sl.migrate_mode("yes")
+
+    def test_rule_table(self):
+        for migrates in (True, "sync", "self"):
+            proves = "none" if migrates == "self" else "converged"
+            for sync in self.SYNC + ("weird",):
+                with self.subTest(migrates=migrates, sync=sync):
+                    ok, why, code = sl.judge_proof(self.obs(sync), self.SHA, migrates)
+                    if sync == proves:
+                        self.assertTrue(ok, why)
+                    else:
+                        self.assertEqual((ok, code), (False, "sync"))
+                        self.assertIn(sync, why)
+
+    def test_self_still_needs_the_record_and_its_tag(self):
+        o = dict(self.obs("none"), complete=None, complete_err="ParameterNotFound")
+        self.assertEqual(sl.judge_proof(o, self.SHA, "self")[::2], (False, "record"))
+        ok, why, code = sl.judge_proof(self.obs("none", tag="sha-0f60711"), self.SHA, "self")
+        self.assertEqual((ok, code), (False, "sync"))
+        self.assertIn("sha-0f60711", why)
+
+    def test_bad_value_and_missing_deploy_state_are_named(self):
+        cfg = fleet()
+        cfg["repos"]["backbone"].update(migrates="yes", deploy_state="/wellmed/{env}/backbone/DEPLOY_STATE")
+        self.assertTrue(any("[repos.backbone] migrates" in m for m in sl.deploy_missing(cfg, "backbone", "staging")))
+        cfg["repos"]["backbone"].update(migrates="self")
+        self.assertEqual(sl.deploy_missing(cfg, "backbone", "staging"), [])
+        del cfg["repos"]["backbone"]["deploy_state"]
+        self.assertTrue(any(m.startswith("[repos.backbone] deploy_state")
+                            for m in sl.deploy_missing(cfg, "backbone", "staging")))
+
+    def run_with(self, migrates, sync):
+        self.repo("svc", {"a.txt": "x\n",
+                          ".github/workflows/cd.yml": "on:\n  push:\n    branches: [staging, main]\njobs: {}\n"})
+        self.config({"svc": f'cd_workflow = ".github/workflows/cd.yml"\nmigrates = {json.dumps(migrates)}\n'
+                            'deploy_state = "/wellmed/{env}/svc/DEPLOY_STATE"'})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        real = self.host.serving
+        self.host.serving = lambda env, rc: dict(real(env, rc), complete=rec(json.loads(real(env, rc)["complete"])["tag"],
+                                                                             sync))
+        return self.run_to("staging", "s1")
+
+    def test_engine_self_proves_on_sync_none(self):
+        self.assertEqual(self.run_with("self", "none"), 0, self.out)
+        self.assertIn("staging svc #101 deploy ok", self.steps())
+
+    def test_engine_self_with_a_fanout_value_waits_then_stops_naming_it(self):
+        self.assertEqual(self.run_with("self", "backbone_unreachable"), 1, self.out)
+        self.assertIn("backbone_unreachable", self.stop())
+        self.assertIn("within", self.stop())

@@ -548,6 +548,21 @@ def tag_proves(tag, sha):
     return bool(h and sha and sha.startswith(h))
 
 
+MIGRATE_PROVES = {"sync": "converged", "self": "none"}  # the one record sync value that proves each mode
+
+
+def migrate_mode(m):
+    """`[repos.X] migrates` -> "sync" | "self" | None (11.2 item 6). true is "sync": the service's
+    tenants are migrated by backbone's fan-out; "self" migrates in a gating deploy step (backbone)."""
+    if m is True or m == "sync":
+        return "sync"
+    if m == "self":
+        return "self"
+    if m in (None, False):
+        return None
+    raise ValueError(f"migrates must be true, \"sync\" or \"self\", not {json.dumps(m)}")
+
+
 def judge_proof(obs, merge_sha, migrates, nginx=True):
     """(ok, reason, code) for a serving-state observation:
       {"flock": bool, "upstreams": [{"name", "port", "file_mtime", "worker_start", "images",
@@ -557,8 +572,10 @@ def judge_proof(obs, merge_sha, migrates, nginx=True):
     its port runs a `sha-<hex>` tag of the merge commit (tag_proves) and is healthy. A migrating service also needs
     the deploy's completion record (D65): production-deploy.sh writes `<deploy_state>_COMPLETE`
     = {"tag", "sync", "epoch"} in one atomic put after its tenant sync and fails the deploy if
-    that write fails, so one read binds the sync result to the deploy that produced it — `sync`
-    `converged` and `tag` the served image. An absent or malformed record is code `record`,
+    that write fails, so one read binds the sync result to the deploy that produced it — `tag` the
+    served image and `sync` the value that proves the mode (11.2 item 6): `converged` for
+    `migrates = "sync"` (or true), `none` for `"self"`; deferred | timeout | failed |
+    backbone_unreachable | skipped_override or any other value is code `sync`. An absent or malformed record is code `record`,
     which the engine STOPs on at once: no wait makes a deploy that never writes one prove itself.
     It is checked right after the flock, before any upstream: an old image must not turn it into a wait.
     `nginx=False` (a `serve_port` service, 11.2 item 3) skips the loaded-upstream check: no nginx.
@@ -569,7 +586,7 @@ def judge_proof(obs, merge_sha, migrates, nginx=True):
     want = f"sha-{merge_sha[:7]}"  # shown only: the match is tag_proves' >= 7-hex prefix
     if not obs or not obs.get("flock"):
         return False, "serving state not read under the nginx-edit flock (a deploy is mid-swap)", "flock"
-    rec = None
+    rec, migrates = None, migrate_mode(migrates)
     if migrates:  # first: an absent record STOPs even while an old image is served (verify 11.1)
         raw = obs.get("complete")
         if raw is None:
@@ -600,9 +617,10 @@ def judge_proof(obs, merge_sha, migrates, nginx=True):
         if not u.get("healthy"):
             return False, f"upstream {u.get('name')} ({want}) fails its health check", "unhealthy"
     if migrates:
-        if rec["sync"] != "converged":
-            return False, f"deploy completion record sync is {clip(rec['sync'], 40)}, not converged (tenant migration sync)", \
-                "sync"
+        need = MIGRATE_PROVES[migrates]
+        if rec["sync"] != need:
+            return False, (f"deploy completion record sync is {clip(rec['sync'], 40)}, not {need} "
+                           f"(migrates = \"{migrates}\")"), "sync"
         served, tag = imgs[0], rec["tag"]
         if not (tag == served.split(":")[-1] or served.endswith("@" + tag)):
             return False, f"deploy completion record tag {clip(tag, 80)} is not the served {served} (another deploy's record)", \
@@ -906,6 +924,13 @@ def deploy_host(cfg, repo, lv):
     return role, inst, [] if inst else [f"[deploy.hosts.{env}] {role}"]
 
 
+def migrate_mode_ok(m):
+    try:
+        return migrate_mode(m)
+    except ValueError:
+        return None  # named once, by deploy_missing's migrates check
+
+
 def deploy_missing(cfg, repo, lv):
     """Every ship.toml key the deploy proof of `repo` at `lv` needs and does not have."""
     eff, _ = _deploy_cfg(cfg, repo, lv)
@@ -926,6 +951,11 @@ def deploy_missing(cfg, repo, lv):
             missing.append(f"[deploy.roles.{role}] nginx_pid")
         if not eff.get("upstream_conf"):
             missing.append(f"[repos.{repo}] upstream_conf or serve_port")
+    try:
+        if migrate_mode(eff.get("migrates")) and not eff.get("deploy_state"):
+            missing.append(f"[repos.{repo}] deploy_state (the D65 record prefix of a migrating repo)")
+    except ValueError as e:
+        missing.append(f"[repos.{repo}] migrates ({e})")
     ups = eff.get("upstreams")  # 11.2 item 4: the upstreams to inventory, past an outer include
     if ups is not None and (not isinstance(ups, list) or not ups or not all(isinstance(x, str) and x for x in ups)):
         missing.append(f"[repos.{repo}] upstreams (a non-empty list of upstream names, not {json.dumps(ups)})")
@@ -940,7 +970,7 @@ def deploy_missing(cfg, repo, lv):
         if any(not (isinstance(h, str) and h.startswith("/")) for h in
                (health.values() if isinstance(health, dict) else [health])):
             missing.append(f"[repos.{repo}] health (an HTTP path: the served commit is read from its JSON)")
-        if eff.get("migrates"):
+        if migrate_mode_ok(eff.get("migrates")):
             missing.append(f"[repos.{repo}] version_from = \"image\" (a migrating repo's D65 record names the "
                            "served image)")
     return missing
@@ -980,7 +1010,7 @@ class Host:
         if repo_cfg.get("upstreams"):
             args["upstreams"] = list(repo_cfg["upstreams"])
         prefix = repo_cfg.get("deploy_state")
-        if repo_cfg.get("migrates") and not prefix:
+        if migrate_mode_ok(repo_cfg.get("migrates")) and not prefix:
             raise Stop("a migrating repo needs deploy_state in ship.toml [repos.<name>] — its "
                        "<deploy_state>_COMPLETE record is the migration proof (D65)")
         if prefix:

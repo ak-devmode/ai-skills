@@ -2160,7 +2160,9 @@ class HostByRole(unittest.TestCase):
         with mock.patch.object(sl, "sh", fake), mock.patch.object(sl.time, "sleep", lambda s: None):
             sl.Host(fleet()["deploy"]).serving("prod", t)
         self.assertEqual(targets, ["i-0f9b27db3e35d4c98"])
-        self.assertIn("exec 9>/var/lock/wellmed-nginx-edit.lock", sent[0])
+        self.assertIn("exec 9</var/lock/wellmed-nginx-edit.lock", sent[0])
+        self.assertNotIn("exec 9>", sent[0])  # no O_CREAT: protected_regular refuses root in /var/lock
+        self.assertIn("[ -e /var/lock/wellmed-nginx-edit.lock ] ||", sent[0])
         self.assertNotIn("/var/lock/nginx-edit.lock", sent[0])
         self.assertIn('"pidfile": "/run/nginx.pid"', sent[0])
 
@@ -2355,7 +2357,7 @@ class CommitFromHealth(unittest.TestCase):
         self.assertNotIn("flock", sent[0].split("python3 -")[0])
         self.assertIn('"port": 8082', sent[0])
         self.assertNotIn("pidfile", sent[0].split("<<'SHIP_PY'")[0])
-        self.assertIn("exec 9>/opt/wellmed/hq.lock", sent[1])
+        self.assertIn("exec 9</opt/wellmed/hq.lock", sent[1])
 
 
 class CommitFromHealthEngine(Clocked):

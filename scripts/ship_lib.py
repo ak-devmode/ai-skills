@@ -860,7 +860,11 @@ if __name__ == "__main__":
         print(json.dumps({"error": f"{type(e).__name__}: {e}"}))
 """
 
-HOST_LOCK = """exec 9>__LOCK__
+# Read-only open: the lock lives in a sticky world-writable dir (/var/lock) and belongs to the deploy
+# user, so an O_CREAT open as root is refused by fs.protected_regular (seen live on staging, 11.2).
+# flock(2) needs no write mode; the deploy script creates the file, a missing one is an error.
+HOST_LOCK = """[ -e __LOCK__ ] || { echo '{"error": "nginx-edit lock file missing - check flock in ship.toml"}'; exit 0; }
+exec 9<__LOCK__
 flock -w 120 9 || { echo '{"flock": false}'; exit 0; }
 """
 # no lock lines for a serve_port service with no flock configured (11.2 item 3): nothing swaps under it

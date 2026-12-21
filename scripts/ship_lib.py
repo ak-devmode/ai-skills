@@ -514,13 +514,34 @@ def deploy_expected(filters, branch, files):
 # ---------------------------------------------------------------- deploy proof (D45, D58)
 
 
+SHA_TAG = re.compile(r"sha-([0-9a-f]{7,40})")
+
+
+def image_tag(image):
+    """The tag of an image reference ("" when it has none): a registry port or a digest is not one."""
+    last = (image or "").split("@", 1)[0].rsplit("/", 1)[-1]
+    return last.split(":", 1)[1] if ":" in last else ""
+
+
+def tag_hex(tag):
+    m = SHA_TAG.fullmatch(tag or "")
+    return m.group(1) if m else None
+
+
+def tag_proves(tag, sha):
+    """11.2 item 2: `sha-<hex>`, 7-40 lowercase hex, a prefix of `sha` — the short length varies by
+    repo (`git rev-parse --short`: backbone 8, finance 7), so neither a fixed slice nor startswith."""
+    h = tag_hex(tag)
+    return bool(h and sha and sha.startswith(h))
+
+
 def judge_proof(obs, merge_sha, migrates):
     """(ok, reason, code) for a serving-state observation:
       {"flock": bool, "upstreams": [{"name", "port", "file_mtime", "worker_start", "images",
        "healthy"}], "complete": str|None, "complete_err": str}
     Proven only when read under the nginx-edit flock, every upstream's file is loaded (the
     oldest live nginx worker started after the file's mtime), and exactly one container behind
-    its port runs the merge commit's `sha-<7>` tag and is healthy. A migrating service also needs
+    its port runs a `sha-<hex>` tag of the merge commit (tag_proves) and is healthy. A migrating service also needs
     the deploy's completion record (D65): production-deploy.sh writes `<deploy_state>_COMPLETE`
     = {"tag", "sync", "epoch"} in one atomic put after its tenant sync and fails the deploy if
     that write fails, so one read binds the sync result to the deploy that produced it — `sync`
@@ -558,7 +579,7 @@ def judge_proof(obs, merge_sha, migrates):
             return False, f"upstream {u.get('name')}: file newer than the live nginx workers (not loaded — mid-swap)", \
                 "mid-swap"
         imgs = sorted(set(u.get("images") or ([u["image"]] if u.get("image") else [])))
-        if len(imgs) != 1 or not imgs[0].split(":")[-1].startswith(want):
+        if len(imgs) != 1 or not tag_proves(image_tag(imgs[0]), merge_sha):
             return False, f"upstream {u.get('name')} serves {', '.join(imgs) or 'nothing'}, want {want} (rollback?)", \
                 "image"
         if not u.get("healthy"):

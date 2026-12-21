@@ -2184,6 +2184,50 @@ class DeployConfigEngine(Fixture):
         self.assertEqual(self.host.reads, [])
 
 
+class TagMatch(unittest.TestCase):
+    """11.2 item 2: a served tag proves the merge only as `sha-<hex>`, >= 7 hex, a prefix of the
+    merge sha. `git rev-parse --short` length varies by repo (backbone 8, finance 7)."""
+
+    BACKBONE = "46124bd0" + "9" * 32
+    FINANCE = "0f60711" + "c" * 33
+
+    @staticmethod
+    def obs(image):
+        return {"flock": True, "upstreams": [{"name": "upstream-svc.conf:52051", "port": 52051, "file_mtime": 10,
+                                              "worker_start": 20, "images": [image], "healthy": True}]}
+
+    def test_rule(self):
+        for tag, sha, ok in (("sha-46124bd0", self.BACKBONE, True), ("sha-0f60711", self.FINANCE, True),
+                             ("sha-" + self.BACKBONE, self.BACKBONE, True),
+                             ("sha-46124bd9", self.BACKBONE, False),     # 8th char differs: not this commit
+                             ("sha-46124b", self.BACKBONE, False),       # 6 hex: too short to name a commit
+                             ("sha-46124bd0-dirty", self.BACKBONE, False), ("46124bd0", self.BACKBONE, False),
+                             ("sha-46124BD0", self.BACKBONE, False), ("latest", self.BACKBONE, False)):
+            with self.subTest(tag):
+                self.assertEqual(sl.tag_proves(tag, sha), ok)
+                self.assertEqual(sl.judge_proof(self.obs(f"kalpa/backbone:{tag}"), sha, False)[0], ok)
+
+    def test_tag_is_read_from_the_image_reference(self):
+        self.assertEqual(sl.image_tag("kalpa/backbone:sha-46124bd0"), "sha-46124bd0")
+        self.assertEqual(sl.image_tag("reg:5000/kalpa/backbone:sha-46124bd0"), "sha-46124bd0")
+        self.assertEqual(sl.image_tag("reg:5000/kalpa/backbone"), "")
+        self.assertEqual(sl.image_tag("kalpa/backbone:sha-46124bd0@sha256:" + "a" * 64), "sha-46124bd0")
+
+    def test_superseded_reads_the_same_rule(self):
+        d = tempfile.mkdtemp()
+        for c in (["init", "-q", "-b", "staging"], ["commit", "-q", "--allow-empty", "-m", "merge"]):
+            subprocess.run(["git", "-C", d, *c], check=True, capture_output=True,
+                           env=dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+                                    GIT_COMMITTER_EMAIL="t@t"))
+        merge = git(d, "rev-parse", "HEAD")
+        git(d, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "later")
+        later = git(d, "rev-parse", "HEAD")
+        g = sl.Git(d)
+        self.assertEqual(ship.Engine.superseded(g, self.obs(f"k/b:sha-{later[:8]}"), merge), later)
+        self.assertIsNone(ship.Engine.superseded(g, self.obs(f"k/b:sha-{later[:6]}"), merge))
+        self.assertIsNone(ship.Engine.superseded(g, self.obs(f"k/b:sha-{later[:8]}-rc"), merge))
+
+
 if __name__ == "__main__":
     unittest.main()
 

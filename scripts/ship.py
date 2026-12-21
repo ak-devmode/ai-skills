@@ -640,12 +640,14 @@ class Engine:
     def superseded(g, obs, sha):
         """The later commit every upstream serves when it descends from `sha` (a deploy that
         followed this one), else None."""
-        tags = {i.split(":")[-1] for u in (obs or {}).get("upstreams") or []
+        tags = {sl.image_tag(i) for u in (obs or {}).get("upstreams") or []
                 for i in (u.get("images") or [u.get("image") or ""])}
         if len(tags) != 1:
             return None
-        m = re.fullmatch(r"sha-([0-9a-f]{7,40})", tags.pop())
-        c = g.tip(m.group(1)) if m else None
+        h = sl.tag_hex(tags.pop())  # the tag_proves rule (11.2 item 2)
+        c = g.tip(h) if h else None
+        if c and not c.startswith(h):
+            return None
         return c if c and c != sha and g.ok("merge-base", "--is-ancestor", sha, c) else None
 
     def heal(self, hi, lo, repo):

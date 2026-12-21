@@ -1292,9 +1292,11 @@ class TomlAndInit(Fixture):
         self.assertEqual(cfg["repos"]["svc"]["cd_workflow"], ".github/workflows/cd.yml")
         self.assertEqual(cfg["tiers"], [["svc"]])
         self.assertTrue(any(ln.startswith("drift svc") for ln in self.out))
-        self.out.clear()
+        self.out.clear()  # healed: only the deploy proof keys init never writes remain (11.2 item 5)
         self.assertEqual(ship.init(self.docs, "kalpa", [self.src["svc"]], self.gh, org="org", check=True,
-                                   out=self.out.append), 0, self.out)
+                                   out=self.out.append), 1, self.out)
+        self.assertTrue(all(ln.startswith("drift deploy proof unconfigured: svc ") for ln in self.out[:-1]), self.out)
+        self.assertIn("ship.toml unchanged", self.out[-1])
 
     def test_init_stops_on_the_wrong_gh_account_before_any_read(self):  # dfix 2
         self.ci_repo()
@@ -2639,8 +2641,10 @@ class ConfigFix(Clocked):
         self.assertNotIn("cd_workflow", rc["levels"]["develop"])
         self.assertEqual(rc["levels"]["staging"]["cd_workflow"], ".github/workflows/deploy-staging.yml")
         self.assertEqual(rc["levels"]["main"]["cd_workflow"], ".github/workflows/deploy-production.yml")
-        self.out.clear()
-        self.assertEqual(self.init("fe", check=True), 0, self.out)
+        self.out.clear()  # healed: only the deploy proof keys init never writes remain (11.2 item 5)
+        self.assertEqual(self.init("fe", check=True), 1, self.out)
+        self.assertTrue(all(ln.startswith("drift deploy proof unconfigured: fe ") for ln in self.out[:-1]), self.out)
+        self.assertIn("ship.toml unchanged", self.out[-1])
 
     def test_init_reports_an_ambiguous_or_missing_level_workflow_and_never_guesses(self):
         files = {"a.txt": "x\n", ".github/workflows/ci.yml": "on: [pull_request]\njobs: {}\n",
@@ -2707,3 +2711,67 @@ class ConfigFix(Clocked):
         self.scope("s1", [("svc", 2)])
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
         self.assertIn("svc requires infra but is not in a later tier", self.stop())
+
+
+class InitDeployDrift(Clocked):
+    """11.2 item 5: init reports every deploying repo/level (cd_workflow not "none", past the
+    first ladder level — the engine proves deploys from there) whose deploy proof is unconfigured,
+    and never writes deploy config itself."""
+
+    FE, init, written = ConfigFix.FE, ConfigFix.init, ConfigFix.written
+
+    def unconfigured(self):
+        return [o for o in self.out if o.startswith("drift deploy proof unconfigured:")]
+
+    def configure(self, **repo):
+        cfg = self.written()
+        cfg["repos"]["fe"].update(repo)
+        cfg["deploy"] = {"hosts": {"staging": {"fe": "i-05ec70f5ace28410a"}, "main": {"fe": "i-0d9ed74d870f96048"}},
+                         "roles": {"fe": {"flock": "/opt/wellmed/.host.lock", "nginx_pid": "/run/nginx.pid"}}}
+        with open(os.path.join(self.docs, "ship.toml"), "w") as fh:
+            fh.write(sl.toml_dumps(cfg, ship.HEADER))
+
+    def test_unconfigured_levels_are_reported_and_nothing_deploy_is_written(self):
+        self.repo("fe", dict(self.FE))
+        self.assertEqual(self.init("fe"), 0, self.out)
+        self.assertEqual(self.unconfigured(), [
+            "drift deploy proof unconfigured: fe staging ([repos.fe] host, [repos.fe] upstream_conf or serve_port)",
+            "drift deploy proof unconfigured: fe main ([repos.fe] host, [repos.fe] upstream_conf or serve_port)"])
+        w = self.written()
+        self.assertNotIn("deploy", w)
+        self.assertNotIn("host", w["repos"]["fe"])
+        self.out.clear()
+        self.assertEqual(self.init("fe", check=True), 1, self.out)
+        self.assertEqual(len(self.unconfigured()), 2, self.out)
+
+    def test_configured_levels_are_quiet_and_a_missing_role_entry_is_named(self):
+        self.repo("fe", dict(self.FE))
+        self.init("fe")
+        self.configure(host="fe", upstream_conf="/opt/wellmed/nginx/upstream.conf")
+        self.out.clear()
+        self.assertEqual(self.init("fe", check=True), 0, self.out)
+        self.assertEqual(self.unconfigured(), [])
+        cfg = self.written()
+        del cfg["deploy"]["hosts"]["main"]
+        with open(os.path.join(self.docs, "ship.toml"), "w") as fh:
+            fh.write(sl.toml_dumps(cfg, ship.HEADER))
+        self.out.clear()
+        self.assertEqual(self.init("fe", check=True), 1, self.out)
+        self.assertEqual(self.unconfigured(), ["drift deploy proof unconfigured: fe main ([deploy.hosts.main] fe)"])
+
+    def test_a_level_with_cd_none_or_a_scripted_repo_is_not_reported(self):
+        self.repo("fe", dict(self.FE))
+        self.init("fe")
+        cfg = self.written()
+        cfg["repos"]["fe"]["levels"]["main"]["cd_workflow"] = "none"
+        with open(os.path.join(self.docs, "ship.toml"), "w") as fh:
+            fh.write(sl.toml_dumps(cfg, ship.HEADER))
+        self.out.clear()
+        self.init("fe", check=True)
+        self.assertEqual([u.split(" (")[0] for u in self.unconfigured()], ["drift deploy proof unconfigured: fe staging"])
+        cfg["repos"]["fe"]["script"] = "./deploy.sh"
+        with open(os.path.join(self.docs, "ship.toml"), "w") as fh:
+            fh.write(sl.toml_dumps(cfg, ship.HEADER))
+        self.out.clear()
+        self.init("fe", check=True)
+        self.assertEqual(self.unconfigured(), [])

@@ -316,6 +316,8 @@ ship.py unlock  --config ship.toml --force [REPO...]
 
 Output is one line per step — `<env> <repo> #<pr> <step> ok|fail|n/a` — then `DONE <run>`
 or `STOP <run>: <reason> — then: ship.py resume <run>`. `plan` prefixes its lines `plan `.
+`init` also reports `drift deploy proof unconfigured: <repo> <level> (<missing keys>)` for every level past the first where a repo deploys (`cd_workflow` not `"none"`, not `script`) and its deploy-proof keys are missing; it never writes deploy config, so that drift stays until the keys are filled by hand.
+
 Exit: 0 done · 1 STOP (or drift under `init --check`) · 2 usage. Runs journal to `$SHIP_HOME/runs/<run>/` (default
 `~/.cache/ship`).
 

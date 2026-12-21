@@ -1162,14 +1162,31 @@ def init(docs, project, paths, gh, org=None, account=None, check=False, out=prin
         placed.add(name)
         drift.append(f"drift tiers: {name} joins tier {depth + 1}")
     cfg["tiers"] = tiers
+    for name in sorted(cfg["repos"]):  # 11.2 item 5: reported, never written — the driver fills deploy keys
+        rc = cfg["repos"][name]
+        if rc.get("script"):
+            continue  # a scripted repo proves its own deploy (D27)
+        for lv in cfg["ladder"][1:]:  # the engine proves deploys past the first level (Engine.deploy_configured)
+            lvc = (rc.get("levels") or {}).get(lv)
+            if lvc is None or lvc.get("cd_workflow", rc.get("cd_workflow")) in (None, "", "none"):
+                continue
+            try:
+                missing = sl.deploy_missing(cfg, name, lv)
+            except Stop as e:
+                missing = [str(e)]
+            if missing:
+                drift.append(f"drift deploy proof unconfigured: {name} {lv} ({', '.join(missing)})")
     for d in drift:
         out(d)
+    heal = [d for d in drift if not d.startswith("drift deploy proof unconfigured:")]
     if check:
-        out(f"init --check: {len(drift)} drift(s); ship.toml {'unchanged' if not drift else 'would change'}")
+        out(f"init --check: {len(drift)} drift(s); ship.toml {'unchanged' if not heal else 'would change'}")
         return 1 if drift else 0
     with open(path, "w") as fh:
         fh.write(sl.toml_dumps(cfg, HEADER))
-    out(f"init: wrote {path} ({len(drift)} drift(s) healed)")
+    out(f"init: wrote {path} ({len(heal)} drift(s) healed"
+        + (f", {len(drift) - len(heal)} deploy proof(s) unconfigured — fill by hand" if len(drift) > len(heal) else "")
+        + ")")
     return 0
 
 

@@ -117,7 +117,13 @@ def cmd_prepare(a):
     reviewed = vl.unit_heads(a.scope, a.unit, a.projects)
     ran = {}
     for r in pend:
-        sha = r.get("ran_at")
+        if "ran_at" in r:
+            sha = r["ran_at"]
+        else:
+            # a record from before ran_at (§4.3a): an executed row's `sha` is where it ran — the
+            # pin when it was pinned — so a later review never moves it (review r4-02)
+            ran_it = r.get("exit_code") is not None or str(r.get("reason", "")).startswith("timed out")
+            sha = ((r.get("pin") or {}).get("sha") or r.get("sha")) if ran_it and r.get("command") != "judge" else None
         if sha and ran.setdefault(r["repo"], sha) != sha:
             return err(f"this run executed {r['repo']} at two heads", "one head per repo in a run",
                        f"{ran[r['repo']][:10]} and {sha[:10]}", p["log"], "re-run verify-run.py for one unit",

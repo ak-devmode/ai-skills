@@ -132,6 +132,28 @@ class TestJudge(unittest.TestCase):
                 self.assertEqual(p.returncode, code, p.stdout + p.stderr)
                 self.assertIn(want, got)
 
+    def test_prepare_reads_legacy_records_where_they_ran(self):
+        # records written before ran_at: an executed row's pin, else its sha, ends the range;
+        # the latest review never does (review r4-02)
+        self.ledger(self.base)
+        work = git(self.svc, "rev-parse", "HEAD")
+        git(self.svc, "commit", "-q", "--allow-empty", "-m", "later")
+        later = git(self.svc, "rev-parse", "HEAD")
+        self.review(f"{work}..{later}")
+        for name, pin in (("pinned legacy", {"sha": work, "source": "review 9.1-r0 (detached worktree)"}),
+                          ("unpinned legacy", None)):
+            with self.subTest(case=name):
+                with open(self.log) as fh:
+                    recs = [json.loads(x) for x in fh]
+                for r in recs:
+                    r.pop("ran_at", None)
+                    r["pin"] = pin if r["command"] != "judge" else None
+                with open(self.log, "w") as fh:
+                    fh.writelines(json.dumps(r) + "\n" for r in recs)
+                p, got = self.prepare(name)
+                self.assertEqual(p.returncode, 0, got)
+                self.assertIn(f"`{self.base}..{work}` (1 commits)", got)
+
     def test_prepare_without_executed_rows_falls_back(self):
         # judge rows alone: an explicit --range, else the reviewed head, else HEAD (r3-05)
         self.ledger(self.base)

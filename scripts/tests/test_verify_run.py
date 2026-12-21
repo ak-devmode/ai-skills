@@ -386,6 +386,19 @@ class TestPin(RunnerTest):
                 self.assertEqual(pinned_range in argv if pinned_range else
                                  not any(x.startswith("svc=") for x in argv), True, argv)
 
+    def test_retry_from_an_unfiltered_run_narrows_to_the_unit(self):
+        # with no --owner the pinned range would apply to every unit: the retry selects the
+        # failed row's unit only (review r4-03)
+        table = self.env.table([row("a", "true", owner="5.1"), row("b", "false", owner="5.2")])
+        self.review_log(table, self.reviewed)
+        with open(os.path.join(os.path.dirname(table), "artifacts", "review-5.2.jsonl"), "w") as fh:
+            fh.write(json.dumps({"record": "review", "review_id": "5.2-r1",
+                                 "range": {"svc": f"{self.reviewed}..{self.reviewed}"}}) + "\n")
+        p = run("verify-run.py", "run", "--table", table, "--log", self.env.priv_log, "--projects", self.env.projects)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        argv = shlex.split([ln for ln in p.stdout.splitlines() if "next" in ln][0].split("·", 1)[1])
+        self.assertEqual(argv[argv.index("--owner") + 1], "5.2")
+
     def test_dirty_unknown_when_git_cannot_tell(self):
         # a failing `git status` records dirty null, never "clean" (review r3-04)
         with open(os.path.join(self.svc, ".git", "index"), "wb") as fh:
@@ -452,6 +465,10 @@ class TestPin(RunnerTest):
              {"a": ("pass", reviewed), "b": ("pass", reviewed)}, 1),
             ("installed with the row's env", [row("a", "cat node_modules/env", env="NODE_ENV=test")], reviewed,
              "0", None, {"a": ("pass", "test")}, 1),
+            ("env alternates: reinstalled each time", [row("a", "cat node_modules/env", env="NODE_ENV=test"),
+                                                        row("b", "cat node_modules/env", env="NODE_ENV=production"),
+                                                        row("c", "cat node_modules/env", env="NODE_ENV=test")],
+             reviewed, "0", None, {"a": ("pass", "test"), "b": ("pass", "production"), "c": ("pass", "test")}, 3),
             ("row outside the dep dir installs nothing", [row("root", "true", d=".")], reviewed, "0", None,
              {"root": ("pass", "")}, 0),
             ("install fails: not run", [row("a", read)], reviewed, "1", None,

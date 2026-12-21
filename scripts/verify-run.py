@@ -224,12 +224,16 @@ class Pins:
                 if dep not in found and used(lock, dep):
                     return f"not executable at pinned head {pin['sha'][:10]}: no installer for {rel or '.'}/{lock}"
             if found:
+                want = tuple(sorted(overlay.items()))
                 for dep, cmd in found.items():
-                    key = (wt, rel, dep, tuple(sorted(overlay.items())))
-                    if key not in self.installed:
-                        self.installed[key] = self._install(cmd, d, rel, pin, env)
-                    if self.installed[key]:
-                        return self.installed[key]
+                    # one physical dir per kind: remember the env it now holds, and reinstall
+                    # whenever a row wants another — a cache per env would reuse a dir a later
+                    # install overwrote (review r4-01)
+                    key = (wt, rel, dep)
+                    if self.installed.get(key, (None,))[0] != want:
+                        self.installed[key] = (want, self._install(cmd, d, rel, pin, env))
+                    if self.installed[key][1]:
+                        return self.installed[key][1]
                 return None
             if os.path.normpath(d) == os.path.normpath(wt) or not d.startswith(wt):
                 return None
@@ -347,12 +351,16 @@ def retry(rec, a):
     its --range end set to the pin, so the retry runs that code even if the review log moves."""
     ranges = list(a.range or [])
     pin = rec.get("pin") or {}
+    owner = a.owner
     if pin.get("sha"):
+        # the range applies to every selected unit, so an unfiltered run's retry narrows to the
+        # failed row's unit; an explicit --owner is kept as given (review r4-03)
+        owner = owner or rec["env"].get("VERIFY_UNIT")
         key = vl.canonical_key(rec["repo"], a.projects)
         ranges = [x for x in ranges if vl.canonical_key(x.partition("=")[0], a.projects) != key]
         ranges.append(f"{rec['repo']}={rec['env'].get('VERIFY_BASE', '')}..{pin['sha']}")
     argv = [os.path.abspath(__file__), "run", "--table", a.table, "--log", a.log, "--projects", a.projects]
-    argv += ["--owner", a.owner] if a.owner else []
+    argv += ["--owner", owner] if owner else []
     for x in ranges:
         argv += ["--range", x]
     return " ".join(shlex.quote(x) for x in argv)

@@ -172,7 +172,9 @@ row's, as a bool) · `repo` · `dir` ·
 `env` (the row's overlay only — never the caller's environment — plus `VERIFY_UNIT` and, when
 the ledger records one for the row's repo, `VERIFY_BASE`, which the runner exports so a
 static command can name the unit's range, e.g. `--range $VERIFY_BASE..HEAD`) · `cwd` (resolved) · `sha`
-(HEAD of the checkout the row ran in) · `dirty` (bool) · `pin` (§4.3a; `null` on a judge row) ·
+(HEAD of the checkout the row ran in) · `dirty` (bool; `null` when git cannot tell) · `pin`
+(§4.3a; `null` on a judge row) · `ran_at` (the SHA the command executed against; `null` when it
+was not run) ·
 `deployed_version` (class A: what the env reported;
 else `null`) · `command` · `exit_code` (`null` if not run) · `duration_s` · `output_sha256` ·
 `output_tail` (last 40 lines, at most 4000 chars — the evidence the judge reads) · `result` ·
@@ -194,23 +196,31 @@ with no `--owner` spans units, so heads and ledger bases are resolved per row's 
 - a head is named but the clone lacks it (the runner never fetches), or the worktree cannot
   be made → the row is not run: `inconclusive`, never evidence from other code.
 
-`pin` is `{sha, source}` (plus `lent`, the dep dirs a worktree borrowed): `sha` is the pinned
+`pin` is `{sha, source}` (plus `installed`, the deps a worktree installed): `sha` is the pinned
 head, or `null`; `source` names where it came from (`review <id>`, `--range`) or why there is
-none (`unpinned: …`). `judge.py prepare` reads the diff up to the same head, so the judge and
-the runner see one unit's code; it stops (exit 3) when the head is not in the clone.
+none (`unpinned: …`). `judge.py prepare` reads the diff up to where this run's rows executed —
+their `ran_at`, pinned or not, one per repo or it stops — so the judge and the runner see one
+unit's code and a later review cannot move it; a `--range` ending elsewhere is refused. Only a
+repo where no row executed (judge rows alone) falls back: the explicit `--range`, then the
+unit's reviewed head, then HEAD; a head the clone lacks stops it (exit 3).
 
 A pinned worktree installs its own deps, fresh from the head's lockfile (Alex 2026-12-21) —
 never borrowed from the checkout, whose installed dir may hold another lockfile's packages or
 link back into its later source (`.bin`, workspace packages, editable installs). Only for a row
 that needs them: the nearest directory from the row's `cwd` up to the worktree root whose
-lockfile the head tracks and whose checkout has that dep dir installed; once per directory per
-run. `pnpm-lock.yaml` → `pnpm install --frozen-lockfile --prefer-offline`, `package-lock.json` /
+lockfile the head tracks and whose checkout has that dep dir installed — every dep kind found
+there, node and Python side by side — with the row's env (`NODE_ENV` and the like decide what
+installs); once per directory, kind and env per run. `pnpm-lock.yaml` → `pnpm install --frozen-lockfile --prefer-offline`, `package-lock.json` /
 `npm-shrinkwrap.json` → `npm ci --prefer-offline`, `uv.lock` → `uv sync --frozen`. pnpm and uv
 clone from their store (wellmed-fe: 6 s, ~0 MB of new disk); npm ci copies, removed with the
 worktree. A failed install, or a lockfile with no installer here (`yarn.lock`, `bun.lock`,
 `poetry.lock`), leaves the rows under it unrun: `inconclusive`, with the reason. `pin.installed`
-lists what ran. Go needs nothing: its module and build caches are global. A pinned worktree is gone after the run: a row whose evidence is a file it writes must
-write it outside the repo, and its §10 `next` line recreates the worktree at the pin.
+lists what ran. Go needs nothing: its module and build caches are global.
+
+A pinned worktree is gone after the run: a row whose evidence is a file it writes must write it
+outside the repo. Every failed row's §10 `next` line is this run's own invocation — its table,
+log, `--owner` filter and `--range`s — with the row's repo's range ending at its pin, so a retry
+rebuilds env, pipefail, deps and worktree, and runs the same code.
 
 4.4 **`judged`** — one record per check the judge assessed: `check_id` · `judge` (§4.6) ·
 `verdict` (`pass | fail | inconclusive`) · `rung_reached` · `reason`.

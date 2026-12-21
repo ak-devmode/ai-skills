@@ -361,6 +361,38 @@ class TestPin(RunnerTest):
         rec = self.pending("bad")
         self.assertEqual((rec["sha"], rec["env"]["VERIFY_BASE"]), (self.reviewed, self.reviewed))
 
+    def test_retry_line_keeps_the_invocation(self):
+        # every failure's retry is this run's own invocation — owner filter and other repos'
+        # ranges kept — in place or pinned, never a bare `cd && cmd` that drops env and pipefail
+        # (review r3-06, r3-07)
+        table = self.env.table([row("bad", "false | true", owner="5.1/1.3")])
+        log = os.path.join(os.path.dirname(table), "artifacts", "review-5.1.jsonl")
+        cases = [("pinned worktree", self.reviewed, f"svc=..{self.reviewed}"),
+                 ("checkout at the head", self.later, f"svc=..{self.later}"),
+                 ("unpinned: no svc range added", None, None)]
+        for name, head, pinned_range in cases:
+            with self.subTest(case=name):
+                if head:
+                    self.review_log(table, head)
+                elif os.path.exists(log):
+                    os.remove(log)
+                p = run("verify-run.py", "run", "--table", table, "--log", self.env.priv_log, "--projects",
+                        self.env.projects, "--owner", "5.1/1.3", "--range", f"priv=abc..HEAD")
+                self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+                line = [ln for ln in p.stdout.splitlines() if "next" in ln][0]
+                argv = shlex.split(line.split("·", 1)[1])
+                self.assertEqual(argv[argv.index("--owner") + 1], "5.1/1.3")
+                self.assertIn("priv=abc..HEAD", argv)
+                self.assertEqual(pinned_range in argv if pinned_range else
+                                 not any(x.startswith("svc=") for x in argv), True, argv)
+
+    def test_dirty_unknown_when_git_cannot_tell(self):
+        # a failing `git status` records dirty null, never "clean" (review r3-04)
+        with open(os.path.join(self.svc, ".git", "index"), "wb") as fh:
+            fh.write(b"not an index")
+        p = self.go([row("a", "true")], None)
+        self.assertIsNone(self.pending("a")["dirty"], p.stdout + p.stderr)
+
     def test_provisioning_error_blocks_the_row_not_the_run(self):
         # an OSError making the worktree is a blocked row, never an aborted run (review r2-05)
         mod = load("verify-run.py")
@@ -398,8 +430,12 @@ class TestPin(RunnerTest):
         calls = os.path.join(self.env.tmp.name, "calls")
         with open(os.path.join(bin_dir, "pnpm"), "w") as fh:  # stands in for pnpm: records where it ran
             fh.write(f"#!/bin/sh\necho \"$PWD\" >> {calls}\nmkdir -p node_modules\n"
-                     "git rev-parse HEAD > node_modules/installed-at\nexit ${FAKE_RC:-0}\n")
-        os.chmod(os.path.join(bin_dir, "pnpm"), 0o755)
+                     "git rev-parse HEAD > node_modules/installed-at\necho \"$NODE_ENV\" > node_modules/env\n"
+                     "exit ${FAKE_RC:-0}\n")
+        with open(os.path.join(bin_dir, "uv"), "w") as fh:  # and uv, beside it in the same dir
+            fh.write(f"#!/bin/sh\necho \"$PWD\" >> {calls}\nmkdir -p .venv\ntouch .venv/synced\n")
+        for tool in ("pnpm", "uv"):
+            os.chmod(os.path.join(bin_dir, tool), 0o755)
         with open(os.path.join(self.svc, "sub", "pnpm-lock.yaml"), "w") as fh:
             fh.write("lock\n")
         with open(os.path.join(self.svc, ".gitignore"), "w") as fh:
@@ -414,6 +450,8 @@ class TestPin(RunnerTest):
         cases = [
             ("installed at the pin, once", [row("a", read), row("b", read)], reviewed, "0", None,
              {"a": ("pass", reviewed), "b": ("pass", reviewed)}, 1),
+            ("installed with the row's env", [row("a", "cat node_modules/env", env="NODE_ENV=test")], reviewed,
+             "0", None, {"a": ("pass", "test")}, 1),
             ("row outside the dep dir installs nothing", [row("root", "true", d=".")], reviewed, "0", None,
              {"root": ("pass", "")}, 0),
             ("install fails: not run", [row("a", read)], reviewed, "1", None,
@@ -451,6 +489,34 @@ class TestPin(RunnerTest):
                 self.assertFalse(os.path.exists(os.path.join(self.svc, "sub", "node_modules", "installed-at")),
                                  "installed into the checkout, not the worktree")
                 self.assertEqual(self.worktrees(), 1)
+
+
+    def test_node_and_python_side_by_side_both_install(self):
+        # pnpm-lock.yaml and uv.lock in one dir: each kind installs (review r3-03)
+        bin_dir = os.path.join(self.env.tmp.name, "bin")
+        os.makedirs(bin_dir)
+        for tool, made in (("pnpm", "node_modules"), ("uv", ".venv")):
+            with open(os.path.join(bin_dir, tool), "w") as fh:
+                fh.write(f"#!/bin/sh\nmkdir -p {made}\ntouch {made}/done\n")
+            os.chmod(os.path.join(bin_dir, tool), 0o755)
+        for f in ("pnpm-lock.yaml", "uv.lock"):
+            with open(os.path.join(self.svc, "sub", f), "w") as fh:
+                fh.write("x\n")
+        with open(os.path.join(self.svc, ".gitignore"), "w") as fh:
+            fh.write("node_modules/\n.venv/\n")
+        git(self.svc, "add", "-A")
+        git(self.svc, "commit", "-q", "-m", "locks")
+        reviewed = git(self.svc, "rev-parse", "HEAD")
+        git(self.svc, "commit", "-q", "--allow-empty", "-m", "later")
+        for d in ("node_modules", ".venv"):
+            os.makedirs(os.path.join(self.svc, "sub", d))
+        table = self.env.table([row("both", "test -f node_modules/done && test -f .venv/done")])
+        self.review_log(table, reviewed)
+        env = dict(os.environ, PATH=bin_dir + os.pathsep + os.environ["PATH"])
+        p = run("verify-run.py", "run", "--table", table, "--log", self.env.priv_log, "--projects",
+                self.env.projects, "--owner", "5.1", env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(sorted(self.pending("both")["pin"]["installed"]), ["sub: pnpm install", "sub: uv sync"])
 
 
 class TestReadBack(RunnerTest):

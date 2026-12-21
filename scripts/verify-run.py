@@ -204,32 +204,41 @@ class Pins:
         self.trees.append((repo_path, wt))  # removed by close() whatever happens next
         return wt, {"sha": full, "source": f"{source} (detached worktree)", "repo_path": repo_path}, None
 
-    def deps(self, pin, wt, cwd):
-        """Install the deps a row at `cwd` uses: the nearest directory from cwd up to the worktree
-        root whose lockfile the pin tracks and whose checkout has that dep dir installed (it is a
-        project that is run with deps here). Returns a block reason, or None. Once per directory."""
+    def deps(self, pin, wt, cwd, env, overlay):
+        """Install the deps a row at `cwd` uses, with the row's env: at the nearest directory from
+        cwd up to the worktree root holding a lockfile the pin tracks whose checkout has that dep
+        dir installed (a project run with deps there), every dep kind found there — node and
+        Python side by side. Returns a block reason, or None. Once per directory, kind and env."""
         repo_path = pin["repo_path"]
         d = cwd
         while True:
             rel = os.path.relpath(d, wt)
             rel = "" if rel == "." else rel
+            used = lambda lock, dep: os.path.isfile(os.path.join(d, lock)) and \
+                os.path.isdir(os.path.join(repo_path, rel, dep))  # noqa: E731
+            found = {}
+            for lock, dep, cmd in INSTALLERS:  # first lockfile per kind wins
+                if dep not in found and used(lock, dep):
+                    found[dep] = cmd
             for lock, dep in UNSUPPORTED:
-                if os.path.isfile(os.path.join(d, lock)) and os.path.isdir(os.path.join(repo_path, rel, dep)):
+                if dep not in found and used(lock, dep):
                     return f"not executable at pinned head {pin['sha'][:10]}: no installer for {rel or '.'}/{lock}"
-            for lock, dep, cmd in INSTALLERS:
-                if os.path.isfile(os.path.join(d, lock)) and os.path.isdir(os.path.join(repo_path, rel, dep)):
-                    key = (wt, rel)
+            if found:
+                for dep, cmd in found.items():
+                    key = (wt, rel, dep, tuple(sorted(overlay.items())))
                     if key not in self.installed:
-                        self.installed[key] = self._install(cmd, d, rel, pin)
-                    return self.installed[key]
+                        self.installed[key] = self._install(cmd, d, rel, pin, env)
+                    if self.installed[key]:
+                        return self.installed[key]
+                return None
             if os.path.normpath(d) == os.path.normpath(wt) or not d.startswith(wt):
                 return None
             d = os.path.dirname(d)
 
-    def _install(self, cmd, d, rel, pin):
+    def _install(self, cmd, d, rel, pin, env):
         where = f"{rel or '.'} at pinned head {pin['sha'][:10]}"
         try:
-            p = subprocess.run(cmd, cwd=d, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            p = subprocess.run(cmd, cwd=d, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                timeout=INSTALL_TIMEOUT)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return f"not executable: `{' '.join(cmd)}` in {where} did not run ({exc})"
@@ -259,7 +268,7 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
     rec = {"schema": vl.SCHEMA, "ts": now(), "run_id": run_id, "run_state": "pending", "unit": unit,
            "check_id": row["check_id"], "deliverable": row["deliverable"], "class": row["class"],
            "rung_required": row["rung"], "rung_reached": 0, "table_rev": rev, "repo": row["repo"],
-           "unreachable_ok": row["unreachable_ok"], "pin": None,
+           "unreachable_ok": row["unreachable_ok"], "pin": None, "ran_at": None,
            "dir": row["dir"], "env": row["env"], "sha": None, "dirty": None,
            "deployed_version": None, "command": row["check"], "exit_code": None,
            "duration_s": 0, "output_sha256": None, "output_tail": None}
@@ -272,13 +281,15 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
     cwd = os.path.normpath(os.path.join(run_path, row["dir"]))
     rec["cwd"] = cwd
     if pin and pin.get("repo_path") and not blocked and os.path.isdir(cwd):
-        blocked = pins.deps(pin, run_path, cwd)  # deps installed at the pin, before dirty is read
+        # deps installed at the pin with the row's env, before dirty is read
+        blocked = pins.deps(pin, run_path, cwd, dict(os.environ, **row["env"]), row["env"])
     if pin:
         rec["pin"] = {k: (list(v) if isinstance(v, list) else v) for k, v in pin.items() if k != "repo_path"}
     rc, sha = git(run_path, "rev-parse", "HEAD") if os.path.isdir(run_path) else (1, "")
     if rc == 0:
         rec["sha"] = sha
-        rec["dirty"] = bool(git(run_path, "status", "--porcelain")[1])
+        st, out = git(run_path, "status", "--porcelain")
+        rec["dirty"] = bool(out) if st == 0 else None  # unknown, never "clean", when git cannot tell
     if row["is_judge"]:
         # the row's own unit, not the run's: an all-row run spans phases (review 7.1-r4-03)
         own = row["owner"].split("/")[0]
@@ -298,6 +309,7 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
                    reason=f"not executable: {'repo' if rc != 0 else 'dir'} missing or not a git repo ({cwd})")
         return rec
     env = dict(os.environ, **row["env"])
+    rec["ran_at"] = sha  # the code this row's command executed against; the judge reads up to it (§4.3a)
     t0 = datetime.datetime.now()
     stdout = ""
     # A class B row's output is kept as it was written, stderr interleaved with stdout, so the
@@ -329,17 +341,21 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
     return rec
 
 
-def retry(rec, a, own):
-    """The §10 `next` line. A pinned row's worktree is gone after the run, so the line re-runs
-    the runner for its unit, pinned to the same head through --range, which rebuilds the
-    worktree, its deps and the row's env (VERIFY_BASE included)."""
+def retry(rec, a):
+    """The §10 `next` line: this run's own runner invocation — same table, log, owner filter and
+    ranges — so env, pipefail, deps and pinning are rebuilt exactly. A pinned row's repo gets
+    its --range end set to the pin, so the retry runs that code even if the review log moves."""
+    ranges = list(a.range or [])
     pin = rec.get("pin") or {}
-    if pin.get("sha") and "detached worktree" in pin.get("source", ""):
-        base = rec["env"].get("VERIFY_BASE", "")
-        argv = [os.path.abspath(__file__), "run", "--table", a.table, "--log", a.log, "--owner", own,
-                "--projects", a.projects, "--range", f"{rec['repo']}={base}..{pin['sha']}"]
-        return " ".join(shlex.quote(x) for x in argv)
-    return f"cd {shlex.quote(rec['cwd'])} && {rec['command']}"
+    if pin.get("sha"):
+        key = vl.canonical_key(rec["repo"], a.projects)
+        ranges = [x for x in ranges if vl.canonical_key(x.partition("=")[0], a.projects) != key]
+        ranges.append(f"{rec['repo']}={rec['env'].get('VERIFY_BASE', '')}..{pin['sha']}")
+    argv = [os.path.abspath(__file__), "run", "--table", a.table, "--log", a.log, "--projects", a.projects]
+    argv += ["--owner", a.owner] if a.owner else []
+    for x in ranges:
+        argv += ["--range", x]
+    return " ".join(shlex.quote(x) for x in argv)
 
 
 def cmd_run(a):
@@ -400,7 +416,7 @@ def cmd_run(a):
             print(vl.message("FAIL", f"`{r['check_id']}` did not pass", "exit 0 from the row's command",
                              f"{r['result']}: {r['reason']}", f"{r['repo']}/{r['dir']} @ {r['sha']} — "
                              f"`{r['command']}`", cause,
-                             retry(r, a, r["env"].get("VERIFY_UNIT", unit)), DOCS))
+                             retry(r, a), DOCS))
     print(f"run_id: {run_id}  ({len(recs)} pending record(s) -> {a.log}; not a verdict until finalize + gate)")
     return vl.EXIT_FAIL if failed else vl.EXIT_PASS
 

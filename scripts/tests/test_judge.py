@@ -99,47 +99,54 @@ class TestJudge(unittest.TestCase):
         self.assertIn("(1 commits)", prompt)
         self.assertIn(self.rid, prompt)
 
-    def test_prepare_reads_up_to_the_reviewed_head(self):
-        # §4.3a: once the trunk moves on, the judge reads base..reviewed head, the code the runner
-        # pinned to — never base..HEAD, where a later unit's work would count for this one
-        self.ledger(self.base)
-        reviewed = git(self.svc, "rev-parse", "HEAD")
-        git(self.svc, "commit", "-q", "--allow-empty", "-m", "another unit")
-        cases = [("reviewed head", reviewed, 0, f"`{self.base}..{reviewed}` (1 commits)"),
-                 ("head not in the clone", "f" * 40, 3, "reviewed head is not in svc")]
-        for name, head, code, want in cases:
-            with self.subTest(case=name):
-                with open(os.path.join(self.scope, "artifacts", "review-9.1.jsonl"), "w") as fh:
-                    fh.write(json.dumps({"record": "review", "review_id": "9.1-r1",
-                                         "range": {"svc": f"{self.base}..{head}"}}) + "\n")
-                p = self.judge("prepare", "--out-dir", os.path.join(self.tmp.name, name.replace(" ", "-")))
-                self.assertEqual(p.returncode, code, p.stdout + p.stderr)
-                got = read(p.stdout.split("prompt: ")[1].split()[0]) if code == 0 else p.stdout + p.stderr
-                self.assertIn(want, got)
-
-    def test_prepare_reads_the_runs_pin_over_a_later_review(self):
-        # the pending records' pin decides the range; a review recorded after the run, or a
-        # --range ending elsewhere, never moves the judge onto other code (review r2-02)
-        self.ledger(self.base)
-        work = git(self.svc, "rev-parse", "HEAD")
-        git(self.svc, "commit", "-q", "--allow-empty", "-m", "later review's head")
-        later = git(self.svc, "rev-parse", "HEAD")
+    def strip_ran_at(self):
+        # as if no runner row executed in svc: the judge rows-only case
         with open(self.log) as fh:
             recs = [json.loads(x) for x in fh]
         for r in recs:
-            if r["run_state"] == "pending" and r["command"] != "judge":
-                r["pin"] = {"sha": work, "source": "review 9.1-r1 (detached worktree)"}
+            r["ran_at"] = None
         with open(self.log, "w") as fh:
             fh.writelines(json.dumps(r) + "\n" for r in recs)
+
+    def review(self, rng):
         with open(os.path.join(self.scope, "artifacts", "review-9.1.jsonl"), "w") as fh:
-            fh.write(json.dumps({"record": "review", "review_id": "9.1-r2", "range": {"svc": f"{work}..{later}"}}) + "\n")
-        cases = [("pin wins", (), 0, f"`{self.base}..{work}` (1 commits)"),
+            fh.write(json.dumps({"record": "review", "review_id": "9.1-r1", "range": {"svc": rng}}) + "\n")
+
+    def prepare(self, name, *extra):
+        p = self.judge("prepare", "--out-dir", os.path.join(self.tmp.name, name.replace(" ", "-")), *extra)
+        return p, (read(p.stdout.split("prompt: ")[1].split()[0]) if p.returncode == 0 else p.stdout + p.stderr)
+
+    def test_prepare_reads_up_to_where_the_rows_ran(self):
+        # §4.3a: the judge's range ends where this run's rows executed (`ran_at`), pinned or not;
+        # a review recorded later, or a --range ending elsewhere, never moves it (r2-02, r3-01)
+        self.ledger(self.base)
+        work = git(self.svc, "rev-parse", "HEAD")  # setUp's run executed here, unpinned
+        git(self.svc, "commit", "-q", "--allow-empty", "-m", "later work")
+        later = git(self.svc, "rev-parse", "HEAD")
+        self.review(f"{work}..{later}")
+        cases = [("executed head wins", (), 0, f"`{self.base}..{work}` (1 commits)"),
                  ("conflicting --range refused", ("--range", f"svc={self.base}..{later}"), 3, "ends where this run")]
         for name, extra, code, want in cases:
             with self.subTest(case=name):
-                p = self.judge("prepare", "--out-dir", os.path.join(self.tmp.name, name.replace(" ", "-")), *extra)
+                p, got = self.prepare(name, *extra)
                 self.assertEqual(p.returncode, code, p.stdout + p.stderr)
-                got = read(p.stdout.split("prompt: ")[1].split()[0]) if code == 0 else p.stdout + p.stderr
+                self.assertIn(want, got)
+
+    def test_prepare_without_executed_rows_falls_back(self):
+        # judge rows alone: an explicit --range, else the reviewed head, else HEAD (r3-05)
+        self.ledger(self.base)
+        work = git(self.svc, "rev-parse", "HEAD")
+        git(self.svc, "commit", "-q", "--allow-empty", "-m", "another unit")
+        self.strip_ran_at()
+        cases = [("reviewed head", f"{self.base}..{work}", (), 0, f"`{self.base}..{work}` (1 commits)"),
+                 ("reviewed head not in the clone", f"{self.base}..{'f' * 40}", (), 3, "head is not in svc"),
+                 ("explicit --range wins over a missing reviewed head", f"{self.base}..{'f' * 40}",
+                  ("--range", f"svc={self.base}..{work}"), 0, f"`{self.base}..{work}` (1 commits)")]
+        for name, rng, extra, code, want in cases:
+            with self.subTest(case=name):
+                self.review(rng)
+                p, got = self.prepare(name, *extra)
+                self.assertEqual(p.returncode, code, p.stdout + p.stderr)
                 self.assertIn(want, got)
 
     # ---- prepare --lean (plan 7)
@@ -148,6 +155,11 @@ class TestJudge(unittest.TestCase):
             fh.write("".join(f"{x}\n" for x in lines))
         git(self.svc, "add", "-A")
         git(self.svc, "commit", "-q", "-m", name)
+        # the runner runs after the unit's commits, as /verify does: its rows' ran_at ends the
+        # judge's range (§4.3a), so a run taken before this commit would not show it
+        p = run("verify-run.py", "run", "--table", os.path.join(self.scope, "finish-conditions.md"),
+                "--log", self.log, "--owner", "9.1", env=self.env)
+        self.rid = p.stdout.split("run_id: ")[1].split()[0]
 
     def prepared(self, *flags):
         p = self.judge("prepare", "--out-dir", os.path.join(self.tmp.name, "w"), *flags)

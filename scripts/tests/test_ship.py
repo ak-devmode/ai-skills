@@ -293,15 +293,25 @@ class Fixture(unittest.TestCase):
         git(w, "push", "-q", "origin", f"HEAD:refs/heads/{level}")
         return git(w, "rev-parse", "HEAD")
 
-    def config(self, repos, tiers=None, extra="", levels=None):
+    def config(self, repos, tiers=None, extra="", levels=None, deploy=True):
+        """`deploy` adds an `app` host role on every env and points each repo at it (11.2 item 1)."""
         lines = ['ladder = ["develop", "staging", "main"]', 'flake_signatures = ["ECONNRESET"]',
                  'report_checks = ["lint-report"]', "poll_seconds = 0", "max_wait_minutes = 1",
                  'go_module_prefix = "example.com/kh/"',
                  "tiers = " + json.dumps(tiers if tiers is not None else [sorted(repos)]), extra]
         for r, more in sorted(repos.items()):
             lines += [f"[repos.{r}]", f'path = "../src/{r}"', f'slug = "org/{r}"', more]
+            if deploy and not re.search(r"^host\s*=", more, re.M):
+                lines.append('host = "app"')
+            if deploy and not re.search(r"^(upstream_conf|serve_port)\s*=", more, re.M):
+                lines.append(f'upstream_conf = "/opt/wellmed/nginx/upstream-{r}.conf"')
             for lv in levels or ("develop", "staging", "main"):
                 lines += [f"[repos.{r}.levels.{lv}]", 'gating = ["test"]']
+        if deploy:
+            lines += ["[deploy.roles.app]", 'flock = "/var/lock/wellmed-nginx-edit.lock"',
+                      'nginx_pid = "/run/nginx.pid"']
+            for env in ("develop", "staging", "main"):
+                lines += [f"[deploy.hosts.{env}]", f'app = "i-{env}"']
         self.cfg = os.path.join(self.docs, "ship.toml")
         with open(self.cfg, "w") as fh:
             fh.write("\n".join(lines) + "\n")
@@ -1913,9 +1923,10 @@ class CompletionRecord(unittest.TestCase):
                 return 0, json.dumps(["Success", json.dumps(self.OBS)]), ""
             other.append(cmd)
             return 1, "", "unexpected"
-        h = sl.Host(dict({"hosts": {"staging": "i-1"}, "flock": "/var/lock/wellmed-nginx-edit.lock"}, **(deploy or {})))
+        h = sl.Host(dict(deploy or {}))
+        target = dict(rc_cfg, instance="i-1", flock="/var/lock/wellmed-nginx-edit.lock", nginx_pid="/run/nginx.pid")
         with mock.patch.object(sl, "sh", fake), mock.patch.object(sl.time, "sleep", lambda s: None):
-            obs = h.serving("staging", rc_cfg)
+            obs = h.serving("staging", target)
         return obs, sent, other
 
     def test_record_is_read_on_the_host_without_a_deploy_lock(self):  # also resolves 11.1-r4-07
@@ -2029,6 +2040,148 @@ class Round3Upstreams(unittest.TestCase):
     def test_no_active_server_aborts(self):
         with self.assertRaises(ValueError):
             self.run_main({"a.conf": "upstream a { server 127.0.0.1:8001 down; }\n"}, "/h")
+
+
+def fleet():
+    """The Kalpa fleet as read from the repos on 2026-12-21 (lane 11.2 brief) — instance ids,
+    nginx layout and locks; no AWS is contacted. nginx_pid values are this fixture's, the driver
+    fills the real ones."""
+    return {
+        "ladder": ["develop", "staging", "main"], "envs": {"staging": "staging", "main": "prod"},
+        "deploy": {
+            "region": "ap-southeast-3",
+            "hosts": {"staging": {"app": "i-0a52f9a2780aaf5fb", "fe": "i-05ec70f5ace28410a"},
+                      "prod": {"app": "i-0f9b27db3e35d4c98", "fe": "i-0d9ed74d870f96048",
+                               "webhost": "i-0163828b80f03e8a5"}},
+            "roles": {"app": {"flock": "/var/lock/wellmed-nginx-edit.lock", "nginx_pid": "/run/nginx.pid"},
+                      "fe": {"flock": "/opt/wellmed/.host.lock", "nginx_pid": "/run/nginx.pid"},
+                      "webhost": {"nginx_pid": "/run/nginx.pid"}}},
+        "repos": {
+            "backbone": {"slug": "kalpa-health/backbone", "host": "app", "cd_workflow": ".github/workflows/cd.yml",
+                         "upstream_conf": "/opt/wellmed/nginx/upstream-backbone.conf", "health": "grpc",
+                         "levels": {"develop": {"cd_workflow": "none"}, "staging": {}, "main": {}}},
+            "gateway-go": {"slug": "kalpa-health/gateway-go", "host": "fe", "cd_workflow": ".github/workflows/cd.yml",
+                           "flock": "/var/lock/wellmed-nginx-edit.lock",  # not the fe host's (Alex, live 2026-12-21)
+                           "upstream_conf": "/etc/nginx/conf.d/gateway-go.conf",
+                           "upstreams": ["gateway_http", "gateway_grpc"],
+                           "health": {"gateway_http": "/health", "gateway_grpc": "grpc"},
+                           "levels": {"develop": {"cd_workflow": "none"}, "staging": {}, "main": {}}},
+            "wellmed-fe": {"slug": "kalpa-health/wellmed-fe", "host": "fe", "cd_workflow": ".github/workflows/cd.yml",
+                           "upstream_conf": "/opt/wellmed/nginx/upstream.conf", "health": "/api/health",
+                           "version_from": "health", "version_field": "version",
+                           "levels": {"develop": {"cd_workflow": "none"}, "staging": {}, "main": {}}},
+            "wellmed-hq": {"slug": "kalpa-health/wellmed-hq", "host": "app", "cd_workflow": ".github/workflows/cd.yml",
+                           "serve_port": 8082, "health": "/health", "version_from": "health",
+                           "version_field": "version",
+                           "levels": {"develop": {"cd_workflow": "none"}, "staging": {}, "main": {"host": "webhost"}}},
+        }}
+
+
+class HostByRole(unittest.TestCase):
+    """11.2 item 1: `[deploy.hosts.<env>]` is a role -> instance table, `[repos.X] host` names the
+    role (a level may override it), `[deploy.roles.<role>]` holds flock and nginx_pid. A missing
+    key on a deploying repo/level is a STOP naming that key — never a default host."""
+
+    def test_role_resolves_per_env_and_a_level_overrides_it(self):
+        cfg = fleet()
+        self.assertEqual(sl.deploy_host(cfg, "backbone", "staging")[:2], ("app", "i-0a52f9a2780aaf5fb"))
+        self.assertEqual(sl.deploy_host(cfg, "backbone", "main")[:2], ("app", "i-0f9b27db3e35d4c98"))
+        self.assertEqual(sl.deploy_host(cfg, "gateway-go", "main")[:2], ("fe", "i-0d9ed74d870f96048"))
+        # wellmed-hq runs on the app host in staging and on the webhost in prod
+        self.assertEqual(sl.deploy_host(cfg, "wellmed-hq", "staging")[:2], ("app", "i-0a52f9a2780aaf5fb"))
+        self.assertEqual(sl.deploy_host(cfg, "wellmed-hq", "main")[:2], ("webhost", "i-0163828b80f03e8a5"))
+
+    def test_target_carries_the_roles_lock_and_pidfile(self):
+        t = sl.deploy_target(fleet(), "backbone", "staging")
+        self.assertEqual((t["instance"], t["flock"], t["nginx_pid"], t["env"]),
+                         ("i-0a52f9a2780aaf5fb", "/var/lock/wellmed-nginx-edit.lock", "/run/nginx.pid", "staging"))
+        # one host, two locks: gateway-go's deploy uses wellmed-nginx-edit, wellmed-fe's the host lock
+        self.assertEqual(sl.deploy_target(fleet(), "gateway-go", "staging")["flock"], "/var/lock/wellmed-nginx-edit.lock")
+        cfg = fleet()
+        cfg["repos"]["wellmed-fe"]["levels"]["staging"]["flock"] = "/opt/wellmed/.host.lock"
+        self.assertEqual(sl.deploy_missing(cfg, "wellmed-fe", "staging"), [])
+        self.assertEqual(sl.deploy_target(cfg, "wellmed-fe", "staging")["flock"], "/opt/wellmed/.host.lock")
+        cfg["deploy"]["roles"]["fe"].pop("flock")
+        self.assertEqual(sl.deploy_target(cfg, "gateway-go", "main")["flock"], "/var/lock/wellmed-nginx-edit.lock")
+        self.assertIn("[deploy.roles.fe] flock", sl.deploy_missing(cfg, "wellmed-fe", "main"))
+
+    def test_a_container_is_found_by_any_published_port(self):  # backbone-blue publishes HTTP and gRPC
+        ps = ["kalpa/backbone:sha-46124bd0|0.0.0.0:62051->9090/tcp, :::62051->9090/tcp, 0.0.0.0:52051->8080/tcp"]
+        ns = host_ns()
+        self.assertEqual(ns["images_on"](ps, 52051), ["kalpa/backbone:sha-46124bd0"])
+        self.assertEqual(ns["images_on"](ps, 62051), ["kalpa/backbone:sha-46124bd0"])
+
+
+    def test_every_missing_key_is_named(self):
+        cases = [
+            (lambda c: c["repos"]["backbone"].pop("host"), "[repos.backbone] host"),
+            (lambda c: c["deploy"]["hosts"]["prod"].pop("app"), "[deploy.hosts.prod] app"),
+            (lambda c: c["deploy"]["hosts"].pop("prod"), "[deploy.hosts.prod] app"),
+            (lambda c: c["deploy"]["roles"]["app"].pop("flock"), "[deploy.roles.app] flock"),
+            (lambda c: c["deploy"]["roles"]["app"].pop("nginx_pid"), "[deploy.roles.app] nginx_pid"),
+            (lambda c: c["deploy"].pop("roles"), "[deploy.roles.app] flock"),
+            (lambda c: c["repos"]["backbone"].pop("upstream_conf"), "[repos.backbone] upstream_conf"),
+        ]
+        for mutate, key in cases:
+            with self.subTest(key):
+                cfg = fleet()
+                mutate(cfg)
+                self.assertIn(key, sl.deploy_missing(cfg, "backbone", "main"))
+                with self.assertRaises(Stop) as cm:
+                    sl.deploy_target(cfg, "backbone", "main")
+                self.assertIn(key, str(cm.exception))
+
+    def test_a_level_override_naming_an_unknown_role_is_named(self):
+        cfg = fleet()
+        cfg["deploy"]["hosts"]["prod"].pop("webhost")
+        self.assertIn("[deploy.hosts.prod] webhost", sl.deploy_missing(cfg, "wellmed-hq", "main"))
+
+    def test_the_old_env_to_instance_string_is_refused(self):
+        cfg = fleet()
+        cfg["deploy"]["hosts"]["prod"] = "i-0f9b27db3e35d4c98"
+        with self.assertRaises(Stop) as cm:
+            sl.deploy_target(cfg, "backbone", "main")
+        self.assertIn("[deploy.hosts.prod]", str(cm.exception))
+
+    def test_host_reads_the_resolved_instance_lock_and_pidfile(self):
+        sent, targets = [], []
+
+        def fake(cmd, **kw):
+            if "send-command" in cmd:
+                targets.append(cmd[cmd.index("--instance-ids") + 1])
+                sent.append(json.loads(cmd[cmd.index("--parameters") + 1])["commands"][0])
+                return 0, "cid\n", ""
+            return 0, json.dumps(["Success", json.dumps(CompletionRecord.OBS)]), ""
+        t = sl.deploy_target(fleet(), "backbone", "main")
+        with mock.patch.object(sl, "sh", fake), mock.patch.object(sl.time, "sleep", lambda s: None):
+            sl.Host(fleet()["deploy"]).serving("prod", t)
+        self.assertEqual(targets, ["i-0f9b27db3e35d4c98"])
+        self.assertIn("exec 9>/var/lock/wellmed-nginx-edit.lock", sent[0])
+        self.assertNotIn("/var/lock/nginx-edit.lock", sent[0])
+        self.assertIn('"pidfile": "/run/nginx.pid"', sent[0])
+
+    def test_host_never_reads_an_unresolved_target(self):
+        with self.assertRaises(Stop):
+            sl.Host(fleet()["deploy"]).serving("prod", fleet()["repos"]["backbone"])
+
+
+class DeployConfigEngine(Fixture):
+    def test_a_missing_key_on_any_reached_level_stops_before_anything_moves(self):  # 11.2 item 1
+        self.repo("svc", {"a.txt": "".join(f"line {i}\n" for i in range(30)),
+                          ".github/workflows/cd.yml": "on:\n  push:\n    branches: [staging, main]\njobs: {}\n"})
+        self.feature("svc", 7, [("b.txt", "", "pr7\n")])
+        self.config({"svc": 'cd_workflow = ".github/workflows/cd.yml"\nhost = "app"\n'
+                            'upstream_conf = "/opt/wellmed/nginx/upstream-svc.conf"'}, deploy=False,
+                    extra='[deploy.roles.app]\nflock = "/var/lock/wellmed-nginx-edit.lock"\nnginx_pid = "/run/nginx.pid"\n'
+                          '[deploy.hosts.staging]\napp = "i-0a52f9a2780aaf5fb"')
+        self.scope("1-a", [("svc", 7)])
+        self.answer = "yes"
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "main", "1-a"), 0, self.out)
+        before = git(self.gh.remotes["org/svc"], "rev-parse", "staging")
+        self.assertEqual(self.run_to("main", "1-a"), 1)
+        self.assertIn("[deploy.hosts.main] app", self.stop())
+        self.assertEqual(git(self.gh.remotes["org/svc"], "rev-parse", "staging"), before)
+        self.assertEqual(self.host.reads, [])
 
 
 if __name__ == "__main__":

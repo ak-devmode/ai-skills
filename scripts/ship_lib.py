@@ -797,6 +797,61 @@ def reviewer_token(cfg, slug, platform=None, http=None, now=None):
         raise Stop(str(e))
 
 
+# A deploy target (11.2 item 1): `[deploy.hosts.<env>]` maps a host role to an instance id,
+# `[repos.X] host` names the role and `[repos.X.levels.<lv>]` may override it (wellmed-hq: the app
+# host in staging, the webhost in prod), `[deploy.roles.<role>]` holds the nginx settings. Every
+# key a proof needs is read from ship.toml or named as missing — never a default host or lock.
+DEPLOY_KEYS = ("host", "flock", "upstream_conf", "health")
+
+
+def _deploy_cfg(cfg, repo, lv):
+    rc = cfg["repos"][repo]
+    lvc = (rc.get("levels") or {}).get(lv) or {}
+    return dict(rc, **{k: v for k, v in lvc.items() if k in DEPLOY_KEYS}), lvc
+
+
+def deploy_host(cfg, repo, lv):
+    """(role, instance id, [missing keys]) for `repo`'s deploy at ladder level `lv`."""
+    eff, lvc = _deploy_cfg(cfg, repo, lv)
+    env = (cfg.get("envs") or {}).get(lv, lv)
+    role = eff.get("host")
+    if not role:
+        return None, None, [f"[repos.{repo}] host"]
+    table = ((cfg.get("deploy") or {}).get("hosts") or {}).get(env)
+    if table is not None and not isinstance(table, dict):
+        raise Stop(f"[deploy.hosts.{env}] must be a role -> instance-id table (e.g. app = \"i-...\"), "
+                   f"not {json.dumps(table)}")
+    inst = (table or {}).get(role)
+    return role, inst, [] if inst else [f"[deploy.hosts.{env}] {role}"]
+
+
+def deploy_missing(cfg, repo, lv):
+    """Every ship.toml key the deploy proof of `repo` at `lv` needs and does not have."""
+    eff, _ = _deploy_cfg(cfg, repo, lv)
+    role, _, missing = deploy_host(cfg, repo, lv)
+    rs = ((cfg.get("deploy") or {}).get("roles") or {}).get(role) or {} if role else {}
+    if role and not (eff.get("flock") or rs.get("flock")):
+        missing.append(f"[deploy.roles.{role}] flock")
+    if role and not rs.get("nginx_pid"):
+        missing.append(f"[deploy.roles.{role}] nginx_pid")
+    if not eff.get("upstream_conf"):
+        missing.append(f"[repos.{repo}] upstream_conf")
+    return missing
+
+
+def deploy_target(cfg, repo, lv):
+    """The resolved repo config Host.serving reads: the repo's keys with the level's deploy keys
+    over them, plus env, role, instance, flock and nginx_pid. Any missing key is a STOP naming it."""
+    missing = deploy_missing(cfg, repo, lv)
+    if missing:
+        raise Stop(f"{repo} {lv} deploy proof unconfigured: set {', '.join(missing)} in ship.toml")
+    eff, _ = _deploy_cfg(cfg, repo, lv)
+    role, inst, _ = deploy_host(cfg, repo, lv)
+    rs = cfg["deploy"]["roles"][role]
+    return dict(eff, env=(cfg.get("envs") or {}).get(lv, lv), role=role, instance=inst,
+                flock=eff.get("flock") or rs.get("flock"), nginx_pid=rs.get("nginx_pid"))
+
+
 class Host:
     """Serving state over SSM (the real adapter; tests use a fake with the same `serving`)."""
 
@@ -804,10 +859,11 @@ class Host:
         self.cfg = deploy_cfg
 
     def serving(self, env, repo_cfg):
-        host = (self.cfg.get("hosts") or {}).get(env)
-        if not host:
-            raise Stop(f"no deploy host for {env} in ship.toml [deploy.hosts]")
-        args = {"pidfile": self.cfg.get("nginx_pid", "/run/nginx.pid"), "conf": repo_cfg.get("upstream_conf", ""),
+        """`repo_cfg` is a deploy_target(): the instance, lock and pidfile are already resolved."""
+        host = repo_cfg.get("instance")
+        if not host or not repo_cfg.get("flock") or not repo_cfg.get("nginx_pid"):
+            raise Stop(f"unresolved deploy target for {env} (no instance/flock/nginx_pid) — ship_lib.deploy_target")
+        args = {"pidfile": repo_cfg["nginx_pid"], "conf": repo_cfg.get("upstream_conf", ""),
                 "health": repo_cfg.get("health", "/health")}
         prefix = repo_cfg.get("deploy_state")
         if repo_cfg.get("migrates") and not prefix:
@@ -815,7 +871,7 @@ class Host:
                        "<deploy_state>_COMPLETE record is the migration proof (D65)")
         if prefix:
             args["complete"] = {"name": f"{prefix.format(env=env)}_COMPLETE", "region": self.cfg.get("region")}
-        script = (HOST_SCRIPT.replace("__LOCK__", shlex.quote(self.cfg.get("flock", "/var/lock/nginx-edit.lock")))
+        script = (HOST_SCRIPT.replace("__LOCK__", shlex.quote(repo_cfg["flock"]))
                   .replace("__ARGS__", shlex.quote(json.dumps(args))).replace("__PY__", HOST_PY.strip("\n")))
         rc, cid, err = sh(["aws", "ssm", "send-command", "--instance-ids", host, "--document-name",
                            "AWS-RunShellScript", "--parameters", json.dumps({"commands": [script]}),

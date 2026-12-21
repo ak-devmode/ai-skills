@@ -267,6 +267,7 @@ class Engine:
             for r in sorted({row["repo"] for _, _, row in self.rows}):
                 self.preflight(r)
                 self.locks[r] = sl.lock_take(self.git(r), self.run_id, self.spec["owner"], self.cfg["lock_hours"])
+            self.deploy_configured()
             self.develop_merges()
             self.plan = make_plan(self.cfg, self.gh, self.spec, self.rows, self.git)
             if self.plan["hash"] != self.spec["hash"]:
@@ -298,6 +299,17 @@ class Engine:
             got = self.gh.login()
             if got != want:
                 raise Stop(f"gh is logged in as {got or 'nobody'}, {repo} needs {want} — gh auth switch -u {want}")
+
+    def deploy_configured(self):
+        """11.2 item 1: every level this run reaches where a repo deploys (cd_workflow not "none")
+        has its full deploy-proof config before anything moves — a missing key STOPs naming it."""
+        to = self.cfg["ladder"].index(self.spec["to"])
+        for r in sorted({row["repo"] for _, _, row in self.rows}):
+            if self.rc(r).get("script"):
+                continue  # a scripted repo proves its own deploy (D27)
+            for lv in self.cfg["ladder"][1:to + 1]:
+                if lv in self.rc(r)["levels"] and self.cd_workflow(r, lv):
+                    sl.deploy_target(self.cfg, r, lv)
 
     def check_locks(self):
         """Tip re-check before a mutation: every lock is still this run's."""
@@ -580,7 +592,7 @@ class Engine:
         g = self.git(repo)
         if not self.deploys(g, lv, repo, f"origin/{lv}", pr["headRefOid"]):
             return True
-        obs = self.host.serving(self.cfg["envs"].get(lv, lv), self.rc(repo))
+        obs = self.host.serving(self.cfg["envs"].get(lv, lv), sl.deploy_target(self.cfg, repo, lv))
         self.journal(event="baseline", repo=repo, level=lv, pr=pr["number"], obs=obs)
         return bool(obs and obs.get("flock"))
 
@@ -604,7 +616,7 @@ class Engine:
         self.emit(lv, repo, n, "cd", "ok" if st == "success" else "fail", ref=sha)
         if st != "success":
             raise Stop(f"{repo} {lv} CD failed for {sha[:8]}")
-        obs = self.host.serving(self.cfg["envs"].get(lv, lv), rc)
+        obs = self.host.serving(self.cfg["envs"].get(lv, lv), sl.deploy_target(self.cfg, repo, lv))
         ok, why, code = sl.judge_proof(obs, sha, rc.get("migrates", False))
         if not ok and code == "image":
             later = self.superseded(g, obs, sha)

@@ -21,6 +21,7 @@ Alex's reason.
 | p2-names-resolve-ai-skills | Every identifier phase 11.2 references in ai-skills is declared | 11.2 | B | `python3 ~/Projects/ai-skills/scripts/resolve-identifiers.py --repo . --range $VERIFY_BASE..HEAD` | ai-skills | . | - | - | 4 | no | runner record |
 | p2-names-resolve-wellmed-backbone | Every identifier phase 11.2 references in wellmed-backbone is declared | 11.2 | B | `python3 ~/Projects/ai-skills/scripts/resolve-identifiers.py --repo . --range $VERIFY_BASE..HEAD` | wellmed/wellmed-backbone | . | - | - | 4 | no | runner record |
 | p2-names-resolve-dev-workbench | Every identifier phase 11.2 references in dev-workbench is declared | 11.2 | B | `python3 ~/Projects/ai-skills/scripts/resolve-identifiers.py --repo . --range $VERIFY_BASE..HEAD` | dev-workbench | . | - | - | 4 | no | runner record |
+| p2-names-resolve-wellmed-infrastructure | Every identifier phase 11.2 references in wellmed-infrastructure is declared | 11.2 | B | `python3 ~/Projects/ai-skills/scripts/resolve-identifiers.py --repo . --range $VERIFY_BASE..HEAD` | wellmed/wellmed-infrastructure | . | - | - | 4 | no | runner record |
 | p2-scope-deliverables | The scope's phase 11.2 deliverables landed as specified | 11.2 | B | judge | ai-skills | . | - | - | 2 | no | judge reason |
 | p2-no-overbuild | No abstraction phase 11.2 did not need | 11.2 | B | judge | ai-skills | . | - | - | 2 | no | judge reason |
 | p2-rejections-justified | Every /review rejection recorded for 11.2 is right | 11.2 | B | judge | ai-skills | . | - | - | 2 | no | judge reason |

@@ -83,6 +83,9 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-20) Alex 75: Kalpa tiers T0 infrastructure · T1 assistant bpjs cashier catalog consultation finance hq lab pharmacy radiology satu-sehat supply-chain · T2 backbone · T3 gateway-go · T4 fe hq-fe (written to kalpa-docs/ship.toml). Live init gaps → lane 11.1-cfix: per-level cd_workflow (fe), empty go_module_prefix disables tier check, multi-module infra.
 - (2026-12-20) 11.4: SHIP at review round 4 (0 findings); branch `concurrency/11-11.4` @ `dd54f67` fetched back to the MBA. `/verify 11.4` waits for 11.1 (finish-conditions.md lives on the 11.1 branch).
 
+- (2026-12-22) After the live run, Alex: drive to the goal, ask only on prod/org/end-state. Three lanes: 11.2-fix2 (da20afb..56a0083): hotfix down-pick — a hotfix the heal would drop is cherry-picked down in its own PR and the heal re-runs, STOP only on conflict (driver call under rule 5: removes the main babysit cause); a conflicting -m 1 pick retried as the PR's own commits; driver-merge transport retries; SSM refusal stops; opt-in workflow-only proof. 11.2-chain (1efc9e8..626f585): red source PR -> built-in /ship; Alex types `/ship <n>` once per red PR because the built-in only starts from typed input; steward file from ship.toml. 11.2-infra (wellmed-infrastructure #694): go test cap 12m; step 7.5 SYNC key and log say deferred. wellmed-infrastructure added to the 11.2 finish table (driver-merge verdict gate).
+- (2026-12-22) /promote merges to ai-skills main now: the skill must be on main to register, and the 247 session already drives the engine. Clean live runs: scope 179 (fe #554 #555, fe only), then scope 250 to staging (backbone #1156 #1161, satu-sehat #124, catalog #309) once backbone #1163 (the 247 session's 244 heal) merges and the 247 run finishes.
+
 ---
 
 ## Progress Log

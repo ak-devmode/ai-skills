@@ -171,8 +171,9 @@ Flags: `--fast` drops the per-tier deploy waits; `--whole-tip` promotes the lowe
 whole tip instead of picks. Pass them only when Alex asks.
 
 3.4 Relay the engine's event lines as they are, one per step:
-`<env> <repo> #<pr> <step> ok|fail|n/a` (steps: pick, ci, rerun, update, approve, merge, cd, deploy,
-backmerge, script). Do not summarise them into prose. When the prod prompt appears, tell Alex
+`<env> <repo> #<pr> <step> ok|fail|n/a` (steps: pick, pick-own, ci, rerun, update, approve, merge, cd, deploy,
+backmerge, downpick, script). `pick-own` = a source PR picked as its own commits after its `-m 1`
+pick conflicted; `downpick` = a hotfix the heal would drop, cherry-picked down in its own PR first. Do not summarise them into prose. When the prod prompt appears, tell Alex
 to answer it in pane `$PANE`, then wait again.
 
 3.5 Resume is the same command shape: `ship.py resume <run>` in the same pane. The engine
@@ -205,7 +206,8 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 | `merge-tree … failed` | Install git >= 2.38 on this machine, then resume |
 | `Traceback` (no STOP line) | An engine bug: quote the last frames to Alex; do not resume blind |
 | `partly on <level>` | A PR landed by hand in part; Alex resolves the diff, then resume |
-| `heal would drop hotfix <sha>` | Merge that edge by hand keeping the hotfix, then resume |
+| `… and its down-pick onto <level> …` / `even after down-pick #N` | The hotfix conflicts on the lower level: land it there by hand (a PR keeping the hotfix), then resume |
+| `down-pick PR #N was closed by hand` | Reopen it or land the hotfix by hand, then resume |
 | `gating check(s) failed` | Read the failed run's log; fix on develop, re-plan |
 | `lacks ruleset-required …` | Re-run `ship.py init` and approve the grown gating list |
 | `locked by run …` | Wait, resume it on its host, or `ship.py unlock --config … --force` (Alex's call) |

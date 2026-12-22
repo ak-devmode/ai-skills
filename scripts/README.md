@@ -95,8 +95,18 @@ by `test_entrypoint.py`'s compile check.
       closed: bad range, unresolved ref, git error, unreadable defaults/base file = one-way.
       Callers treat a non-zero exit as one-way.
 
-    driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P [--driver --method squash|merge|rebase]
-      stdout: one `[ok]`/`[FAIL]` line per condition, `verdict: ELIGIBLE|REFUSED …`; merge adds
+    ship-handoff.py steward|open --config SHIP.toml --repo NAME --pr N [--worktree DIR] [--launcher CMD]
+    ship-handoff.py wait --pane ID --worktree DIR --pr N --scope DIR --unit N.P [--timeout MIN]
+      /promote §3.2.1: a red source PR goes to the built-in /ship. open renders the steward file from
+      ship.toml, starts Claude (auto mode) in a helper pane and prints `PANE <id>` + `TYPE /ship <n>`; it
+      never types /ship. At most 2 handoffs per PR, counted in `<git common dir>/ship-handoff.json`.
+      wait polls driver-merge check and prints `result: merge|review|alex|gave-up|timeout — <why>`
+      exit: 0 ready / retry · 1 for Alex · 2 usage or unknown repo · 3 refused, nothing opened
+
+    driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P [--driver --method squash|merge|rebase] [--handoff]
+      stdout: one `[ok]`/`[FAIL]` line per condition, `verdict: ELIGIBLE|REFUSED …`, and who acts next:
+      `next: merge|alex|ship|wait|review — <why>` (unclassified = alex). --handoff: a refusal routed
+      ship / wait / review writes no packet, /promote §3.2 acts on it; merge adds
       `MERGED <owner/repo>#N <sha>` + `EVENT … merged`, or `PACKET <id>` + `NOT MERGED — <why>`, or
       `MERGED-ELSEWHERE <owner/repo>#N <sha>` + `PACKET <id>` (merged, but not at the checked head)
       exit: 0 eligible / merged + event written · 1 refused / not merged · 2 usage · 4 merged, event not written

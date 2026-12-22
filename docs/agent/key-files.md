@@ -45,6 +45,7 @@ scripts/ledger-init.sh          — /plan §5.13 closeout-prep.md bootstrap / ph
 scripts/dispatch-log.py         — /concurrency JSONL dispatch log, read-back verified
 scripts/placement.py            — /concurrency §5.1 facts: headroom per machine × account × seat, box base check, fetch-back
 scripts/herdr-pane.sh           — herdr pane identity (rename + metadata) + helper split
+scripts/ship-handoff.py         — /promote §3.2.1: steward file from ship.toml, pane for the built-in /ship, wait on the PR
 scripts/repo-survey.sh          — /cross-repo-init default/survey branch + MERGED/SQUASHED/LIVE
 scripts/lint-skill.py           — accretion linter for SKILL.md (dup-number/frontmatter/stale-name fail; growth/duplicate/size advise)
 scripts/resolve-identifiers.py  — invented-reality check: env (incl. shell `$NAME`)/SSM/proto/route refs vs declarations

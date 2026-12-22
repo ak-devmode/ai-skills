@@ -1,0 +1,191 @@
+"""Tests for scripts/ship-handoff.py (scope 11 Task 2.3b, Alex 69).
+
+Approach: a real temp git repo and ship.toml; only the outside programs (claude, herdr,
+herdr-pane.sh, driver-merge) are faked, at the module's `sh` seam, with every call recorded.
+"""
+import contextlib
+import io
+import os
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+from _helpers import load
+
+sho = load("ship-handoff.py")
+
+TOML = '''ladder = ["develop", "staging", "main"]
+tiers = [["lib"], ["app"]]
+flake_signatures = ["dial tcp: i/o timeout"]
+report_checks = ["coverage"]
+project = "demo"
+gh_account = "x"
+[repos.app]
+path = "app"
+slug = "Owner/app"
+[repos.app.levels.develop]
+gating = ["unit", "coverage"]
+[repos.app.levels.main]
+ci = "none"
+[repos.lib]
+path = "lib"
+slug = "Owner/lib"
+'''
+
+
+def git(repo, *args):
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = os.path.realpath(tmp.name)
+        self.toml = os.path.join(self.root, "ship.toml")
+        with open(self.toml, "w") as f:
+            f.write(TOML)
+        self.wt = os.path.join(self.root, "app")
+        os.makedirs(self.wt)
+        git(self.wt, "init", "-q", "-b", "develop")
+        git(self.wt, "config", "user.email", "t@example.com")
+        git(self.wt, "config", "user.name", "t")
+        git(self.wt, "remote", "add", "origin", "git@github.com:Owner/app.git")
+        git(self.wt, "commit", "-q", "--allow-empty", "-m", "base")
+        git(self.wt, "checkout", "-q", "-b", "feature/x")
+        self.version, self.calls = "2.1.355 (Claude Code)", []
+
+    def fake_sh(self, cmd, cwd=None, timeout=120):
+        if cmd[0] == "git":
+            return REAL_SH(cmd, cwd=cwd, timeout=timeout)
+        self.calls.append(cmd)
+        if cmd[0] == "claude":
+            return 0, self.version, ""
+        return 0, "w1:p9\n" if "helper" in cmd else "", ""
+
+    def main(self, *argv):
+        out = io.StringIO()
+        with mock.patch.object(sho, "sh", self.fake_sh), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()):
+            rc = sho.main(list(argv))
+        return rc, out.getvalue()
+
+    def open(self, repo="app"):
+        return self.main("open", "--config", self.toml, "--repo", repo, "--pr", "7", "--worktree", self.wt)
+
+
+REAL_SH = sho.sh
+
+
+class StewardTest(Base):
+    def test_rules_come_from_ship_toml(self):
+        rc, text = self.main("steward", "--config", self.toml, "--repo", "app", "--pr", "7")
+        self.assertEqual(rc, 0)
+        self.assertTrue(text.startswith("---\nname: steward\n"), text[:40])
+        for want in ("`Owner/app`, pull request #7, base `develop`", "- `develop`: `unit`\n", "- `main`: no CI",
+                     "Never push to `develop`, `staging`, `main`", "Never merge", "`dial tcp: i/o timeout`",
+                     "Report only, never a reason to push: `coverage`", "`app` is in tier 2", "- Tier 1: `lib`"):
+            self.assertIn(want, text)
+        self.assertNotIn("- `staging`:", text)  # the repo has no such level
+
+    def test_unknown_repo_is_usage(self):
+        self.assertEqual(self.main("steward", "--config", self.toml, "--repo", "nope", "--pr", "7")[0], 2)
+
+
+class OpenTest(Base):
+    def test_prepares_the_pane_and_leaves_the_line_to_alex(self):
+        rc, out = self.open()
+        self.assertEqual((rc, out), (0, "PANE w1:p9\nTYPE /ship 7\n"))
+        runs = [c for c in self.calls if c[:3] == ["herdr", "pane", "run"]]
+        self.assertEqual(runs, [["herdr", "pane", "run", "w1:p9", "claude --permission-mode auto"]])
+        self.assertFalse([c for c in self.calls if any("/ship" in x for x in c)], "never types /ship itself")
+        self.assertFalse([c for c in self.calls if {"send-text", "send-keys"} & set(c)])
+        with open(os.path.join(self.wt, sho.STEWARD)) as f:
+            self.assertIn(sho.MARK, f.read())
+        self.assertEqual(git(self.wt, "status", "--porcelain"), "", "/ship must not commit the steward file")
+
+    def test_third_handoff_is_refused(self):
+        self.assertEqual([self.open()[0] for _ in range(3)], [0, 0, 3])
+
+    def test_refusals_open_nothing(self):
+        def dirty():
+            with open(os.path.join(self.wt, "wip.txt"), "w") as f:
+                f.write("x")
+
+        def own_file():
+            os.makedirs(os.path.join(self.wt, ".claude/skills/steward"))
+            with open(os.path.join(self.wt, sho.STEWARD), "w") as f:
+                f.write("house rules\n")
+            git(self.wt, "add", "-A")
+            git(self.wt, "commit", "-q", "-m", "steward")
+
+        def bad_count():
+            with open(os.path.join(self.wt, ".git", "ship-handoff.json"), "w") as f:
+                f.write("{")
+        for name, change, why in (
+                ("old claude", lambda: setattr(self, "version", "2.1.332 (Claude Code)"), "2.1.333"),
+                ("detached", lambda: git(self.wt, "checkout", "-q", "--detach"), "detached"),
+                ("on a trunk", lambda: git(self.wt, "checkout", "-q", "develop"), "protected"),
+                ("uncommitted work", dirty, "uncommitted"),
+                ("another repo", lambda: git(self.wt, "remote", "set-url", "origin", "git@github.com:Owner/xapp.git"),
+                 "origin"),
+                ("repo owns the file", own_file, "own steward file"),
+                ("count unreadable", bad_count, "unreadable")):
+            with self.subTest(name):
+                self.setUp()
+                change()
+                rc, out = self.open()
+                self.assertEqual(rc, 3, out)
+                self.assertIn(why, out)
+                self.assertFalse([c for c in self.calls if c[0] != "claude"], self.calls)
+
+    def test_works_in_a_linked_worktree(self):
+        linked = os.path.join(self.root, "linked")
+        git(self.wt, "worktree", "add", "-q", "-b", "feature/y", linked)
+        self.wt = linked
+        self.assertEqual(self.open()[0], 0)
+        self.assertEqual(git(linked, "status", "--porcelain"), "")
+
+
+class WaitTest(Base):
+    def wait(self, routes, state="live", timeout="1"):
+        seq = iter(routes)
+        clock = iter(range(0, 10000, 10))
+        with mock.patch.object(sho, "driver_check", lambda a: (next(seq), "why")), \
+                mock.patch.object(sho, "pane_state", lambda p: state), \
+                mock.patch.object(sho.time, "sleep", lambda s: None), \
+                mock.patch.object(sho.time, "time", lambda: next(clock)):
+            return self.main("wait", "--pane", "p", "--worktree", self.wt, "--pr", "7", "--scope", "s", "--unit",
+                             "1.1", "--timeout", timeout)
+
+    def test_results(self):
+        for name, routes, state, want_rc, want in (
+                ("fixed, needs review", ["ship", "wait", "review", "review"], "live", 0, "review"),
+                ("green", ["wait", "merge", "merge"], "live", 0, "merge"),
+                ("green though the watch ended", ["merge", "merge"], "stopped", 0, "merge"),
+                ("one odd answer mid-push", ["alex", "wait", "review", "review"], "live", 0, "review"),
+                ("needs Alex", ["alex", "alex"], "live", 1, "alex"),
+                ("watch ended, still red", ["ship", "ship"], "stopped", 1, "gave-up"),
+                ("pane closed, still red", ["ship", "ship"], "gone", 1, "gave-up"),
+                ("never ends", ["ship"] * 50, "live", 1, "timeout"),
+                ("check unreadable", [None] * 50, "live", 1, "timeout")):
+            with self.subTest(name):
+                rc, out = self.wait(routes, state)
+                self.assertEqual(rc, want_rc, out)
+                self.assertTrue(out.startswith(f"result: {want} — "), out)
+
+    def test_reads_driver_merge_and_the_pane(self):
+        a = mock.Mock(worktree=self.wt, pr=7, scope="s", unit="1.1")
+        for text, want in (("x\nnext: ship — checks: red\n", ("ship", "checks: red")), ("next: merge\n", ("merge", "eligible")),
+                           ("boom", (None, "boom"))):
+            with mock.patch.object(sho, "sh", lambda *b, **k: (1, text, "")):
+                self.assertEqual(sho.driver_check(a), want)
+        for rc, text, want in ((1, "", "gone"), (0, "● Stopped watching #7: error\n", "stopped"), (0, "watching\n", "live"),
+                               (0, "it says when it has Stopped watching\n", "live")):
+            with mock.patch.object(sho, "sh", lambda *b, **k: (rc, text, "")):
+                self.assertEqual(sho.pane_state("p"), want)
+
+
+if __name__ == "__main__":
+    unittest.main()

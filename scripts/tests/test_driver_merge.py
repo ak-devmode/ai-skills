@@ -331,6 +331,36 @@ CASES = [
 ]
 
 
+# Who acts on a refusal (Alex 69): name, scenario, route on the `next:` line.
+RED = [dict(GREEN[0], conclusion="FAILURE")]
+RUNNING = [dict(GREEN[0], status="IN_PROGRESS", conclusion=None)]
+ROUTES = [
+    ("red check", {"checks": RED, "state": "UNSTABLE"}, "ship"),
+    ("red and pending", {"checks": RED + [dict(RUNNING[0], name="e2e")]}, "ship"),
+    ("cancelled check", {"checks": [dict(GREEN[0], conclusion="CANCELLED")]}, "ship"),
+    ("behind", {"state": "BEHIND"}, "ship"),
+    ("conflicts", {"state": "DIRTY"}, "ship"),
+    ("changes requested", {"state": "BLOCKED", "review": "CHANGES_REQUESTED"}, "ship"),
+    ("unresolved review thread", {"state": "BLOCKED", "review": "APPROVED", "threads": [True, False]}, "ship"),
+    ("blocked, threads resolved", {"state": "BLOCKED", "review": "APPROVED", "threads": [True]}, "alex"),
+    ("blocked, threads unreadable", {"state": "BLOCKED", "review": "APPROVED"}, "alex"),
+    ("pending", {"checks": RUNNING}, "wait"),
+    ("mergeability unknown", {"state": "UNKNOWN"}, "wait"),
+    ("fixes past the review", {"after_review": "app/fix.go"}, "review"),
+    ("fixes past the review, red again", {"after_review": "app/fix.go", "checks": RED}, "ship"),
+    ("fixes past the review, still running", {"after_review": "app/fix.go", "checks": RUNNING}, "wait"),
+    ("no checks at all", {"checks": []}, "alex"),
+    ("needs a manual approval", {"checks": [dict(GREEN[0], conclusion="ACTION_REQUIRED")]}, "alex"),
+    ("draft", {"draft": True}, "alex"),
+    ("review not SHIP", {"verdict": "DO NOT SHIP"}, "alex"),
+    ("verdict gate says no", {"gate": (0, {"verdict": "advisory"})}, "alex"),
+    ("floor path beats a red check", {"floor": True, "checks": RED}, "alex"),
+    ("CI change beats a red check", {"path": ".github/workflows/ci.yml", "checks": RED}, "alex"),
+    ("prod base beats a red check", {"base": "main", "checks": RED}, "alex"),
+    ("gh unreadable", {"gh_view_rc": 1}, "alex"),
+]
+
+
 class DriverMergeTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -427,6 +457,11 @@ class DriverMergeTest(unittest.TestCase):
                     rollup = now["wait"].pop(0) if len(now["wait"]) > 1 else now["wait"][0]
                     return 0, json.dumps({"headRefOid": now["head"], "statusCheckRollup": rollup}), ""
                 return 0, json.dumps(pr), ""
+            if args[:2] == ("api", "graphql"):
+                if "threads" not in o:
+                    return 1, "", "HTTP 502"
+                return 0, json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
+                    "pageInfo": {"hasNextPage": False}, "nodes": [{"isResolved": x} for x in o["threads"]]}}}}}), ""
             if args[0] == "api":
                 path = next((x for x in reversed(args) if x.startswith(("repos/", "users/"))), args[-1])
                 if path.startswith("users/"):
@@ -518,6 +553,8 @@ class DriverMergeTest(unittest.TestCase):
             argv.append("--driver")
         if o.get("method", "merge"):
             argv += ["--method", o.get("method", "merge")]
+        if o.get("handoff"):
+            argv.append("--handoff")
         out = io.StringIO()
         real_sh, gates = dm.sh, []
         app_dir = os.path.join(repo + "-app")  # absent: the App config is missing unless the case installs it
@@ -650,6 +687,38 @@ class DriverMergeTest(unittest.TestCase):
                 a = dm.arg_parser().parse_args(argv)
                 self.assertTrue(a.driver, cmd)
                 self.assertEqual(a.method, "merge", cmd)
+
+    def test_routes(self):
+        for name, o, want in ROUTES:
+            with self.subTest(name):
+                rc, out, _, packets, _ = self.run_case("check", o)
+                self.assertEqual(rc, 1, out)
+                self.assertRegex(out, rf"(?m)^next: {want} — ")
+                self.assertEqual(packets, [])
+
+    def test_eligible_check_routes_to_merge_and_a_merge_prints_no_route(self):
+        self.assertRegex(self.run_case("check", {})[1], r"(?m)^next: merge\b")
+        self.assertNotIn("next:", self.run_case("merge", {})[1])
+
+    def test_handoff_writes_a_packet_only_for_alex(self):
+        for o, packets_want, route in (({"checks": RED}, 0, "ship"), ({"checks": RUNNING}, 0, "wait"),
+                                       ({"after_review": "app/fix.go"}, 0, "review"),
+                                       ({"floor": True, "checks": RED}, 1, "alex"), ({"gh_view_rc": 1}, 1, "alex")):
+            with self.subTest(route=route, o=o):
+                rc, out, calls, packets, _ = self.run_case("merge", dict(o, handoff=True))
+                self.assertEqual(rc, 1, out)
+                self.assertRegex(out, rf"(?m)^next: {route} — ")
+                self.assertIn("NOT MERGED", out)
+                self.assertEqual(len(packets), packets_want, out)
+                self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
+
+    def test_handoff_routes_a_failure_after_the_branch_update(self):
+        base = {"state": "BLOCKED", "app": "installed", "behind": 1, "handoff": True}
+        for wait, route in ((RED, "ship"), (RUNNING, "wait")):
+            with self.subTest(route):
+                _, out, _, packets, _ = self.run_case("merge", dict(base, wait=[wait]))
+                self.assertRegex(out, rf"(?m)^next: {route} — ")
+                self.assertEqual(packets, [])
 
     def test_check_never_merges_or_writes(self):
         for name, o, want_rc, _ in CASES:

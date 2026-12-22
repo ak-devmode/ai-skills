@@ -1194,11 +1194,14 @@ def init(docs, project, paths, gh, org=None, account=None, check=False, out=prin
 
 
 def tty_ask(prompt):
+    # Separate read and write handles: Python refuses a read-write TEXT handle on a terminal
+    # ("File or stream is not seekable", an OSError), which made every prod gate read as
+    # headless (first live run, 248.4). None only when there is no controlling terminal.
     try:
-        with open("/dev/tty", "r+") as tty:
-            tty.write(prompt)
-            tty.flush()
-            return tty.readline()
+        with open("/dev/tty", "w") as out, open("/dev/tty") as inp:
+            out.write(prompt)
+            out.flush()
+            return inp.readline()
     except OSError:
         return None
 

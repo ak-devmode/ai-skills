@@ -2852,3 +2852,25 @@ class MigratesModes(Clocked):
         self.assertEqual(self.run_with("self", "backbone_unreachable"), 1, self.out)
         self.assertIn("backbone_unreachable", self.stop())
         self.assertIn("within", self.stop())
+
+
+class TtyAskOnARealTerminal(unittest.TestCase):
+    """The prod gate reads a real terminal: a pty child runs tty_ask and the parent answers (248.4 live run)."""
+
+    def test_reads_the_answer_from_a_real_tty(self):
+        import pty, select
+        pid, fd = pty.fork()
+        if pid == 0:  # child: the pty is its controlling terminal
+            try:
+                ans = ship.tty_ask("Type yes: ")
+                os._exit(0 if ans == "yes\n" else 3)
+            except BaseException:
+                os._exit(4)
+        buf = b""
+        while b"Type yes:" not in buf:
+            r, _, _ = select.select([fd], [], [], 10)
+            self.assertTrue(r, "no prompt on the pty")
+            buf += os.read(fd, 1024)
+        os.write(fd, b"yes\n")
+        _, status = os.waitpid(pid, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 0)

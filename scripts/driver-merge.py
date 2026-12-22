@@ -87,10 +87,13 @@ Failure stances (fail closed: every one of these is "no merge" with the reason):
     read back), the ticker gap is reported rather than hidden
 
 Usage:  driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P
-                        [--driver --method squash|merge|rebase]
+                        [--driver --method squash|merge|rebase] [--handoff]
         --driver requires --method: no silent default (a squash drops the PR's history, and
         /promote's picks need develop's PR merge commits — 11.1-gfix item 2)
-Output: one `[ok]`/`[FAIL]` line per condition, then `verdict: ELIGIBLE|REFUSED …`;
+        --handoff (merge): a refusal routed ship / wait / review writes no packet — the caller
+        (/promote §3.2) acts on it; without the flag every refusal writes one
+Output: one `[ok]`/`[FAIL]` line per condition, then `verdict: ELIGIBLE|REFUSED …`, then on a
+        refusal `next: alex|ship|wait|review — why` (ROUTES; check prints `next: merge` when eligible);
         merge adds `MERGED <owner/repo>#N <sha>` + the EVENT line, or the PACKET + `NOT MERGED`
 Exit:   0 eligible (check) / merged and event written (merge) · 1 refused / not merged ·
         2 usage · 4 merged, event not written
@@ -129,6 +132,35 @@ buildspec*.yml
 buildspec*.yaml
 """
 EXIT_OK, EXIT_REFUSED, EXIT_USAGE, EXIT_NO_EVENT = 0, 1, 2, 4
+
+
+# Who acts on a refusal (Alex 69), most binding first: one floor hit outranks ten red checks.
+#   alex   — a product decision, a setup step, or anything unclassified (the default: fail closed)
+#   ship   — the built-in /ship can fix it on the PR branch: red check, behind, conflict, comments
+#   wait   — checks or GitHub's mergeability still settling; nothing to fix yet
+#   review — the head has commits no review saw (a /ship fix is one): re-run /review, then retry
+ROUTES = ("alex", "ship", "wait", "review")
+FIXABLE = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "STALE"}
+
+
+class Why(str):
+    """A refusal detail that names who acts on it. A plain str (or one rebuilt by formatting) has no
+    route and reads as `alex`; `checks` defers to the checks row, which explains the merge state."""
+    route = "alex"
+
+    def __new__(cls, text, route):
+        self = super().__new__(cls, text)
+        self.route = route
+        return self
+
+
+def next_step(failed):
+    """(route, reason) for the failed [(name, detail)] rows."""
+    checks = next((getattr(d, "route", "alex") for n, d in failed if n == "checks"), "alex")
+    routed = [(checks if getattr(d, "route", "alex") == "checks" else getattr(d, "route", "alex"), n, d)
+              for n, d in failed]
+    top = min((x[0] for x in routed), key=ROUTES.index)
+    return top, "; ".join(f"{n}: {d}" for route, n, d in routed if route == top)
 
 
 class Refuse(Exception):
@@ -230,21 +262,24 @@ def cond_base(name, base):
 def cond_checks(rollup):
     if not isinstance(rollup, list):
         return False, "check list unreadable"
-    real, inert, bad = 0, 0, []
+    real, inert, bad, routes = 0, 0, [], []
     for c in rollup:
         if not isinstance(c, dict):
             bad.append("unreadable check entry")
+            routes.append("alex")
             continue
         kind, name = c.get("__typename"), c.get("name") or c.get("context") or "?"
         if kind == "CheckRun":
             if c.get("status") != "COMPLETED":
                 bad.append(f"{name}: {c.get('status') or 'no status'}")
+                routes.append("wait" if c.get("status") else "alex")
                 continue
             res = str(c.get("conclusion") or "").upper()
         elif kind == "StatusContext":
             res = str(c.get("state") or "").upper()
         else:
             bad.append(f"{name}: unknown check type {kind!r}")
+            routes.append("alex")
             continue
         if res == "SUCCESS":
             real += 1
@@ -252,8 +287,10 @@ def cond_checks(rollup):
             inert += 1
         else:
             bad.append(f"{name}: {res or 'no result'}")
+            routes.append("ship" if res in FIXABLE else "wait" if res in {"PENDING", "EXPECTED"} else "alex")
     if bad:
-        return False, "not green — " + "; ".join(bad[:5]) + (f" (+{len(bad) - 5})" if len(bad) > 5 else "")
+        return False, Why("not green — " + "; ".join(bad[:5]) + (f" (+{len(bad) - 5})" if len(bad) > 5 else ""),
+                          min(routes, key=ROUTES.index))
     if not real:
         return False, ("vacuous green — no checks reported" if not inert else
                        f"vacuous green — {inert} check(s), all skipped/neutral, none ran")
@@ -362,7 +399,21 @@ def required_unmet(slug, req, rollup, head):
     return unmet, waiting, ""
 
 
-def cond_mergeable(state, slug=None, base=None, rollup=None, head=None, review=None):
+def unresolved_threads(slug, n):
+    """Open review threads on the PR, or None when unreadable. Read only to route a BLOCKED PR."""
+    owner, _, name = slug.partition("/")
+    rc, out, _ = gh("api", "graphql", "-F", f"n={n}", "-f", f"o={owner}", "-f", f"r={name}", "-f",
+                    "query=query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n)"
+                    "{reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}")
+    try:
+        t = json.loads(out)["data"]["repository"]["pullRequest"]["reviewThreads"] if not rc else None
+        count = sum(1 for x in t["nodes"] if x["isResolved"] is False)
+        return count if count or not t["pageInfo"]["hasNextPage"] else None
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def cond_mergeable(state, slug=None, base=None, rollup=None, head=None, review=None, pr=None):
     """(ok, detail, mode). mode is False, "admin" or "app". BLOCKED clears ONLY when GitHub says
     a review approval is missing (reviewDecision REVIEW_REQUIRED) AND every required (check, app)
     of the base (classic protection and rulesets) is satisfied on the head (required_unmet). Then
@@ -379,10 +430,14 @@ def cond_mergeable(state, slug=None, base=None, rollup=None, head=None, review=N
     if state in MERGE_OK:
         return True, state, False
     if state != "BLOCKED":
-        return False, f"mergeStateStatus {state or 'missing'} — not mergeable as is", False
+        route = {"BEHIND": "ship", "DIRTY": "ship", "UNSTABLE": "checks", "UNKNOWN": "wait"}.get(state, "alex")
+        return False, Why(f"mergeStateStatus {state or 'missing'} — not mergeable as is", route), False
     if review != "REVIEW_REQUIRED":
-        return False, (f"BLOCKED with reviewDecision {review or 'none'} — something other than a missing "
-                       "review approval blocks; no --admin"), False
+        threads = unresolved_threads(slug, pr) if pr else None
+        return False, Why(f"BLOCKED with reviewDecision {review or 'none'} — something other than a missing "
+                          "review approval blocks; no --admin"
+                          + (f"; {threads} unresolved review thread(s)" if threads else ""),
+                          "ship" if review == "CHANGES_REQUESTED" or threads else "checks"), False
     mode, mwhy = reviewer_mode(slug)
     if mode is None:
         return False, f"BLOCKED on a missing review and {mwhy}", False
@@ -392,13 +447,13 @@ def cond_mergeable(state, slug=None, base=None, rollup=None, head=None, review=N
     if outside and mode == "admin":
         return False, (f"BLOCKED and the base's protection is not the modelled shape: {', '.join(outside[:6])}"
                        " — --admin would bypass it unread; no --admin"), False
-    unmet, _, why = required_unmet(slug, req, rollup, head)
+    unmet, waiting, why = required_unmet(slug, req, rollup, head)
     if why:
         return False, f"BLOCKED and {why}; no --admin", False
     if unmet:
-        return False, (f"BLOCKED and required check(s) not satisfied on the head: {', '.join(unmet[:6])}"
-                       " — missing, pending, failed, not from the bound app, or one entry of that name"
-                       " not satisfied; no --admin"), False
+        return False, Why(f"BLOCKED and required check(s) not satisfied on the head: {', '.join(unmet[:6])}"
+                          " — missing, pending, failed, not from the bound app, or one entry of that name"
+                          " not satisfied; no --admin", "wait" if waiting else "checks"), False
     if mode == "app":
         return True, (f"BLOCKED only on a missing review approval — {len(req)} required check(s) satisfied; "
                       "the promote App approves the head and it merges without --admin (Alex 74 A)"), "app"
@@ -508,9 +563,9 @@ def cond_verdict(repo, scope, unit, pr_base, pr_head):
     if why:
         return False, why, "", ""
     if uncovered:
-        return False, (f"unreviewed commits: {len(uncovered)} in merge-base..{pr_head[:12]} sit in no review of "
-                       f"{key} in unit {unit}: {', '.join(c[:12] for c in uncovered[:6])}"
-                       + (f" (+{len(uncovered) - 6})" if len(uncovered) > 6 else "")), "", ""
+        return False, Why(f"unreviewed commits: {len(uncovered)} in merge-base..{pr_head[:12]} sit in no review of "
+                          f"{key} in unit {unit}: {', '.join(c[:12] for c in uncovered[:6])}"
+                          + (f" (+{len(uncovered) - 6})" if len(uncovered) > 6 else ""), "review"), "", ""
     degraded = "" if reviewer.startswith("codex ") else reviewer.split()[0]
     gok, gdetail, marker = run_gate(scope, unit, repo, pr_head)
     if not gok:
@@ -578,14 +633,15 @@ def covered(repo, seen, head, rid):
     if a == b:
         return True, ""
     if git(repo, "merge-base", "--is-ancestor", a, b)[0]:
-        return False, f"PR head {b[:12]} does not contain review {rid}'s head {a[:12]} — review the PR head"
+        return False, Why(f"PR head {b[:12]} does not contain review {rid}'s head {a[:12]} — review the PR head",
+                          "review")
     rc, out, err = git(repo, "diff", "--name-only", "--no-renames", a, b, "--")
     if rc:
         return False, f"git diff {a[:12]}..{b[:12]} failed: {first_err(err, rc)}"
     code = [p for p in out.splitlines() if p and not p.startswith("plans/")]
     if code:
-        return False, (f"PR head {b[:12]} has commits past review {rid} ({a[:12]}) touching "
-                       f"{', '.join(code[:4])} — review them first")
+        return False, Why(f"PR head {b[:12]} has commits past review {rid} ({a[:12]}) touching "
+                          f"{', '.join(code[:4])} — review them first", "review")
     return True, f" (+ plans/-only commits past {a[:12]})"
 
 
@@ -738,7 +794,7 @@ def evaluate(a):
     rows.append(("floor", fok, fdetail))
     rows.append(("ci",) + cond_ci(a.repo, rng))
     mok, mdetail, mode = cond_mergeable(doc.get("mergeStateStatus"), slug, base, doc.get("statusCheckRollup"),
-                                         head_oid, doc.get("reviewDecision"))
+                                         head_oid, doc.get("reviewDecision"), a.pr)
     rows.append(("mergeable", mok, mdetail))
     facts = {"slug": slug, "label": f"{slug}#{a.pr}", "base": base, "head": head_oid, "admin": mode == "admin",
              "app": mode == "app", "pr": a.pr, "updated": "",
@@ -838,8 +894,8 @@ def app_clear(a, facts):
             if head != proven:
                 ok, why = update_result(a.repo, slug, n, facts["base"], judged, head)
                 if not ok:
-                    return False, (f"head moved to {head[:12]} after the gate judged {judged[:12]} — "
-                                   f"re-run driver-merge ({why})")
+                    return False, Why(f"head moved to {head[:12]} after the gate judged {judged[:12]} — "
+                                      f"re-run driver-merge ({why})", "review")
                 proven = head
             unmet, waiting, why = required_unmet(slug, req, doc.get("statusCheckRollup"), head)
             if why:
@@ -848,10 +904,11 @@ def app_clear(a, facts):
                 facts["head"] = facts["updated"] = head
                 return True, ""
             if not waiting:
-                return False, (f"required check(s) not satisfied on the updated head {head[:12]}: "
-                               f"{', '.join(unmet[:6])}")
+                return False, Why(f"required check(s) not satisfied on the updated head {head[:12]}: "
+                                  f"{', '.join(unmet[:6])}", "ship")
         if time.time() >= deadline:
-            return False, f"branch updated, but the required checks did not finish on the new head within {CHECK_WAIT}s"
+            return False, Why("branch updated, but the required checks did not finish on the new head within "
+                              f"{CHECK_WAIT}s", "wait")
         time.sleep(CHECK_POLL)
 
 
@@ -896,6 +953,8 @@ def arg_parser():
     ap.add_argument("--scope", required=True)
     ap.add_argument("--unit", required=True)
     ap.add_argument("--driver", action="store_true")
+    ap.add_argument("--handoff", action="store_true",
+                    help="merge: write a packet only when the route is `alex`; the caller acts on ship/wait/review")
     ap.add_argument("--method", choices=["squash", "merge", "rebase"])  # no default (11.1-gfix item 2)
     return ap
 
@@ -920,6 +979,7 @@ def main(argv):
     except Refuse as e:
         print(f"driver-merge: {a.cmd} #{a.pr}: could not evaluate — {e}")
         print("verdict: REFUSED (fail-closed)")
+        print(f"next: alex — could not evaluate: {e}")
         if a.cmd == "merge":
             emit_packet(a.repo, a.unit, f"{os.path.basename(a.repo)}#{a.pr}", [("evaluate", str(e))],
                         [], None, "unread")
@@ -935,6 +995,7 @@ def main(argv):
     print(f"verdict: {'ELIGIBLE' if not failed else f'REFUSED ({len(failed)} failed)'}"
           + "".join(f" · {f}" for f in flags))
     if a.cmd == "check":
+        print("next: " + (" — ".join(next_step(failed)) if failed else "merge"))
         return EXIT_REFUSED if failed else EXIT_OK
     if not failed:
         sha, why, gh_flag, elsewhere = merge(a, facts)
@@ -955,7 +1016,10 @@ def main(argv):
             return EXIT_OK if post_event(a.repo, body) else EXIT_NO_EVENT
         failed = [("merge", why)]
         print(f"  [FAIL] merge: {why}")
-    emit_packet(a.repo, a.unit, facts["label"], failed, facts["hits"], facts["range"], facts["head"])
+    route, reason = next_step(failed)
+    print(f"next: {route} — {reason}")
+    if route == "alex" or not a.handoff:
+        emit_packet(a.repo, a.unit, facts["label"], failed, facts["hits"], facts["range"], facts["head"])
     print("NOT MERGED — " + "; ".join(f"{n}: {d}" for n, d in failed))
     return EXIT_REFUSED
 

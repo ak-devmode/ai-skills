@@ -175,6 +175,8 @@ by `test_entrypoint.py`'s compile check.
     resolve-identifiers.py --repo P (--range BASE..HEAD | --ids FILE) [--decl-repo P]... [--json]
       a Go proto message no repo tree declares is looked up in the version go.mod pins for the
       imported package (local replace, else the module cache; GOMODCACHE overrides)
+      sibling checkouts beside the repo (or its primary checkout) are read by layout, one kind each:
+      `*-infrastructure` for SSM declarations, `*-gateway[-go]` for routes (Fiber `Group` prefixes, `Get("")`)
       exit: 0 all resolved · 1 unresolved or unsupported · 2 usage · 3 git error / empty range
     review-mode.py [--full | --lean]
       stdout: `mode: <lean|full> (<flag|env|default>)`   exit: 0 resolved · 2 both flags / bad env value / unknown arg

@@ -655,7 +655,10 @@ class Engine:
         g = self.git(repo)
         if not self.deploys(g, lv, repo, f"origin/{lv}", pr["headRefOid"]):
             return True
-        obs = self.host.serving(self.cfg["envs"].get(lv, lv), sl.deploy_target(self.cfg, repo, lv))
+        target = sl.deploy_target(self.cfg, repo, lv)
+        if sl.workflow_proof(self.cfg, repo):
+            return True  # no host: nothing serving to read, before or after
+        obs = self.host.serving(self.cfg["envs"].get(lv, lv), target)
         self.journal(event="baseline", repo=repo, level=lv, pr=pr["number"], obs=obs)
         return bool(obs and obs.get("flock"))
 
@@ -680,6 +683,11 @@ class Engine:
         if st != "success":
             raise Stop(f"{repo} {lv} CD failed for {sha[:8]}")
         t = sl.deploy_target(self.cfg, repo, lv)
+        if sl.workflow_proof(self.cfg, repo):
+            self.journal(event="proof", repo=repo, level=lv, sha=sha,
+                         why=f'proof = "workflow": {os.path.basename(wf)} succeeded for {sha[:8]}, no host read')
+            self.emit(lv, repo, n, "deploy", "ok", ref=sha)
+            return "done"
         nginx = t.get("serve_port") is None
         obs = self.host.serving(self.cfg["envs"].get(lv, lv), t)
         ok, why, code = sl.judge_proof(obs, sha, rc.get("migrates", False), nginx=nginx)

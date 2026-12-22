@@ -2433,6 +2433,60 @@ class DeployConfigEngine(Fixture):
         self.assertEqual(self.host.reads, [])
 
 
+class WorkflowProof(Fixture):
+    """11.2-fix2 item 5 (Alex 78 A): `proof = "workflow"` on a repo with no deploy host — the CD run
+    for the merge commit is the proof. Opt-in only: a missing host without it still STOPs."""
+
+    def start(self, more="", deploy=False, extra=""):
+        self.repo("svc", {"a.txt": "a\n", ".github/workflows/cd.yml":
+                          "on:\n  push:\n    branches: [staging, main]\njobs: {}\n"})
+        self.feature("svc", 7, [("b.txt", "", "pr7\n")])
+        self.config({"svc": f'cd_workflow = ".github/workflows/cd.yml"\n{more}'}, deploy=deploy, extra=extra)
+        self.scope("1-a", [("svc", 7)])
+        self.answer = "yes"
+
+    def test_the_cd_run_of_each_merge_is_the_proof_and_no_host_is_read(self):
+        self.start('proof = "workflow"')
+        self.assertEqual(self.run_to("main", "1-a"), 0, self.out)
+        self.assertEqual(self.host.reads, [])
+        for lv in ("staging", "main"):
+            self.assertTrue(any(re.match(rf"{lv} svc #\d+ cd ok", o) for o in self.out), self.out)
+            self.assertTrue(any(re.match(rf"{lv} svc #\d+ deploy ok", o) for o in self.out), self.out)
+        runs = os.path.join(self.t, "ship", "runs")
+        (run,) = os.listdir(runs)
+        with open(os.path.join(runs, run, "journal.jsonl")) as fh:
+            proofs = [e for e in map(json.loads, fh) if e.get("event") == "proof"]
+        self.assertEqual(len(proofs), 2)
+        self.assertTrue(all("workflow" in p["why"] and "no host read" in p["why"] for p in proofs), proofs)
+
+    def test_a_failed_cd_run_stops(self):
+        self.start('proof = "workflow"')
+        with mock.patch.object(type(self.gh), "cd_run", lambda *a: "failure"):
+            self.assertEqual(self.run_to("main", "1-a"), 1)
+        self.assertIn("svc staging CD failed", self.stop())
+
+    def test_without_the_opt_in_a_missing_host_still_stops(self):
+        self.start()
+        self.assertEqual(self.run_to("main", "1-a"), 1)
+        self.assertIn("[repos.svc] host", self.stop())
+        self.assertEqual(self.gh.merges, [])
+
+    def test_config_rule(self):
+        def missing(level=None, **repo):
+            return sl.deploy_missing({"repos": {"svc": dict(repo, levels={"staging": level or {}})}}, "svc", "staging")
+        self.assertEqual(missing(proof="workflow"), [])
+        for bad in ("none", "Workflow", "", True, "host"):
+            with self.subTest(bad):
+                self.assertTrue(any(m.startswith("[repos.svc] proof (") for m in missing(proof=bad)), bad)
+        for key, val in (("host", "app"), ("serve_port", 80), ("upstream_conf", "/x"), ("migrates", True),
+                         ("deploy_state", "/x")):  # a repo a host proof can judge never downgrades
+            with self.subTest(key):
+                (m,) = missing(proof="workflow", **{key: val})
+                self.assertIn(f'proof = "workflow" or {key}, not both', m)
+        self.assertIn('proof = "workflow" or host, not both', missing(level={"host": "app"}, proof="workflow")[0])
+        self.assertTrue(any("per repo, not per level" in m for m in missing(level={"proof": "workflow"})))
+
+
 class TagMatch(unittest.TestCase):
     """11.2 item 2: a served tag proves the merge only as `sha-<hex>`, >= 7 hex, a prefix of the
     merge sha. `git rev-parse --short` length varies by repo (backbone 8, finance 7)."""
@@ -2990,6 +3044,16 @@ class InitDeployDrift(Clocked):
         self.out.clear()
         self.assertEqual(self.init("fe", check=True), 1, self.out)
         self.assertEqual(len(self.unconfigured()), 2, self.out)
+
+    def test_workflow_proof_is_quiet_and_kept(self):  # 11.2-fix2 item 5
+        self.repo("fe", dict(self.FE))
+        self.init("fe")
+        self.configure(proof="workflow")
+        for check in (True, False, True):
+            self.out.clear()
+            self.assertEqual(self.init("fe", check=check), 0, self.out)
+            self.assertEqual(self.unconfigured(), [])
+        self.assertEqual(self.written()["repos"]["fe"]["proof"], "workflow")
 
     def test_configured_levels_are_quiet_and_a_missing_role_entry_is_named(self):
         self.repo("fe", dict(self.FE))

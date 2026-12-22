@@ -775,7 +775,7 @@ class DriverMergeTest(unittest.TestCase):
 
     def test_app_lookups_retry_and_a_4xx_does_not(self):
         for answers, want in (([(0, {}), (502, {}), (200, {"id": 5})], 3), ([(404, {})], 1)):
-            with self.subTest(answers):
+            with self.subTest(answers), mock.patch.object(dm.time, "sleep"):
                 got, left = [], list(answers)
                 http = dm.app_lib.steady(lambda *a: got.append(a) or left.pop(0))
                 self.assertEqual(http("GET", "u", "jwt"), answers[-1])

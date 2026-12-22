@@ -949,9 +949,26 @@ def migrate_mode_ok(m):
         return None  # named once, by deploy_missing's migrates check
 
 
+# What a host proof reads: with any of these set, the repo has a host to prove and no opt-out.
+HOST_PROOF_KEYS = (*DEPLOY_KEYS, "migrates", "deploy_state")
+
+
+def workflow_proof(cfg, repo):
+    """`[repos.X] proof = "workflow"` (scope 4.1, Alex 78 A): the repo has no deploy host, and the CD
+    run of the merge commit is its proof. Explicit only: a missing host is never read as this."""
+    return cfg["repos"][repo].get("proof") == "workflow"
+
+
 def deploy_missing(cfg, repo, lv):
     """Every ship.toml key the deploy proof of `repo` at `lv` needs and does not have."""
-    eff, _ = _deploy_cfg(cfg, repo, lv)
+    eff, lvc = _deploy_cfg(cfg, repo, lv)
+    if "proof" in lvc:
+        return [f"[repos.{repo}] proof (it is per repo, not per level)"]
+    if workflow_proof(cfg, repo):
+        return [f"[repos.{repo}] proof = \"workflow\" or {k}, not both" for k in HOST_PROOF_KEYS if eff.get(k)]
+    if "proof" in eff:
+        return [f"[repos.{repo}] proof (\"workflow\" for a repo with no deploy host, else leave it out — not "
+                f"{json.dumps(eff['proof'])})"]
     role, _, missing = deploy_host(cfg, repo, lv)
     rs = ((cfg.get("deploy") or {}).get("roles") or {}).get(role) or {} if role else {}
     port, health = eff.get("serve_port"), eff.get("health", "/health")
@@ -996,11 +1013,14 @@ def deploy_missing(cfg, repo, lv):
 
 def deploy_target(cfg, repo, lv):
     """The resolved repo config Host.serving reads: the repo's keys with the level's deploy keys
-    over them, plus env, role, instance, flock and nginx_pid. Any missing key is a STOP naming it."""
+    over them, plus env, role, instance, flock and nginx_pid. Any missing key is a STOP naming it.
+    A `workflow_proof` repo has no host: only its keys and env."""
     missing = deploy_missing(cfg, repo, lv)
     if missing:
         raise Stop(f"{repo} {lv} deploy proof unconfigured: set {', '.join(missing)} in ship.toml")
     eff, _ = _deploy_cfg(cfg, repo, lv)
+    if workflow_proof(cfg, repo):
+        return dict(eff, env=(cfg.get("envs") or {}).get(lv, lv))
     role, inst, _ = deploy_host(cfg, repo, lv)
     rs = ((cfg.get("deploy") or {}).get("roles") or {}).get(role) or {}
     fixed = eff.get("serve_port") is not None

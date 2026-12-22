@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.4.1
+version: 0.5.0
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -110,15 +110,42 @@ PR-block row whose PR is still OPEN.
       removed worktree (the 11.1-r6-02 loss):
 
 ```
-PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <checkout at the PR head> --pr <n> --scope <scope folder> --unit <unit> --driver --method merge
+PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <checkout at the PR head> --pr <n> --scope <scope folder> --unit <unit> --driver --method merge --handoff
 ```
 
-- [ ] **A refusal is a STOP.** Exit non-zero: quote driver-merge's `[FAIL]` lines and its
-      `NOT MERGED` / `PACKET` line to Alex and stop. Do not launch the run. driver-merge's rules
-      (the App approval, and the narrow `--admin` case where no App is installed) are its own;
-      this skill never works around them. A refusal naming the App config is a setup step for
+- [ ] **A refusal follows its `next:` line** — driver-merge classifies it; never re-judge it from
+      the `[FAIL]` text. Handle the other open PRs meanwhile; launch no run until all are merged.
+  - `next: ship` → §3.2.1.
+  - `next: wait` → checks still running: re-run the call every 5 min; after 90 min it is `alex`.
+  - `next: review` → the head has commits no review saw (a /ship fix is one). Run `/review` for
+    the unit at the PR head, and `/verify` if the verdict gate then asks for it; retry the call.
+  - `next: alex` (or no `next:` line) → STOP: quote the `[FAIL]` lines and the `NOT MERGED` /
+    `PACKET` line to Alex.
+- [ ] **Never work around driver-merge's rules** (the App approval, and the narrow `--admin`
+      case where no App is installed). A refusal naming the App config is a setup step for
       Alex, never a reason to merge by hand with `--admin`.
 - [ ] **All merged** (re-run §3.1: no `plan develop … needs its develop merge` line) → §3.3.
+
+3.2.1 **Hand a red PR to the built-in `/ship`** (Alex 69), one visible pane per PR. /ship fixes
+and pushes the PR branch; it never merges. Alex types one line per PR: Claude Code starts a watch
+only from a line a person types, so never send `/ship` into a pane yourself (`pane run`,
+`send-text`, a startup prompt, `claude -p`).
+
+- [ ] **A worktree on the PR's branch**, not a detached one: §3.2's option 1, else
+      `git -C <primary> fetch origin <headRefName>`, then `git -C <primary> worktree add <tmp>
+      <headRefName>` (never `-B`, which would drop unpushed work). Its HEAD must be `<headRefOid>`;
+      if not, or if git refuses, STOP.
+- [ ] **Open the pane:** `python3 ~/Projects/ai-skills/scripts/ship-handoff.py open --config
+      <config> --repo <repo> --pr <n> --worktree <dir>`. It writes the repo's checks, trunks and
+      limits from ship.toml to the checkout's `.claude/skills/steward/SKILL.md` (which /ship reads)
+      and starts Claude there in auto mode. Exit 3 is a STOP, including a third handoff of one PR.
+- [ ] **Give Alex the lines in one block**, one per PR: `<repo> #<n>: pane <id>, type /ship <n>`.
+- [ ] **Wait** as a background command: `python3 ~/Projects/ai-skills/scripts/ship-handoff.py wait
+      --pane <id> --worktree <dir> --pr <n> --scope <scope folder> --unit <unit>`. Its last line is
+      `result: …`: `merge` → retry §3.2's call with `--repo <dir>`; `review` → as `next: review`,
+      then retry; `alex`, `gave-up` or `timeout` → STOP, quoting the line.
+- [ ] **After the merge**, close the pane (`herdr pane close <id>`), then remove `<tmp>` if you made
+      it, without `--force`: a refusal means unpushed work, so tell Alex. A merge ends the watch.
 
 3.3 Launch the run in a visible pane. **`--to staging`** runs as below. **`--to main`** runs
 the staging leg first exactly as below (`--to staging`, to `DONE`), then the main leg is
@@ -164,7 +191,8 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 | `has no PR block` | Run the printed `ship.py prblock add` lines (Alex confirms the PRs), then re-plan |
 | `not merged into develop — merge it with driver-merge (promote SKILL §3) first` | Run §3.2's driver-merge loop from the driver pane, then resume |
 | driver-merge `the gate's checkout … is at …, not the PR head` | `--repo` was not at the PR head; re-pick it per §3.2 |
-| driver-merge `NOT MERGED` / `PACKET` (§3.2) | The develop merge gate said no; fix what it names (or Alex answers the packet), then re-run §3.2 |
+| driver-merge `NOT MERGED` (§3.2) | Follow its `next:` line per §3.2: `ship` goes to §3.2.1, only `alex` (with its `PACKET`) goes to Alex |
+| `ship-handoff: refused` / `result: alex\|gave-up\|timeout` (§3.2.1) | /ship could not take or finish the PR; quote the line to Alex, then re-run §3.2 once he answers |
 | `no reviewer identity` / `not installed on <org>` / `must be mode 600` | §2.3 setup is incomplete — Alex's step; never work around it |
 | `needs Alex's yes on the engine's TTY` | Hand Alex the `--to main` line to run himself in a pane (§3.3) |
 | `prod merge declined` | Alex said no; nothing more to do unless Alex re-runs |

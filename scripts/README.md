@@ -316,6 +316,8 @@ ship.py unlock  --config ship.toml --force [REPO...]
 
 Output is one line per step — `<env> <repo> #<pr> <step> ok|fail|n/a` — then `DONE <run>`
 or `STOP <run>: <reason> — then: ship.py resume <run>`. `plan` prefixes its lines `plan `.
+A run holds its repo locks only while its process drives it: a STOP, a crash or SIGTERM/SIGHUP releases them (a
+SIGKILL cannot — `unlock`); `resume` takes them again, or STOPs naming the new holder.
 `init` also reports `drift deploy proof unconfigured: <repo> <level> (<missing keys>)` for every level past the first where a repo deploys (`cd_workflow` not `"none"`, not `script`) and its deploy-proof keys are missing; it never writes deploy config, so that drift stays until the keys are filled by hand.
 
 Exit: 0 done · 1 STOP (or drift under `init --check`) · 2 usage. Runs journal to `$SHIP_HOME/runs/<run>/` (default

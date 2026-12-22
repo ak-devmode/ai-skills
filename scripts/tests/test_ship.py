@@ -13,6 +13,7 @@ import json
 import time
 import os
 import re
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -1013,6 +1014,92 @@ class Locks(Fixture):
         sl.lock_take(sl.Git(self.w), "other", "alex", 12)
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
         self.assertIn("locked by run other", self.stop())
+
+
+class LocksFreedOnStop(Fixture):
+    """11.2-fix1 item 1: a run holds its locks only while its process drives it — a STOP, a crash or
+    a signal releases every one, and resume takes them again or refuses naming the new holder."""
+
+    def setUp(self):
+        super().setUp()
+        for r in ("gw", "svc"):
+            self.repo(r)
+        self.config({"gw": "", "svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.feature("svc", 2, [("c.txt", "", "pr2\n")])
+        self.feature("gw", 3, [("d.txt", "", "pr3\n")])
+        self.scope("s1", [("svc", 1), ("gw", 3)])
+        self.scope("s2", [("svc", 2)])
+
+    def holder(self, repo):
+        info = sl.lock_read(sl.Git(self.src[repo]))[1]
+        return info and info["run"]
+
+    def stopped(self):
+        self.answer = "no"
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        self.assertIn("prod merge declined", self.stop())
+        self.answer = "yes"
+        return next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+
+    def test_stop_frees_the_repo_for_another_run_and_resume_finishes(self):
+        run = self.stopped()
+        self.assertEqual((self.holder("svc"), self.holder("gw")), (None, None))
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s2"), 0, self.out)
+        self.assertEqual(self.ship("resume", run), 0, self.out)
+        self.assertEqual((self.holder("svc"), self.holder("gw")), (None, None))
+
+    def test_resume_refuses_a_foreign_lock_and_leaves_only_that_one(self):
+        run = self.stopped()
+        sl.lock_take(sl.Git(self.src["svc"]), "other", "bob", 12)
+        merges = list(self.gh.merges)
+        self.out.clear()
+        self.assertEqual(self.ship("resume", run), 1)
+        self.assertIn("svc is locked by run other (bob on", self.stop())
+        self.assertEqual(self.gh.merges, merges)
+        self.assertEqual((self.holder("gw"), self.holder("svc")), (None, "other"))  # gw was taken first, then freed
+
+    def test_unhandled_exit_frees_every_lock(self):
+        self.gh.crash_on = ("org/svc", "staging")
+        with self.assertRaises(Crash):
+            self.run_to("staging", "s1")
+        self.assertEqual((self.holder("svc"), self.holder("gw")), (None, None))
+
+    def test_terminate_signal_frees_every_lock(self):
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, sig, signal.signal(sig, signal.SIG_DFL))
+        ship.exit_on_signals()
+        held = []
+
+        def die(slug, base, n):
+            held.append(self.holder("svc"))
+            os.kill(os.getpid(), signal.SIGTERM)
+        self.gh.on_merge = die
+        with self.assertRaises(SystemExit) as cm:
+            self.run_to("staging", "s1")
+        self.assertEqual(cm.exception.code, 128 + signal.SIGTERM)
+        self.assertTrue(held[0])
+        self.assertEqual((self.holder("svc"), self.holder("gw")), (None, None))
+
+    def test_a_signal_during_the_stop_release_still_frees_the_rest(self):
+        real, hits = sl.lock_release, []
+
+        def release(g, oid):
+            hits.append(oid)
+            if len(hits) == 1:
+                raise SystemExit(143)
+            return real(g, oid)
+        self.answer = "no"
+        with mock.patch.object(sl, "lock_release", release), self.assertRaises(SystemExit):
+            self.run_to("main", "s1")
+        self.assertEqual((self.holder("svc"), self.holder("gw")), (None, None))
+
+    def test_a_lock_that_will_not_release_is_named_beside_the_stop_reason(self):
+        with mock.patch.object(sl, "lock_release", return_value=False):
+            self.answer = "no"
+            self.assertEqual(self.run_to("main", "s1"), 1)
+        self.assertIn("prod merge declined", self.stop())
+        self.assertIn(f"ship.py unlock --config {self.cfg} --force gw svc", self.stop())
 
 
 class Clocked(Fixture):

@@ -150,7 +150,8 @@ to answer it in pane `$PANE`, then wait again.
 
 3.5 Resume is the same command shape: `ship.py resume <run>` in the same pane. The engine
 re-observes the world, so a resume after a crash or a STOP never repeats a done action. A
-`--to main` run is resumed the same way it was launched: hand Alex the `resume` line.
+stopped run holds no repo lock: other runs may use its repos, and resume takes the locks again
+or STOPs naming the new holder. A `--to main` run is resumed the same way it was launched: hand Alex the `resume` line.
 
 ## 4. Diagnose a STOP
 
@@ -170,7 +171,7 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 | `… still pending after N min` | Check what is pending (CI, CD, mergeability, host); resume once it moves |
 | `deploy not proven within N min` | The host never showed the merge serving; check CD and the host, then resume |
 | `lock state unreadable` / `rulesets unreadable` / `required checks not fully readable` | gh access or an unmodelled ruleset; fix access or the ruleset model — never pass a guess |
-| `lock on <repo> did not release` | Run the printed `ship.py unlock … --force <repo>` |
+| `the lock on <repo> did not release` | Run the printed `ship.py unlock … --force <repo>` (this run's own lock) |
 | `another ship.py process is driving this run` | Let the other process finish, or stop it first |
 | `CD workflow push trigger unreadable` / `cd_workflow … not readable` | Fix the workflow shape or `cd_workflow` in ship.toml |
 | `merge-tree … failed` | Install git >= 2.38 on this machine, then resume |

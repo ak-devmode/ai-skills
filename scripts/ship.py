@@ -13,7 +13,9 @@ commit (never `--admin`: a review-only bot identity approves, D64), prove the de
 serving colour (D45/D58), then converge every downward edge top-down with `merge -X ours`
 heals whose hotfix edits must survive on the result tree (D37/D54/D55). A main merge needs
 Alex's `yes` on this process's TTY for the plan's intent hash (D42). A lock commit at
-refs/ship/lock in every touched repo (alphabetical) holds the run (D59).
+refs/ship/lock in every touched repo (alphabetical) holds the run (D59) while its process drives
+it: a STOP or any other exit releases them, and `resume` takes them again or refuses naming the
+new holder.
 
 Usage:
   ship.py init --docs DIR --project NAME [--org ORG] [--gh-account LOGIN] REPO_PATH... [--check]
@@ -38,6 +40,7 @@ import shlex
 import os
 import re
 import secrets
+import signal
 import socket
 import sys
 import tempfile
@@ -185,7 +188,7 @@ class Engine:
         self.jpath = os.path.join(self.dir, "journal.jsonl")
         self.seen = set()
         self.approved = set()  # (level, repo, pr, head) the reviewer identity approved this run (D64)
-        self.locks = {}
+        self.locks = {}  # repo -> lock oid; None while the take is in flight
         self.dpath = os.path.join(self.dir, "deadlines.json")
         try:  # a resume keeps the first deadline of every wait (11.1-r2-13)
             with open(self.dpath) as fh:
@@ -266,6 +269,7 @@ class Engine:
             self.rows = scope_rows(self.cfg, self.gh, self.spec["scopes"])
             for r in sorted({row["repo"] for _, _, row in self.rows}):
                 self.preflight(r)
+                self.locks[r] = None
                 self.locks[r] = sl.lock_take(self.git(r), self.run_id, self.spec["owner"], self.cfg["lock_hours"])
             self.deploy_configured()
             self.develop_merges()
@@ -277,11 +281,11 @@ class Engine:
                 self.level(lv)
                 self.publish(lv)
             self.converge()
-            for r, oid in sorted(self.locks.items()):
-                if not sl.lock_release(self.git(r), oid):  # 11.1-r1-14
-                    raise Stop(f"promotion complete, but the lock on {r} did not release — "
-                               f"ship.py unlock --config {self.cfg['_path']} --force {r}")
-            for r in self.locks:
+            done = sorted(self.locks)
+            self.release()
+            if self.locks:  # 11.1-r1-14
+                raise Stop("promotion complete")  # the handler names the locks still held
+            for r in done:
                 self.git(r)  # 11.1-r1-31: the run's worktrees go with it
                 sl.Git(self.rc(r)["path"]).run("worktree", "remove", "--force",
                                                 os.path.join(home(), "wt", self.run_id, r), check=False)
@@ -289,9 +293,39 @@ class Engine:
             self.out(f"DONE {self.run_id}")
             return 0
         except Stop as e:
-            self.journal(event="stop", reason=str(e))
-            self.out(f"STOP {self.run_id}: {e} — then: ship.py resume {self.run_id}")
+            self.release()  # before the line prints: a STOP on screen means the repos are free
+            why = str(e) + self.unreleased()
+            self.journal(event="stop", reason=why)
+            self.out(f"STOP {self.run_id}: {why} — then: ship.py resume {self.run_id}")
             return 1
+        except BaseException as e:  # a bug, Ctrl-C or a signal: free the repos, then let it out
+            self.release()
+            self.journal(event="exit", reason=type(e).__name__ + self.unreleased())
+            if self.locks:
+                self.out(f"{self.run_id}: {type(e).__name__}{self.unreleased()}")
+            raise
+        finally:
+            self.release()  # a signal can land inside either handler's release: free what is left
+
+    def release(self):
+        """Release every lock this run holds; self.locks keeps only those still held after it. A
+        lock another run took over is not ours to touch and drops out. One repo's failure never skips the next."""
+        for r, oid in sorted(self.locks.items()):
+            try:
+                g = self.git(r)
+                if oid is None:  # the take was refused or cut off: ours only if the remote says so
+                    held, info = sl.lock_read(g)
+                    if held and (info.get("run"), info.get("host")) == (self.run_id, socket.gethostname()):
+                        oid = held
+                if oid is None or sl.lock_release(g, oid) or sl.lock_read(g)[0] != oid:
+                    del self.locks[r]
+            except Exception:  # unreadable or hung: still listed as held; the next repo must be freed
+                continue
+
+    def unreleased(self):
+        rs = sorted(self.locks)
+        return (f"; the lock on {', '.join(rs)} did not release — ship.py unlock --config {self.cfg['_path']} "
+                f"--force {' '.join(rs)}") if rs else ""
 
     def preflight(self, repo):
         want = self.rc(repo).get("gh_account") or self.cfg.get("gh_account")
@@ -1214,6 +1248,19 @@ def new_run(cfg, a, gh):
     return spec, rows
 
 
+def exit_on_signals():
+    """A closed pane (SIGHUP) or a kill (SIGTERM) exits through Engine.run's handler, so its locks
+    are released. Once: a second signal must not cut the release short. nohup's ignore is kept."""
+    sigs = [s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) != signal.SIG_IGN]
+
+    def leave(signum, frame):
+        for s in sigs:
+            signal.signal(s, signal.SIG_IGN)
+        sys.exit(128 + signum)
+    for s in sigs:
+        signal.signal(s, leave)
+
+
 def main(argv=None, gh=None, host=None, ask=None, out=print):
     ap = argparse.ArgumentParser(prog="ship.py", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1331,4 +1378,5 @@ def prblock_cmd(a, out):
 
 
 if __name__ == "__main__":
+    exit_on_signals()
     sys.exit(main())

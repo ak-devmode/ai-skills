@@ -382,6 +382,42 @@ class Picks(Fixture):
         self.assertNotIn("Merge develop into feature", msg)
         self.assertIn("cherry picked from commit", msg)
 
+    def resolved_pr(self, *later):
+        """#2 edits line 5, then merges a develop whose unlisted #3 edited it too: the resolution
+        makes the -m 1 diff conflict on staging, where #2's own commits apply."""
+        self.repo("svc")
+        self.config({"svc": ""})
+        lines = "".join(f"line {i}\n" for i in range(30))
+        self.feature("svc", 2, [("a.txt", "line 5\n", "line 5 pr2\n"), ("b.txt", "", "pr2\n"), *later],
+                     inner=lambda: self.feature("svc", 3, [("a.txt", "line 5\n", "line 5 rider\n"),
+                                                           ("rider.txt", "", "unlisted\n")]),
+                     resolve={"a.txt": lines.replace("line 5\n", "line 5 rider + pr2\n")})
+        self.scope("s1", [("svc", 2)])
+
+    def test_conflicting_m1_pick_retries_with_the_prs_own_commits(self):  # 11.2-fix2 item 2 (#101)
+        self.resolved_pr()
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        bare = self.gh.remotes["org/svc"]
+        text = self.read("svc", "staging", "a.txt")
+        self.assertIn("line 5 pr2\n", text)
+        self.assertNotIn("rider", text)
+        self.assertEqual(self.read("svc", "staging", "b.txt"), "pr2")
+        self.assertNotIn("rider.txt", git(bare, "ls-tree", "--name-only", "staging").split())
+        m = self.gh.prs[("org/svc", 2)]["mergeCommit"]
+        own = git(bare, "rev-list", "--no-merges", f"{m}^1..{m}^2").split()
+        self.assertEqual(len(own), 2)
+        for sha in (*own, m):  # each commit's provenance, and the PR's own: a later run sees it landed
+            self.assertTrue(git(bare, "log", "staging", "-F", f"--grep=cherry picked from commit {sha}", "--format=%H"))
+        self.out.clear()
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 0, self.out)
+        self.assertIn("plan staging svc pick -  landed #2", self.out)
+
+    def test_own_commits_that_conflict_too_stop_and_leave_nothing(self):
+        self.resolved_pr(("a.txt", "line 5 rider + pr2\n", "line 5 final\n"))
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("#2 does not pick cleanly onto the target (a.txt): it needs #3", self.stop())
+        self.assertEqual(self.gh.merges, [])
+
     def test_already_landed_by_x_provenance_or_full_containment_is_skipped(self):
         self.repo("svc")
         self.config({"svc": ""})

@@ -320,6 +320,8 @@ A run holds its repo locks only while its process drives it: a STOP, a crash or 
 SIGKILL cannot — `unlock`); `resume` takes them again, or STOPs naming the new holder.
 A gh/aws call lost to transport (timeout, reset, refused, EOF, 5xx) is retried after 2, 5 and 15 s before it STOPs;
 a mutation is repeated only after re-observing GitHub shows it did not land. A 4xx is never retried.
+A PR whose `-m 1` pick conflicts and that merged its source branch into itself is retried as its own non-merge
+commits, `-x` each; it STOPs only when one of those conflicts too.
 A hotfix the `-X ours` heal would drop is cherry-picked down first (`-x`, merges `-m 1`) in the engine's own PR
 (`ship/<run>/down-<hi>-<lo>`, step `downpick`), carried like any other, then the heal runs again. It STOPs, naming the
 commit and files, only when that pick conflicts, would restore an edit the higher level dropped, or its CI stays red.

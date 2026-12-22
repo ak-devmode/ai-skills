@@ -7,7 +7,8 @@ action for a unit (a repo at a level), and takes it. Nothing is trusted from the
 what was printed and which deploys were proven; so a run killed after any action and before
 recording it re-observes and continues without doing it twice. One mechanism per level
 (D38/D46): pick each of develop's PR merge commits the scopes name (`-m 1`, one commit per PR,
-message lists the PR's commits, D36) onto a `ship/<run>/<level>` branch off the level, PR it,
+message lists the PR's commits, D36; the PR's own commits one by one when that conflicts over a
+develop merge inside the PR) onto a `ship/<run>/<level>` branch off the level, PR it,
 wait on the gating checks ship.toml names (D52; a known flake reruns <= 2), merge with a merge
 commit (never `--admin`: a review-only bot identity approves, D64), prove the deploy on the
 serving colour (D45/D58), then converge every downward edge top-down with `merge -X ours`
@@ -868,6 +869,9 @@ def pick(g, u, cfg, plan):
         files = g.run("diff", "--name-only", "--diff-filter=U").split()
         g.run("reset", "-q", "--hard", "HEAD")
         g.run("cherry-pick", "--quit", check=False)
+        done = pick_own(g, u) if len(parents) > 1 else None
+        if done is not None:
+            return done
         raise Stop(prereq_reason(g, u, files, cfg, plan))
     if g.ok("diff", "--cached", "--quiet"):
         return False
@@ -876,6 +880,47 @@ def pick(g, u, cfg, plan):
     msg = (f"{u['title']} (#{u['pr']})\n\nPR commits:\n" + "\n".join(f"- {s}" for s in reversed(subs)) +
            f"\n\n(cherry picked from commit {m})\n")
     g.run("commit", "-q", "--no-verify", "--author", g.run("log", "-1", "--format=%an <%ae>", m), "-m", msg)
+    return True
+
+
+def cherry(g, c, *opts):
+    """`cherry-pick -x` of c as a commit on HEAD: True, or False when HEAD already holds it. A
+    conflict returns its text naming the files, HEAD and tree as they were."""
+    p = g.run("-c", "core.hooksPath=/dev/null", "cherry-pick", "-x", *opts, c, check=False)
+    if not p.returncode:
+        return True
+    files = [f for f in g.run("diff", "--name-only", "--diff-filter=U").split("\n") if f]
+    if not files and g.ok("diff", "--quiet", "HEAD"):
+        g.run("cherry-pick", "--skip")
+        return False
+    g.run("cherry-pick", "--abort", check=False)
+    g.run("reset", "-q", "--hard")
+    return ", ".join(files) or sl.clip(p.stderr, 160)
+
+
+def pick_own(g, u):
+    """The retry of a conflicting -m 1 pick (11.2-fix2 item 2): a PR that merged the source level
+    into its branch carries that merge's resolution in its -m 1 diff, which can conflict where the
+    PR's own commits apply. Picks exactly those (M^1..M^2 without merges, so never a rider) in
+    order, -x each; the last also names M, so the PR reads as landed, and counts the edits of M
+    left behind (the resolution's). None, HEAD untouched, when no such merge exists or one conflicts."""
+    m, start = u["merge"], g.tip("HEAD")
+    inner = g.run("rev-list", "--first-parent", "--merges", f"{m}^1..{m}^2").split()
+    if not any(g.ok("merge-base", "--is-ancestor", f"{i}^2", f"{m}^1") for i in inner):
+        return None
+    for c in g.run("rev-list", "--reverse", "--topo-order", "--no-merges", f"{m}^1..{m}^2").split():
+        if isinstance(cherry(g, c), str):
+            g.run("reset", "-q", "--hard", start)
+            return None
+    tip = g.tip("HEAD")
+    if tip == start:
+        return False
+    ke = ll.kept_edits(g.path, f"{m}^1", m, tip)
+    if ke is None:
+        raise Stop(f"#{u['pr']} ({m[:10]}): its edits could not be read against the pick (git failed)")
+    g.run("commit", "-q", "--amend", "--no-verify", "-m", g.run("log", "-1", "--format=%B") +
+          f"\n\n{u['title']} (#{u['pr']}): picked commit by commit, its merge conflicts here; {len(ke[1])} edit(s) "
+          f"of its source-branch merge resolution not carried\n\n(cherry picked from commit {m})\n")
     return True
 
 
@@ -947,18 +992,9 @@ def down_pick(g, shas, lower, higher):
     the result holds; else why not: a conflict (commit and files), or an edit `higher` no longer
     has and `lower` never had, which the heal would then keep forever."""
     for c in shas:
-        m1 = ["-m", "1"] if g.ok("rev-parse", "-q", "--verify", f"{c}^2") else []
-        p = g.run("-c", "core.hooksPath=/dev/null", "cherry-pick", "-x", *m1, c, check=False)
-        if not p.returncode:
-            continue
-        files = g.run("diff", "--name-only", "--diff-filter=U").split("\n")
-        if files == [""] and g.ok("diff", "--quiet", "HEAD"):
-            g.run("cherry-pick", "--skip")
-            continue
-        g.run("cherry-pick", "--abort", check=False)
-        g.run("reset", "-q", "--hard")
-        named = ", ".join(f for f in files if f) or sl.clip(p.stderr, 160)
-        return f"conflicts in {named} (picking {c[:10]}, {subject(g, c)})"
+        got = cherry(g, c, *(["-m", "1"] if g.ok("rev-parse", "-q", "--verify", f"{c}^2") else []))
+        if isinstance(got, str):
+            return f"conflicts in {got} (picking {c[:10]}, {subject(g, c)})"
     tip = g.tip("HEAD")  # by sha: landed_lib may cache by the name it is given
     for c in shas:
         got, hi, lo = (ll.kept_edits(g.path, f"{c}^1", c, x) for x in (tip, higher, lower))

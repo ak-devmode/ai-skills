@@ -853,6 +853,14 @@ class Engine:
 # ---------------------------------------------------------------- git decisions
 
 
+LOCKFILES = {"go.sum", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb",
+             "composer.lock", "Cargo.lock", "poetry.lock", "uv.lock", "Gemfile.lock"}
+
+
+def is_lockfile(path):
+    return os.path.basename(path) in LOCKFILES
+
+
 def landed_state(g, u, target):
     """D53: 'landed' when M is an ancestor of target, or a `-x` pick of it is on target, or
     every significant edit of M^1..M is in target's tree; 'absent' when none is; a partial
@@ -865,6 +873,12 @@ def landed_state(g, u, target):
     ke = ll.kept_edits(g.path, f"{m}^1", m, target)
     if ke is None:  # a git failure is never "absent" (11.1-r1-06)
         raise Stop(f"#{u['pr']} ({m[:10]}): its edits could not be read against {target} (git failed)")
+    # A lockfile line (a go.sum hash) is shared by every PR that pulls the same dependency, so
+    # another PR on target "keeps" it by coincidence (WellMed 247 #418: 1 of 2458). Lockfile
+    # edits decide only when the change has nothing else.
+    src = tuple({e for e in s if not is_lockfile(e[0])} for s in ke)
+    if src[0] or src[1]:
+        ke = src
     if not ke[0]:
         return "absent"  # none kept, or no edit to prove: picking it is the safe side
     if not ke[1]:

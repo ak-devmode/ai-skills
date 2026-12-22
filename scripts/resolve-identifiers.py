@@ -88,7 +88,9 @@ SH_BUILTIN = {"HOME", "PATH", "PWD", "OLDPWD", "USER", "LOGNAME", "SHELL", "TMPD
 # runners set NODE_ENV) — WellMed scope 197, verify 197.2 (sessionCookies.ts read NODE_ENV).
 # CI runners set CI (GitHub Actions, GitLab, Buildkite…) and GitHub sets GITHUB_ACTIONS: a test
 # that switches on them reads the runner, not an app contract (WellMed 231 verify, pgtest.go).
-RUNTIME_ENV = {"NODE_ENV", "CI", "GITHUB_ACTIONS"}
+# Docker sets and reads DOCKER_HOST for its own client: a test helper that checks it reads the
+# toolchain, not an app contract (WellMed 247 verify, consultation testdb.go).
+RUNTIME_ENV = {"NODE_ENV", "CI", "GITHUB_ACTIONS", "DOCKER_HOST"}
 # A heredoc whose delimiter is quoted (<<'X', <<"X", <<\X, <<-'X') is literal: `$1$I` in a SQL
 # body is never a shell read (WellMed 233 preflight, `format('%1$I', …)`).
 SH_HEREDOC_QUOTED = re.compile(r"(?<!<)<<-?\s*(?:'([^']+)'|\"([^\"]+)\"|\\(\w+))")

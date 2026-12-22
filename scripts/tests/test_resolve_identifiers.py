@@ -341,6 +341,11 @@ CASES = [
      {},
      {"x/pg.go": "package x\nvar a = os.Getenv(\"CI\")\nvar b = os.Getenv(\"GITHUB_ACTIONS\")\n"},
      0, r"found 2 · resolved 2", ""),
+    # WellMed 247: a test helper checking Docker's own daemon address is not an app contract
+    ("DOCKER_HOST is set by the Docker toolchain",
+     {},
+     {"x/testdb.go": "package x\nvar h = os.Getenv(\"DOCKER_HOST\")\n"},
+     0, r"found 1 · resolved 1", ""),
     # WellMed 231: a one-line array assignment binds (`TF=(--workspace w1 …)`)
     ("a one-line array assignment binds its name",
      {},

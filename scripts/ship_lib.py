@@ -1009,6 +1009,15 @@ def deploy_target(cfg, repo, lv):
                 nginx_pid=None if fixed else rs.get("nginx_pid"))
 
 
+SSM_WAIT = re.compile(r"\((?:InvocationDoesNotExist|Throttl\w*|TooManyRequests\w*|RequestLimitExceeded)\)|Rate exceeded")
+
+
+def ssm_wait(rc, err):
+    """A failed aws ssm call worth repeating: transport, throttling, or an invocation not registered
+    yet. Any other error is an answer (AccessDenied, a bad id, an expired token): no poll changes it."""
+    return rc != 0 and (transport(rc, err) or bool(SSM_WAIT.search(err or "")))
+
+
 class Host:
     """Serving state over SSM (the real adapter; tests use a fake with the same `serving`)."""
 
@@ -1039,13 +1048,15 @@ class Host:
         rc, cid, err = retrying(  # the script only reads, so sending it twice is harmless
             lambda: sh(["aws", "ssm", "send-command", "--instance-ids", host, "--document-name",
                         "AWS-RunShellScript", "--parameters", json.dumps({"commands": [script]}),
-                        "--query", "Command.CommandId", "--output", "text"]), lambda r: transport(r[0], r[2]))
+                        "--query", "Command.CommandId", "--output", "text"]), lambda r: ssm_wait(r[0], r[2]))
         if rc:
             raise Stop(f"ssm send-command to {host}: {clip(err, 200)}")
         for _ in range(60):
             time.sleep(3)
-            rc, out, _ = sh(["aws", "ssm", "get-command-invocation", "--command-id", cid.strip(), "--instance-id",
+            rc, out, err = sh(["aws", "ssm", "get-command-invocation", "--command-id", cid.strip(), "--instance-id",
                              host, "--query", "[Status,StandardOutputContent]", "--output", "json"])
+            if rc and not ssm_wait(rc, err):
+                raise Stop(f"ssm get-command-invocation on {host}: {clip(err, 200)}")
             if rc == 0:
                 status, text = json.loads(out)
                 if status in ("Success", "Failed", "Cancelled", "TimedOut"):
@@ -1059,7 +1070,7 @@ class Host:
                         raise Stop(f"serving read on {host}: {clip(str(obs['error']), 300)} — fix upstream_conf / "
                                    "health in ship.toml [repos.<name>]")
                     return obs
-        raise Stop(f"serving read on {host} did not finish")
+        raise Stop(f"serving read on {host} did not finish" + (f" (last poll: {clip(err, 160)})" if rc else ""))
 
 
 def _epoch(v):

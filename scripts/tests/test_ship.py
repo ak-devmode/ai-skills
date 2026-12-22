@@ -3153,6 +3153,43 @@ class TransportRetryAdapters(unittest.TestCase):
         self.assertTrue(sl.transport(127, hung))
         self.assertFalse(sl.transport(127, "[Errno 7] Argument list too long: 'connection reset by peer'"))
 
+    TARGET = {"instance": "i-1", "serve_port": 8080}
+    AWS = "\nAn error occurred (%s) when calling the %s operation%s: %s"
+
+    def test_ssm_poll_stops_on_a_refusal_naming_the_call(self):  # 11.2-fix2 item 4
+        for code in ("AccessDeniedException", "InvalidInstanceId", "ExpiredTokenException"):
+            err = self.AWS % (code, "GetCommandInvocation", "", "User is not authorized; HTTP 400")
+            with self.subTest(code):
+                self.cmds.clear()
+                with self.fake((0, "cmd-1\n", ""), (254, "", err)), self.assertRaises(Stop) as cm:
+                    sl.Host({}).serving("staging", self.TARGET)
+                self.assertIn("ssm get-command-invocation on i-1", str(cm.exception))
+                self.assertIn(code, str(cm.exception))
+                self.assertEqual(len(self.cmds), 2, "one send, one poll")
+
+    def test_ssm_poll_rides_out_not_yet_throttling_and_transport(self):
+        done = (0, json.dumps(["Success", '{"flock": true, "upstreams": []}']), "")
+        op = "GetCommandInvocation"
+        waits = [self.AWS % ("InvocationDoesNotExist", op, "", ""),
+                 self.AWS % ("ThrottlingException", op, " (reached max retries: 2)", "Rate exceeded"),
+                 self.AWS % ("TooManyRequestsException", op, "", "slow down"), TRANSPORT[0]]
+        with self.fake((0, "cmd-1\n", ""), *((254, "", e) for e in waits), done):
+            self.assertEqual(sl.Host({}).serving("staging", self.TARGET), {"flock": True, "upstreams": []})
+        self.assertEqual(len(self.cmds), 6)
+
+    def test_ssm_send_refused_stops_and_throttled_is_retried(self):
+        denied = self.AWS % ("AccessDeniedException", "SendCommand", "", "no")
+        with self.fake((254, "", denied)), self.assertRaises(Stop) as cm:
+            sl.Host({}).serving("staging", self.TARGET)
+        self.assertIn("ssm send-command to i-1", str(cm.exception))
+        self.assertEqual((len(self.cmds), self.slept), (1, []))
+        self.cmds.clear()
+        done = (0, json.dumps(["Success", '{"flock": true}']), "")
+        with self.fake((254, "", self.AWS % ("ThrottlingException", "SendCommand", "", "Rate exceeded")),
+                       (0, "cmd-1\n", ""), done):
+            self.assertEqual(sl.Host({}).serving("staging", self.TARGET), {"flock": True})
+        self.assertEqual(len(self.cmds), 3)
+
     def test_mutations_run_once_and_report_the_lost_answer(self):
         gh = sl.GitHub()
         for name, call in (("create", lambda: gh.pr_create("o/r", "staging", "h", "t", "b")),

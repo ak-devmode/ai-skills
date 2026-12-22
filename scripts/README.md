@@ -322,6 +322,8 @@ A run holds its repo locks only while its process drives it: a STOP, a crash or 
 SIGKILL cannot — `unlock`); `resume` takes them again, or STOPs naming the new holder.
 A gh/aws call lost to transport (timeout, reset, refused, EOF, 5xx) is retried after 2, 5 and 15 s before it STOPs;
 a mutation is repeated only after re-observing GitHub shows it did not land. A 4xx is never retried.
+An SSM error that is not throttling, transport or "invocation not registered yet" (AccessDenied, an expired token) STOPs at
+once naming the call, instead of polling to the deadline.
 A PR whose `-m 1` pick conflicts and that merged its source branch into itself is retried as its own non-merge
 commits, `-x` each; it STOPs only when one of those conflicts too.
 A hotfix the `-X ours` heal would drop is cherry-picked down first (`-x`, merges `-m 1`) in the engine's own PR

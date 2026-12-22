@@ -9,6 +9,7 @@ required".
 """
 import json
 import re
+import time
 import urllib.parse
 
 INERT = {"SKIPPED", "NEUTRAL"}
@@ -26,6 +27,54 @@ def first_err(err, rc):
     """The last non-blank stderr line, redacted, THEN clipped to 200: clipping first can cut a
     credential's closing `@` and leave the secret readable (11.1-r3-01)."""
     return redact(next((x.strip() for x in reversed((err or "").splitlines()) if x.strip()), f"exit {rc}"))[:200]
+
+
+# ---------------------------------------------------------------- transport errors (11.2-fix1)
+
+RETRY_DELAYS = (2, 5, 15)  # seconds before each retry of a call the network lost
+_TRANSPORT = re.compile(
+    r"time(?:d )?-?out|tls: |deadline exceeded|connection (?:was )?(?:reset|refused|closed|aborted)|broken pipe|\bEOF\b"
+    r"|no such host|could not resolve|temporary failure in name resolution|network is unreachable|no route to host"
+    r"|error connecting to|could not connect to the endpoint|(?:HTTP|status code:?) 5\d\d\b"
+    r"|\((?:5\d\d|InternalServerError|ServiceUnavailable(?:Exception)?)\)", re.I)
+
+
+def transport(rc, err):
+    """Did a failed gh/aws/git call die in transport (or on a 5xx)? A 4xx is an answer, never
+    retried. rc 127 is `sh`'s own: a hang past its limit counts, a command that never started
+    does not — and its text quotes the arguments, so only its ending is read."""
+    if rc == 0:
+        return False
+    if rc == 127:
+        return bool(re.search(r"timed out after [\d.]+ seconds$", err or ""))
+    return not re.search(r"HTTP 4\d\d\b", err or "") and bool(_TRANSPORT.search(err or ""))
+
+
+def retrying(call, lost):
+    """call(), repeated after each RETRY_DELAYS while lost(result). Only for calls safe to repeat."""
+    r = call()
+    for delay in RETRY_DELAYS:
+        if not lost(r):
+            break
+        time.sleep(delay)
+        r = call()
+    return r
+
+
+def reobserving(call, landed):
+    """A mutation over a network that loses answers: call() -> (rc, out, err), run once. After a
+    transport error landed() reads the target back, and only a plain False (it did not take effect)
+    repeats the call after the next RETRY_DELAYS; None (unreadable) never does. A repeat that is
+    refused is read back too: the lost try can land late. (last result, True when landed() saw it)."""
+    for delay in (*RETRY_DELAYS, None):
+        r = call()
+        lost = transport(r[0], r[2])
+        if not r[0] or not lost and delay == RETRY_DELAYS[0]:
+            return r, False
+        seen = landed()
+        if seen or not lost or seen is None or delay is None:
+            return r, bool(seen)
+        time.sleep(delay)
 
 
 def gh_json(gh, path):

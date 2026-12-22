@@ -22,6 +22,8 @@ from _helpers import dispatch_env, load
 
 dm = load("driver-merge.py")
 dm.UNKNOWN_SLEEP = 0
+dm.rules_lib.RETRY_DELAYS = (0, 0, 0)  # transport retries, without the wait
+LOST = "Post https://api.github.com/graphql: read tcp: connection reset by peer"
 
 
 def git(repo, *args):
@@ -476,6 +478,34 @@ class DriverMergeTest(unittest.TestCase):
             return 1, "", "unexpected gh call"
         return gh
 
+    def flaky(self, plan, gh):
+        """`gh` over a network that drops answers. plan["read"]: the first try of every distinct read is
+        lost. plan["merge"|"update"|"approve"]: per try, "lost" never arrived, "landed" took effect
+        but its answer was lost, "ok" (then for good) went through."""
+        seen, landed = set(), set()
+
+        def call(*args):
+            kind = "approve" if args[0] == "AS" and "-X" in args else "merge" if args[:2] == ("pr", "merge") else \
+                "update" if any(str(x).endswith("/update-branch") for x in args) else "read"
+            if kind == "read":
+                if plan.get("read") and args not in seen:
+                    seen.add(args)
+                    return 1, "", LOST
+                if args[-1:] and any(str(x).endswith("/reviews") for x in args):
+                    return 0, "91\n" if "approve" in landed else "", ""
+                rc, out, err = gh(*args)
+                if "state,mergeCommit,headRefOid" in args and "merge" in plan and "merge" not in landed:
+                    out = json.dumps(dict(json.loads(out), state="OPEN", mergeCommit=None))
+                return rc, out, err
+            todo = plan.get(kind) or ["ok"]
+            how = todo.pop(0) if len(todo) > 1 else todo[0]
+            if how == "lost":
+                return 1, "", LOST
+            landed.add(kind)
+            got = gh(*args)
+            return (1, "", LOST) if how == "landed" else got
+        return call
+
     def run_case(self, cmd, o):
         repo, scope, base, head = self.build(o)
         calls = []
@@ -502,9 +532,18 @@ class DriverMergeTest(unittest.TestCase):
                 raise dm.app_lib.AppError(f"reviewer identity: the promote App is not installed on Owner (HTTP {st})", st)
             return 77
 
-        def gh_as(token, *args):
-            calls.append(("AS", token) + args)
+        def app_gh(*args):
+            calls.append(args)
             return 0, "{}", ""
+        fake = self.fake_gh(o, base, head, calls, repo)
+        if "flaky" in o:
+            net = self.flaky({k: v if isinstance(v, bool) else list(v) for k, v in o["flaky"].items()},
+                             lambda *a: (app_gh if a[0] == "AS" else fake)(*a))
+        else:
+            net = lambda *a: (app_gh if a[0] == "AS" else fake)(*a)
+
+        def gh_as(token, *args):
+            return net("AS", token, *args)
 
         def fake_sh(cmd, cwd=None, timeout=120):
             if cmd[:1] == ["git"] and "fetch" in cmd:
@@ -515,7 +554,7 @@ class DriverMergeTest(unittest.TestCase):
             grc, gdoc = o.get("gate", (0, {"verdict": "pass", "marker": ""}))
             return grc, gdoc if isinstance(gdoc, str) else json.dumps(gdoc) + "\n", ""
         with mock.patch.dict(os.environ, env, clear=True), \
-                mock.patch.object(dm, "gh", self.fake_gh(o, base, head, calls, repo)), \
+                mock.patch.object(dm, "gh", net), \
                 mock.patch.object(dm, "sh", fake_sh), mock.patch.object(dm, "APP_DIR", app_dir), \
                 mock.patch.object(dm, "CHECK_POLL", 0), mock.patch.object(dm, "CHECK_WAIT", 2), mock.patch.object(dm, "gh_as", gh_as), \
                 mock.patch.object(dm.app_lib, "installation", installation), \
@@ -695,6 +734,52 @@ class DriverMergeTest(unittest.TestCase):
         card = readj(os.path.join(repo, ".decision-queue", "outbox", f"{pid}.json"))
         self.assertEqual(len(card["context"]), 400)
         self.assertTrue(card["context"].startswith("o/r#1 was merged elsewhere: ") and card["context"].endswith("…"))
+
+    def test_transport_errors_are_ridden_out(self):  # 11.2-fix2 item 3
+        """A lost read is repeated. A lost mutation is read back first, and repeated only if it did
+        not land: `n` is how often each one took effect or was refused at the fake's far side."""
+        app = {"state": "BLOCKED", "app": "installed"}
+        for name, o, n in (
+                ("every read lost once", {"flaky": {"read": True}}, {"merge": 1}),
+                ("every read lost once, App path", dict(app, behind=1, flaky={"read": True}),
+                 {"merge": 1, "update": 1, "approve": 1}),
+                ("merge lost before GitHub", {"flaky": {"merge": ["lost", "lost", "ok"]}}, {"merge": 1}),
+                ("merge landed, answer lost", {"flaky": {"merge": ["landed"]}}, {"merge": 1}),
+                ("approval lost", dict(app, flaky={"approve": ["lost", "ok"]}), {"merge": 1, "approve": 1}),
+                ("approval landed, answer lost", dict(app, flaky={"approve": ["landed"]}), {"merge": 1, "approve": 1}),
+                ("update lost", dict(app, behind=1, flaky={"update": ["lost", "ok"]}),
+                 {"merge": 1, "update": 1, "approve": 1}),
+                ("update landed, answer lost", dict(app, behind=1, flaky={"update": ["landed"]}),
+                 {"merge": 1, "update": 1, "approve": 1})):
+            with self.subTest(name):
+                rc, out, calls, packets, events = self.run_case("merge", o)
+                self.assertEqual(rc, 0, out)
+                self.assertIn("MERGED Owner/", out)
+                self.assertEqual((packets, [e["kind"] for e in events]), ([], ["merged"]))
+                got = {"merge": sum(c[:2] == ("pr", "merge") for c in calls),
+                       "update": sum(any(str(x).endswith("/update-branch") for x in c) for c in calls),
+                       "approve": sum(c[0] == "AS" and "-X" in c for c in calls)}
+                self.assertEqual({k: v for k, v in got.items() if v}, n)
+
+    def test_a_lasting_outage_still_refuses(self):
+        rc, out, calls, packets, events = self.run_case("merge", {"flaky": {"merge": ["lost"]}})
+        self.assertEqual((rc, events, len(packets)), (1, [], 1), out)
+        self.assertIn("NOT MERGED", out)
+        self.assertIn("connection reset", out)
+
+    def test_an_answer_is_never_retried(self):
+        tries = []
+        with mock.patch.object(dm, "gh", lambda *a: tries.append(a) or (1, "", "HTTP 404: Not Found")):
+            self.assertRaises(dm.Refuse, dm.pr_view, "o/r", 7)
+        self.assertEqual(len(tries), 1)
+
+    def test_app_lookups_retry_and_a_4xx_does_not(self):
+        for answers, want in (([(0, {}), (502, {}), (200, {"id": 5})], 3), ([(404, {})], 1)):
+            with self.subTest(answers):
+                got, left = [], list(answers)
+                http = dm.app_lib.steady(lambda *a: got.append(a) or left.pop(0))
+                self.assertEqual(http("GET", "u", "jwt"), answers[-1])
+                self.assertEqual(len(got), want)
 
     def test_event_failure_exits_4(self):
         o = {}

@@ -884,36 +884,8 @@ SHIP_PY
 """
 
 
-# ---------------------------------------------------------------- transport errors (11.2-fix1)
-
-RETRY_DELAYS = (2, 5, 15)  # seconds before each retry of a call the network lost
-_TRANSPORT = re.compile(
-    r"time(?:d )?-?out|tls: |deadline exceeded|connection (?:was )?(?:reset|refused|closed|aborted)|broken pipe|\bEOF\b"
-    r"|no such host|could not resolve|temporary failure in name resolution|network is unreachable|no route to host"
-    r"|error connecting to|could not connect to the endpoint|(?:HTTP|status code:?) 5\d\d\b"
-    r"|\((?:5\d\d|InternalServerError|ServiceUnavailable(?:Exception)?)\)", re.I)
-
-
-def transport(rc, err):
-    """Did a failed gh/aws/git call die in transport (or on a 5xx)? A 4xx is an answer, never
-    retried. rc 127 is `sh`'s own: a hang past its limit counts, a command that never started
-    does not — and its text quotes the arguments, so only its ending is read."""
-    if rc == 0:
-        return False
-    if rc == 127:
-        return bool(re.search(r"timed out after [\d.]+ seconds$", err or ""))
-    return not re.search(r"HTTP 4\d\d\b", err or "") and bool(_TRANSPORT.search(err or ""))
-
-
-def retrying(call, lost):
-    """call(), repeated after each RETRY_DELAYS while lost(result). Only for calls safe to repeat."""
-    r = call()
-    for delay in RETRY_DELAYS:
-        if not lost(r):
-            break
-        time.sleep(delay)
-        r = call()
-    return r
+# Transport errors (11.2-fix1): one definition, shared with driver-merge.py (11.2-fix2 item 3).
+RETRY_DELAYS, transport, retrying = rules_lib.RETRY_DELAYS, rules_lib.transport, rules_lib.retrying
 
 
 def sh(cmd, timeout=300, env=None):
@@ -935,10 +907,8 @@ def reviewer_token(cfg, slug, platform=None, http=None, now=None):
     and pull_requests:write (app_lib.reviewer_token). Metadata in `<app_dir>/app.json` (app_id,
     slug, owner; app_dir defaults to ~/.config/promote, `[reviewer] app_dir` overrides). Anything
     missing is a STOP, never --admin."""
-    def steady(*a):  # a lookup, or minting a short-lived token: both safe to repeat
-        return retrying(lambda: (http or app_lib.github_http)(*a), lambda r: r[0] == 0 or r[0] >= 500)
     try:
-        return app_lib.reviewer_token(os.path.expanduser(cfg.get("app_dir") or APP_DIR), slug, platform, steady, now,
+        return app_lib.reviewer_token(os.path.expanduser(cfg.get("app_dir") or APP_DIR), slug, platform, app_lib.steady(http), now,
                                       run=lambda *a, **k: sh(*a, **k))
     except app_lib.AppError as e:
         raise Stop(str(e))
@@ -1214,9 +1184,7 @@ class GitHub:
         goes only into gh's env and is scrubbed from any error returned."""
         key = (slug, n, sha)
         if key in self.unsure:  # an earlier post's answer was lost: did it land?
-            rc, out, err = self.gh("api", "--paginate", f"repos/{slug}/pulls/{n}/reviews", "--jq",
-                                   f'.[] | select(.state == "APPROVED" and .commit_id == "{sha}" and '
-                                   '.user.type == "Bot") | .id')
+            rc, out, err = self.gh(*app_lib.approvals_args(slug, n, sha))
             if rc:
                 raise Stop(f"reviews of {slug}#{n} unreadable after a lost approval: {clip(err, 200)}")
             if out.strip():

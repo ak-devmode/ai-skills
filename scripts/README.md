@@ -128,7 +128,9 @@ by `test_entrypoint.py`'s compile check.
       `gh pr merge --match-head-commit`, never `--auto`; the merge is read back as MERGED at the checked
       head before the `merged` event (MERGED at another head is someone else's merge: no event, a packet) (repo, PR, base, sha; degraded review / admin / gate marker flagged). A failed
       condition writes a packet instead: one-way with the matched paths for a floor hit, else two-way.
-      Fails closed on every gh/git error, unreadable verdict, or unknown check/merge state.
+      Fails closed on every gh/git error, unreadable verdict, or unknown check/merge state. A transport error
+      (timeout, reset, EOF, 5xx) is not one yet: reads retry after 2, 5 and 15 s, and the approval, branch update
+      and merge repeat only after a read-back shows the lost one did not land.
 
     plans-index.py validate <index>       exit: 0 conformant · 1 issues found
     plans-index.py next-number <index>    stdout: highest whole scope number + 1

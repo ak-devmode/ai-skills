@@ -19,7 +19,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from rules_lib import redact  # noqa: E402
+from rules_lib import redact, retrying  # noqa: E402
 
 APP_DIR = os.path.expanduser("~/.config/promote")
 KEYCHAIN = ("promote-github-app", "promote")  # (service, account) on darwin
@@ -68,6 +68,18 @@ def github_http(method, url, bearer, body=None):
             return e.code, {}
     except (OSError, ValueError) as e:
         return 0, {"message": type(e).__name__}
+
+
+def steady(http=None):
+    """`http` (github_http) with transport errors and 5xx retried: for an App lookup or minting a
+    short-lived token, both safe to repeat."""
+    return lambda *a: retrying(lambda: (http or github_http)(*a), lambda r: r[0] == 0 or r[0] >= 500)
+
+
+def approvals_args(slug, n, sha):
+    """gh args listing the ids of an App's approvals of `sha`: did a post whose answer was lost land?"""
+    return ("api", "--paginate", f"repos/{slug}/pulls/{n}/reviews", "--jq",
+            f'.[] | select(.state == "APPROVED" and .commit_id == "{sha}" and .user.type == "Bot") | .id')
 
 
 def load_meta(app_dir):

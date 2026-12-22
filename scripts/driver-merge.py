@@ -57,7 +57,8 @@ it writes a packet instead — one-way with the matched paths for a floor hit, t
 and prints why.
 
 Failure stances (fail closed: every one of these is "no merge" with the reason):
-  * gh error, unparseable gh JSON, unknown check type/state, mergeStateStatus still UNKNOWN
+  * gh error (a transport error or 5xx is retried first; a mutation only after a read-back
+    shows it did not land), unparseable gh JSON, unknown check type/state, mergeStateStatus still UNKNOWN
   * BLOCKED with reviewDecision other than REVIEW_REQUIRED (missing included) -> no --admin
   * BLOCKED, App config missing and the owner an org or unreadable, or the App's installation
     lookup failing other than 404 -> no merge, never --admin (Alex 74 A)
@@ -155,6 +156,17 @@ def gh(*args):
     return sh(["gh", *args])
 
 
+def gh_read(*args):
+    """A gh read, repeated on a transport error (rules_lib.retrying). Every read here goes through
+    it; a mutation runs through rules_lib.reobserving instead (11.2-fix2 item 3)."""
+    return rules_lib.retrying(lambda: gh(*args), lambda r: rules_lib.transport(r[0], r[2]))
+
+
+def fetch(repo, n, base):
+    return rules_lib.retrying(lambda: git(repo, "fetch", "--quiet", "--no-tags", "origin", f"pull/{n}/head", base),
+                              lambda r: rules_lib.transport(r[0], r[2]))
+
+
 def git(repo, *args):
     return sh(["git", "-C", repo, *args], timeout=60)
 
@@ -175,7 +187,7 @@ def repo_slug(repo):
 
 
 def pr_view(slug, n, fields=FIELDS):
-    rc, out, err = gh("pr", "view", str(n), "-R", slug, "--json", fields)
+    rc, out, err = gh_read("pr", "view", str(n), "-R", slug, "--json", fields)
     if rc:
         raise Refuse(f"gh pr view {slug}#{n} failed: {first_err(err, rc)}")
     try:
@@ -288,16 +300,16 @@ INERT = rules_lib.INERT  # one definition (11.1-r1-35)
 
 
 def gh_json(path):
-    return rules_lib.gh_json(lambda *a: gh(*a), path)
+    return rules_lib.gh_json(gh_read, path)
 
 
 def gh_pages(path, key=None):
-    return rules_lib.gh_pages(lambda *a: gh(*a), path, key)
+    return rules_lib.gh_pages(gh_read, path, key)
 
 
 def protection(slug, base):
     """rules_lib.protection through this module's gh: (required, outside, '') or (None, None, why)."""
-    return rules_lib.protection(lambda *a: gh(*a), slug, base)
+    return rules_lib.protection(gh_read, slug, base)
 
 
 def reviewer_mode(slug):
@@ -319,7 +331,7 @@ def reviewer_mode(slug):
                       f"{owner} is {kind or 'unreadable (' + (why or 'no type') + ')'}; "
                       f"driver-merge {app_lib.NO_ADMIN} where the App reviews")
     try:
-        app_lib.installation(APP_DIR, slug)
+        app_lib.installation(APP_DIR, slug, http=app_lib.steady())
     except app_lib.AppError as e:
         if e.status == 404:
             return "admin", f"the promote App is not installed for {owner}"
@@ -411,7 +423,7 @@ def ensure_commits(repo, n, base_ref, shas):
     door.py and the coverage check fail closed on an unresolved sha."""
     missing = [s for s in shas if git(repo, "cat-file", "-e", f"{s}^{{commit}}")[0]]
     if missing:
-        git(repo, "fetch", "--quiet", "--no-tags", "origin", f"pull/{n}/head", base_ref)
+        fetch(repo, n, base_ref)
 
 
 def cond_floor(repo, base_oid, head_oid):
@@ -774,7 +786,7 @@ def update_result(repo, slug, n, base, judged, head):
     def missing():
         return [s for s in (judged, side, head) if git(repo, "cat-file", "-e", f"{s}^{{commit}}")[0]]
     if missing():
-        rc, _, err = git(repo, "fetch", "--quiet", "--no-tags", "origin", f"pull/{n}/head", base)
+        rc, _, err = fetch(repo, n, base)
         if rc:
             return False, f"its commits could not be fetched ({first_err(err, rc)})"
         if missing():
@@ -803,7 +815,7 @@ def app_clear(a, facts):
     any other movement refuses at once — the gates judged only `judged` (11.1-efix item 1)."""
     slug, n, judged = facts["slug"], a.pr, facts["head"]
     try:
-        token = app_lib.reviewer_token(APP_DIR, slug)
+        token = app_lib.reviewer_token(APP_DIR, slug, http=app_lib.steady())
     except app_lib.AppError as e:
         return False, f"{e}; driver-merge {app_lib.NO_ADMIN}"
 
@@ -812,7 +824,15 @@ def app_clear(a, facts):
             return pr_view(slug, n, "headRefOid").get("headRefOid")
         except Refuse:
             return None
-    ok, why = app_lib.approve_pinned(lambda args: gh_as(token, *args), head_of, slug, n, token, judged,
+
+    def approved():
+        rc, out, _ = gh_read(*app_lib.approvals_args(slug, n, judged))
+        return None if rc else bool(out.strip())
+
+    def post(args):
+        r, landed = rules_lib.reobserving(lambda: gh_as(token, *args), approved)
+        return (0, "", "") if landed else r
+    ok, why = app_lib.approve_pinned(post, head_of, slug, n, token, judged,
                                      body="driver-merge: the gate judged this head; review-only approval (Alex 74 A)")
     if not ok:
         return False, f"promote App approval: {why}"
@@ -821,8 +841,14 @@ def app_clear(a, facts):
         return False, f"approved, but whether {facts['base']} moved is unreadable ({why or 'no behind_by'})"
     if cmp["behind_by"] == 0:
         return True, ""
-    rc, _, err = gh("api", "-X", "PUT", f"repos/{slug}/pulls/{n}/update-branch", "-f", f"expected_head_sha={judged}")
-    if rc:
+
+    def moved():
+        head = head_of()
+        return head != judged if head else None
+    (rc, _, err), landed = rules_lib.reobserving(  # a repeat is pinned to the judged head
+        lambda: gh("api", "-X", "PUT", f"repos/{slug}/pulls/{n}/update-branch", "-f", f"expected_head_sha={judged}"),
+        moved)
+    if rc and not landed:
         return False, f"approved, but update-branch failed: {first_err(err, rc)}"
     req, _, why = protection(slug, facts["base"])
     if req is None:
@@ -870,7 +896,13 @@ def merge(a, facts):
     cmd = ["pr", "merge", str(a.pr), "-R", facts["slug"], f"--{a.method}", "--match-head-commit", facts["head"]]
     if facts["admin"]:
         cmd.append("--admin")
-    rc, _, err = gh(*cmd)
+
+    def merged():
+        try:
+            return pr_view(facts["slug"], a.pr, "state,mergeCommit,headRefOid").get("state") == "MERGED"
+        except Refuse:
+            return None
+    (rc, _, err), _ = rules_lib.reobserving(lambda: gh(*cmd), merged)  # the read-back below decides
     gh_err = f"gh pr merge failed: {first_err(err, rc)}" if rc else ""
     try:
         back = pr_view(facts["slug"], a.pr, "state,mergeCommit,headRefOid")

@@ -146,7 +146,6 @@ FIXABLE = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "STA
 class Why(str):
     """A refusal detail that names who acts on it. A plain str (or one rebuilt by formatting) has no
     route and reads as `alex`; `checks` defers to the checks row, which explains the merge state."""
-    route = "alex"
 
     def __new__(cls, text, route):
         self = super().__new__(cls, text)

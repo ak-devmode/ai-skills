@@ -761,6 +761,18 @@ class DriverMergeTest(unittest.TestCase):
                        "approve": sum(c[0] == "AS" and "-X" in c for c in calls)}
                 self.assertEqual({k: v for k, v in got.items() if v}, n)
 
+    def test_a_refused_repeat_is_read_back(self):
+        """The lost try can land after its read-back: the repeat's 4xx is then no failure."""
+        lost, refused = (1, "", LOST), (1, "", "HTTP 422: expected head sha didn't match")
+        for name, answers, landed, want in (("landed late", [lost, refused], [False, True], (refused, True)),
+                                            ("refused for good", [lost, refused], [False, False], (refused, False)),
+                                            ("refused at once", [refused], [], (refused, False)),
+                                            ("read-back unreadable", [lost], [None], (lost, False))):
+            with self.subTest(name):
+                a, b = list(answers), list(landed)
+                self.assertEqual(dm.rules_lib.reobserving(lambda: a.pop(0), lambda: b.pop(0)), want)
+                self.assertEqual((a, b), ([], []))
+
     def test_a_lasting_outage_still_refuses(self):
         rc, out, calls, packets, events = self.run_case("merge", {"flaky": {"merge": ["lost"]}})
         self.assertEqual((rc, events, len(packets)), (1, [], 1), out)

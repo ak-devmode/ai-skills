@@ -66,10 +66,10 @@ def reobserving(call, landed):
     transport error landed() reads the target back, and only a plain False (it did not take effect)
     repeats the call after the next RETRY_DELAYS; None (unreadable) never does. A repeat that is
     refused is read back too: the lost try can land late. (last result, True when landed() saw it)."""
-    for delay in (*RETRY_DELAYS, None):
+    for i, delay in enumerate((*RETRY_DELAYS, None)):
         r = call()
         lost = transport(r[0], r[2])
-        if not r[0] or not lost and delay == RETRY_DELAYS[0]:
+        if not r[0] or not lost and not i:
             return r, False
         seen = landed()
         if seen or not lost or seen is None or delay is None:

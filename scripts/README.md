@@ -320,6 +320,9 @@ A run holds its repo locks only while its process drives it: a STOP, a crash or 
 SIGKILL cannot — `unlock`); `resume` takes them again, or STOPs naming the new holder.
 A gh/aws call lost to transport (timeout, reset, refused, EOF, 5xx) is retried after 2, 5 and 15 s before it STOPs;
 a mutation is repeated only after re-observing GitHub shows it did not land. A 4xx is never retried.
+A hotfix the `-X ours` heal would drop is cherry-picked down first (`-x`, merges `-m 1`) in the engine's own PR
+(`ship/<run>/down-<hi>-<lo>`, step `downpick`), carried like any other, then the heal runs again. It STOPs, naming the
+commit and files, only when that pick conflicts, would restore an edit the higher level dropped, or its CI stays red.
 `init` also reports `drift deploy proof unconfigured: <repo> <level> (<missing keys>)` for every level past the first where a repo deploys (`cd_workflow` not `"none"`, not `script`) and its deploy-proof keys are missing; it never writes deploy config, so that drift stays until the keys are filled by hand.
 
 Exit: 0 done · 1 STOP (or drift under `init --check`) · 2 usage. Runs journal to `$SHIP_HOME/runs/<run>/` (default

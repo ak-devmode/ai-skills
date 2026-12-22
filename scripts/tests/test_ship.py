@@ -26,7 +26,7 @@ ship = load("ship.py")
 sl = ship.sl  # the ship_lib ship.py imported: one Stop class for engine and tests
 Stop = sl.Stop
 
-LINE = re.compile(r"^(develop|staging|main) [\w-]+ #\d+ (pick|ci|rerun|update|approve|merge|cd|deploy|backmerge|script) "
+LINE = re.compile(r"^(develop|staging|main) [\w-]+ #\d+ (pick|ci|rerun|update|approve|merge|cd|deploy|backmerge|downpick|script) "
                   r"(ok|fail|n/a)$")
 
 
@@ -545,6 +545,125 @@ class Heals(Fixture):
         self.hotfix("svc", "staging", "a.txt", "line 25\n", "line 25 staging\n")
         self.assertEqual(self.run_to("main", "s1"), 1)
         self.assertIn(f"heal would drop hotfix {evil[:10]}", self.stop())
+
+    # 11.2-fix2 item 1: a hotfix the heal would drop is carried down in its own PR
+    BLOCK = "".join(f"block {i}\n" for i in range(9))
+
+    def stranded(self, *edits, dev=("block 1\n", "block 1 pr2\n")):
+        """staging holds a pick of #7 (a new file) plus hotfix `edits` develop never got; develop's
+        #8 edits the same file, so `-X ours` drops the hotfix though it applies there alone."""
+        m = self.feature("svc", 7, [("n.txt", "", self.BLOCK)])
+        w = self.src["svc"]
+        for lv in ("staging", "main"):
+            git(w, "fetch", "-q", "origin")
+            git(w, "checkout", "-q", "--detach", f"origin/{lv}")
+            git(w, "cherry-pick", "-x", "-m", "1", m)
+            git(w, "push", "-q", "origin", f"HEAD:refs/heads/{lv}")
+        self.feature("svc", 8, [("n.txt", *dev)])
+        return [self.hotfix("svc", "staging", "n.txt", old, new, f"hot {i}") for i, (old, new) in enumerate(edits)]
+
+    def downs(self):
+        return [p for p in self.gh.prs.values() if "/down-" in p["headRefName"]]
+
+    def test_dropped_hotfix_is_down_picked_in_a_pr_then_healed(self):
+        hot, = self.stranded(("block 6\n", "block 6 hot\n"))
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        text = self.read("svc", "develop", "n.txt")
+        self.assertIn("block 6 hot", text)
+        self.assertIn("block 1 pr2", text)
+        down, = self.downs()
+        self.assertEqual((down["baseRefName"], down["state"]), ("develop", "MERGED"))
+        bare, n = self.gh.remotes["org/svc"], down["number"]
+        self.assertTrue(git(bare, "log", "develop", "-F", f"--grep=cherry picked from commit {hot}", "--format=%H"))
+        git(bare, "merge-base", "--is-ancestor", "staging", "develop")
+        steps = self.steps()
+        for st in ("ci ok", "downpick ok"):
+            self.assertEqual(steps.count(f"develop svc #{n} {st}"), 1, steps)
+        self.assertLess(steps.index(f"develop svc #{n} downpick ok"),
+                        next(i for i, s in enumerate(steps) if re.match(r"develop svc #\d+ backmerge ok", s)))
+
+    def test_down_pick_survives_a_kill_after_each_action(self):
+        for name in ("pr_create", "merge"):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                self.stranded(("block 6\n", "block 6 hot\n"))
+                real, hit = getattr(self.gh, name), []
+
+                def call(*a, real=real, hit=hit):
+                    r = real(*a)
+                    if not hit and any("/down-" in p["headRefName"] and (name == "pr_create" or p["state"] == "MERGED")
+                                       for p in self.gh.prs.values()):
+                        hit.append(1)
+                        raise Crash()
+                    return r
+                setattr(self.gh, name, call)
+                with self.assertRaises(Crash):
+                    self.run_to("main", "s1")
+                run = os.listdir(os.path.join(self.t, "ship", "runs"))[0]
+                self.assertEqual(self.ship("resume", run), 0, self.out)
+                self.assertEqual(len(self.downs()), 1)
+                self.assertIn("block 6 hot", self.read("svc", "develop", "n.txt"))
+                self.assertEqual(self.steps().count(f"develop svc #{self.downs()[0]['number']} downpick ok"), 1)
+
+    def test_down_pick_of_a_hotfix_amended_on_the_higher_level(self):
+        """The lost edit builds on an earlier hotfix commit: the pair is carried, in order."""
+        self.stranded(("block 6\n", "block 6 hot\n"), ("block 6 hot\n", "block 6 hotter\n"))
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        self.assertIn("block 6 hotter\n", self.read("svc", "develop", "n.txt"))
+        self.assertEqual(len(self.downs()), 1)
+
+    def test_down_pick_never_brings_back_what_the_higher_level_reverted(self):
+        """The hotfix also wrote block 4, reverted since: develop must not get that edit."""
+        self.stranded(("block 4\nblock 5\nblock 6\n", "block 4 bad\nblock 5\nblock 6 hot\n"),
+                      ("block 4 bad\n", "block 4\n"))
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        text = self.read("svc", "develop", "n.txt")
+        self.assertIn("block 6 hot", text)
+        self.assertNotIn("bad", text)
+
+    def test_down_pick_conflict_stops_naming_commit_and_files(self):
+        hot, = self.stranded(("block 1\n", "block 1 hot\n"))
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        self.assertIn(f"heal would drop hotfix {hot[:10]} (hot 0)", self.stop())
+        self.assertIn("down-pick onto develop conflicts in n.txt", self.stop())
+        self.assertEqual(self.downs(), [])
+
+    def test_down_pick_with_red_ci_stops_naming_commit_and_files(self):
+        hot, = self.stranded(("block 6\n", "block 6 hot\n"))
+        real = self.gh.checks
+
+        def checks(slug, n):
+            rows = real(slug, n)
+            if "/down-" in self.gh.prs[(slug, n)]["headRefName"]:
+                rows = [dict(r, state="FAILURE") for r in rows]
+            return rows
+        self.gh.checks = checks
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        self.assertIn("gating check(s) failed", self.stop())
+        self.assertIn(hot[:10], self.stop())
+        self.assertIn("n.txt", self.stop())
+        self.assertNotIn("hot", self.read("svc", "develop", "n.txt"))
+
+    def test_hotfix_merge_resolution_is_down_picked_with_m1(self):
+        """Only the merge commit holds the edit: it goes down as a `-m 1` pick."""
+        self.stranded()
+        w = self.src["svc"]
+        git(w, "fetch", "-q", "origin")
+        git(w, "checkout", "-q", "-B", "side", "origin/staging")
+        self.edit("svc", "side.txt", "", "side\n")
+        git(w, "add", "-A")
+        git(w, "commit", "-qm", "side")
+        git(w, "checkout", "-q", "--detach", "origin/staging")
+        git(w, "merge", "-q", "--no-ff", "--no-commit", "side")
+        self.edit("svc", "n.txt", "block 6\n", "block 6 evil\n")
+        git(w, "commit", "-qam", "merge side with an edit")
+        evil = git(w, "rev-parse", "HEAD")
+        git(w, "push", "-q", "origin", "HEAD:refs/heads/staging")
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        self.assertIn("block 6 evil", self.read("svc", "develop", "n.txt"))
+        self.assertTrue(git(self.gh.remotes["org/svc"], "log", "develop", "-F",
+                            f"--grep=cherry picked from commit {evil}", "--format=%H"))
 
     def test_content_changing_heal_waits_for_and_proves_its_deploy(self):  # 11.1-efix item 3
         self.tearDown()

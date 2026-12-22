@@ -11,7 +11,8 @@ message lists the PR's commits, D36) onto a `ship/<run>/<level>` branch off the 
 wait on the gating checks ship.toml names (D52; a known flake reruns <= 2), merge with a merge
 commit (never `--admin`: a review-only bot identity approves, D64), prove the deploy on the
 serving colour (D45/D58), then converge every downward edge top-down with `merge -X ours`
-heals whose hotfix edits must survive on the result tree (D37/D54/D55). A main merge needs
+heals whose hotfix edits must survive on the result tree (D37/D54/D55); a hotfix `-X ours`
+would drop is first cherry-picked down in its own PR (`downpick`). A main merge needs
 Alex's `yes` on this process's TTY for the plan's intent hash (D42). A lock commit at
 refs/ship/lock in every touched repo (alphabetical) holds the run (D59) while its process drives
 it: a STOP or any other exit releases them, and `resume` takes them again or refuses naming the
@@ -25,7 +26,7 @@ Usage:
   ship.py prblock add|set|show PROGRESS.md [--repo R --pr N --unit U --title T | --level L --value V]
   ship.py unlock --config FILE --force [REPO...]
 Output: run prints one line per step: `<env> <repo> #<pr> <step> ok|fail|n/a` (step: pick, ci,
-  rerun, update, merge, cd, deploy, backmerge, script), then `DONE <run>` or
+  rerun, update, merge, cd, deploy, backmerge, downpick, script), then `DONE <run>` or
   `STOP <run>: <reason> — then: ship.py resume <run>`.
 Exit:   0 done / plan ok · 1 STOP · 2 usage
 State:  $SHIP_HOME (default ~/.cache/ship): runs/<run>/{run.json,journal.jsonl,prod-token}, wt/<run>/<repo>.
@@ -52,6 +53,12 @@ import landed_lib as ll  # noqa: E402
 import rules_lib  # noqa: E402
 import ship_lib as sl  # noqa: E402
 from ship_lib import Stop  # noqa: E402
+
+
+
+class Red(Stop):
+    """Gating checks failed for good, flake reruns included."""
+
 
 MERGE_OK = {"CLEAN", "HAS_HOOKS", "UNSTABLE"}
 GREEN = {"SUCCESS", "SKIPPED", "NEUTRAL"}
@@ -571,8 +578,8 @@ class Engine:
             self.emit(lv, repo, n, "rerun", "ok", ref=f"{head}#{tries + 1}")
             return "wait"
         self.emit(lv, repo, n, "ci", "fail", ref=head)
-        raise Stop(f"{repo} #{n} gating check(s) failed: {', '.join(sorted({r['name'] for r in bad}))}"
-                   + (" (flake reruns used up)" if flake else ""))
+        raise Red(f"{repo} #{n} gating check(s) failed: {', '.join(sorted({r['name'] for r in bad}))}"
+                  + (" (flake reruns used up)" if flake else ""))
 
     def approve(self, lv, repo, pr, judged):
         """D64: a review-only bot identity approves /promote's PR once per judged head, then the
@@ -723,15 +730,18 @@ class Engine:
             self.clean(g)
             if g.ok("merge-base", "--is-ancestor", f"origin/{hi}", f"origin/{lo}"):
                 return "done"
+            down = self.gh.pr_find(rc["slug"], f"ship/{self.run_id}/down-{hi}-{lo}")
+            if down:  # an earlier tick or run opened it: carry it before the heal is judged again
+                st = self.downpick(hi, lo, repo, down)
+                if st != "done":
+                    return st
             g.run("checkout", "-q", "-B", head, f"origin/{head}" if g.tip(f"origin/{head}") else f"origin/{lo}")
-            if not g.ok("merge-base", "--is-ancestor", f"origin/{hi}", "HEAD"):
-                p = g.run("merge", "-q", "--no-ff", "-X", "ours", "-m", f"ship: heal {hi} into {lo} ({self.run_id})",
-                          f"origin/{hi}", check=False)
-                if p.returncode:
-                    g.run("merge", "--abort", check=False)
-                    raise Stop(f"{repo} heal {hi} -> {lo} does not merge even with -X ours: "
-                               f"{sl.clip(p.stdout + p.stderr, 200)}")
-            contain(g, f"origin/{lo}", f"origin/{hi}", "HEAD", f"origin/{self.cfg['ladder'][0]}")
+            lost = self.heal_merge(g, hi, lo, repo)
+            if lost and down:
+                raise Stop(f"{repo}: {lost_reason(g, lost)} even after down-pick #{down['number']} — merge that "
+                           "edge by hand, then resume")
+            if lost:
+                return self.downpick(hi, lo, repo, self.open_downpick(g, hi, lo, repo, lost))
             self.check_locks()
             ok, err = g.push(f"HEAD:refs/heads/{head}")
             if not ok:
@@ -743,6 +753,70 @@ class Engine:
             pr = self.gh.pr_view(rc["slug"], n)
         st = self.drive(lo, repo, pr, "backmerge", "heal")
         return st
+
+    def heal_merge(self, g, hi, lo, repo):
+        """Merge `hi` into HEAD with -X ours; the hotfixes that merge would drop (contain)."""
+        if not g.ok("merge-base", "--is-ancestor", f"origin/{hi}", "HEAD"):
+            p = g.run("merge", "-q", "--no-ff", "-X", "ours", "-m", f"ship: heal {hi} into {lo} ({self.run_id})",
+                      f"origin/{hi}", check=False)
+            if p.returncode:
+                g.run("merge", "--abort", check=False)
+                raise Stop(f"{repo} heal {hi} -> {lo} does not merge even with -X ours: "
+                           f"{sl.clip(p.stdout + p.stderr, 200)}")
+        return contain(g, f"origin/{lo}", f"origin/{hi}", g.tip("HEAD"), f"origin/{self.cfg['ladder'][0]}")
+
+    def open_downpick(self, g, hi, lo, repo, lost):
+        """The PR that cherry-picks the hotfixes the heal would drop onto `lo` (11.2-fix2 item 1).
+        First the lost commits alone, then with the other hotfixes on their files (a hotfix amended
+        or partly reverted later needs its neighbours). A set is taken only when it picks cleanly,
+        brings back nothing `hi` has since dropped, and makes the heal lossless; else STOP. A branch
+        already pushed (killed before its PR existed) is reused as it is."""
+        rc, head = self.rc(repo), f"ship/{self.run_id}/down-{hi}-{lo}"
+        low, high, first = f"origin/{lo}", f"origin/{hi}", f"origin/{self.cfg['ladder'][0]}"
+        if not g.tip(f"origin/{head}"):
+            why = None
+            for shas in down_sets(g, low, high, first, [c for c, _ in lost]):
+                g.run("checkout", "-q", "-B", head, low)
+                bad = down_pick(g, shas, low, high)
+                if not bad:
+                    tip = g.tip("HEAD")
+                    g.run("checkout", "-q", "--detach", "HEAD")
+                    left = self.heal_merge(g, hi, lo, repo)
+                    if not left:
+                        break
+                    bad = f"still leaves {left[0][0][:10]} dropped"
+                why = why or bad
+            else:
+                raise Stop(f"{repo}: {lost_reason(g, lost)}, and its down-pick onto {lo} {why} — merge that edge "
+                           "by hand, then resume")
+            self.journal(event="downpick", repo=repo, level=lo, source=hi, commits=shas, head=tip)
+            self.check_locks()
+            ok, err = g.push(f"{tip}:refs/heads/{head}")
+            if not ok:
+                raise Stop(f"push {repo} {head}: {sl.clip(err, 200)}")
+            g.fetch()
+        self.check_locks()
+        n = self.gh.pr_create(rc["slug"], lo, head, f"ship: down-pick {hi} hotfixes into {lo} ({self.run_id})",
+                              f"/ship run {self.run_id}: hotfixes on {hi} that `merge -X ours` into {lo} would drop.\n\n"
+                              + "\n".join(f"- {x}" for x in carried(g, f"{low}..origin/{head}")) +
+                              "\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")
+        return self.gh.pr_view(rc["slug"], n)
+
+    def downpick(self, hi, lo, repo, pr):
+        """Carry a down-pick PR like any other; "done" once it is merged and its deploy proven.
+        `lo` is always below the top level, so this never merges to main."""
+        n = pr["number"]
+        if pr["state"] == "CLOSED":
+            raise Stop(f"{repo} down-pick PR #{n} was closed by hand")
+        if pr["state"] == "MERGED":
+            self.emit(lo, repo, n, "downpick", "ok", ref=pr["mergeCommit"])
+            return self.after_merge(lo, repo, pr, "heal")
+        try:
+            st = self.drive(lo, repo, pr, "downpick", "heal")
+        except Red as e:
+            rows = carried(self.git(repo), f"origin/{lo}..{pr['headRefOid']}")
+            raise Stop(f"{e} — down-pick from {hi} of {'; '.join(rows)}") from None
+        return "wait" if st == "done" else st  # merged: the next tick re-runs the heal on the new tip
 
     def scripted(self, lv, repo):
         """A repo with its own promotion (pmg-chatwoot, D27): run its script, report one line."""
@@ -831,8 +905,85 @@ def find_scope(cfg, num):
     return None
 
 
+def subject(g, c):
+    return g.run("log", "-1", "--format=%s", c)[:60]
+
+
+def files_of(g, c):
+    return g.run("diff", "--name-only", f"{c}^1", c).split("\n")
+
+
+def lost_reason(g, lost):
+    c, n = lost[0]
+    more = f" (and {len(lost) - 1} more)" if len(lost) > 1 else ""
+    return f"heal would drop hotfix {c[:10]} ({subject(g, c)}): {n} edit(s) lost under -X ours{more}"
+
+
+def carried(g, rng):
+    """`<source sha10> (<subject>): <files>` for each `-x` pick in `rng`, oldest first."""
+    out = []
+    for c in g.run("rev-list", "--reverse", "--no-merges", rng).split():
+        src = sl.PICKED.findall(g.run("log", "-1", "--format=%B", c))
+        if src:
+            out.append(f"{src[-1][:10]} ({subject(g, c)}): {', '.join(files_of(g, c))}")
+    return out
+
+
+def down_sets(g, lower, higher, first, lost):
+    """The commit sets a down-pick tries, oldest commit first: the lost ones, then those plus
+    every other hotfix on `higher` touching their files. A commit that a lost merge's own
+    `-m 1` pick already brings is left out, so nothing is picked twice."""
+    order = g.run("rev-list", "--reverse", "--topo-order", f"{lower}..{higher}").split()
+    files = {f for c in lost for f in files_of(g, c)}
+    wide = set(lost) | {c for c in hotfixes(g, lower, higher, first) if files & set(files_of(g, c))}
+    within = {x for c in lost if g.ok("rev-parse", "-q", "--verify", f"{c}^2")
+              for x in g.run("rev-list", f"{c}^1..{c}^2").split()}
+    sets = [[c for c in order if c in s and c not in within] for s in (set(lost), wide)]
+    return sets[:1] if sets[0] == sets[1] else sets
+
+
+def down_pick(g, shas, lower, higher):
+    """`cherry-pick -x` each commit onto HEAD (merges `-m 1`), one already there skipped. None when
+    the result holds; else why not: a conflict (commit and files), or an edit `higher` no longer
+    has and `lower` never had, which the heal would then keep forever."""
+    for c in shas:
+        m1 = ["-m", "1"] if g.ok("rev-parse", "-q", "--verify", f"{c}^2") else []
+        p = g.run("-c", "core.hooksPath=/dev/null", "cherry-pick", "-x", *m1, c, check=False)
+        if not p.returncode:
+            continue
+        files = g.run("diff", "--name-only", "--diff-filter=U").split("\n")
+        if files == [""] and g.ok("diff", "--quiet", "HEAD"):
+            g.run("cherry-pick", "--skip")
+            continue
+        g.run("cherry-pick", "--abort", check=False)
+        g.run("reset", "-q", "--hard")
+        named = ", ".join(f for f in files if f) or sl.clip(p.stderr, 160)
+        return f"conflicts in {named} (picking {c[:10]}, {subject(g, c)})"
+    tip = g.tip("HEAD")  # by sha: landed_lib may cache by the name it is given
+    for c in shas:
+        got, hi, lo = (ll.kept_edits(g.path, f"{c}^1", c, x) for x in (tip, higher, lower))
+        if got is None or hi is None or lo is None:
+            raise Stop(f"hotfix {c[:10]}: its edits could not be read against the down-pick (git failed)")
+        back = got[0] - hi[0] - lo[0]
+        if back:
+            return f"would bring back {len(back)} edit(s) of {c[:10]} in {', '.join(files_of(g, c))} that {higher} dropped"
+    return None
+
+
+def hotfixes(g, lower, higher, first):
+    """Non-merge commits in lower..higher, except `-x` picks of a commit on `first`: the ladder
+    carries those (11.1-r1-29: only then)."""
+    out = []
+    for c in g.run("rev-list", "--no-merges", f"{lower}..{higher}").split():
+        src = sl.PICKED.search(g.run("log", "-1", "--format=%B", c))
+        if not (src and g.ok("merge-base", "--is-ancestor", src.group(1), first)):
+            out.append(c)
+    return out
+
+
 def contain(g, lower, higher, result, first):
-    """D37/D54: every hotfix edit on `higher` not on `lower` survives in `result`'s tree.
+    """D37/D54: every hotfix edit on `higher` not on `lower` survives in `result`'s tree: the
+    hotfixes that do not, as [(commit, edits lost)]; STOPs when that cannot be judged.
     Hotfixes: non-merge commits in lower..higher, except `-x` picks of a commit on `first` (the
     ladder's first level, whose flow carries it), plus each merge's
     own resolution (its tree against git's automatic merge of its parents). Edits the higher
@@ -842,11 +993,7 @@ def contain(g, lower, higher, result, first):
         raise Stop(f"heal {higher} -> {lower}: {len(bases)} merge bases (criss-cross history) — containment "
                    "cannot be judged; heal by hand")
     base = bases[0]
-    for c in g.run("rev-list", "--no-merges", f"{lower}..{higher}").split():
-        src = sl.PICKED.search(g.run("log", "-1", "--format=%B", c))
-        if src and g.ok("merge-base", "--is-ancestor", src.group(1), first):
-            continue  # a pick of a develop commit: the ladder carries it (11.1-r1-29: only then)
-        _check(g, f"{c}^", c, higher, result, c, base)
+    lost = [(c, _check(g, f"{c}^", c, higher, result, c, base)) for c in hotfixes(g, lower, higher, first)]
     for mc in g.run("rev-list", "--merges", f"{lower}..{higher}").split():
         # rc 1 = the parents conflict: the tree carries marker blobs and the merge's resolution
         # is judged against it, i.e. owed in full. Anything else (rc > 1, no tree — git < 2.38
@@ -856,26 +1003,23 @@ def contain(g, lower, higher, result, first):
         if not auto:
             raise Stop(f"git merge-tree --write-tree failed on {mc[:10]} (needs git >= 2.38): "
                        f"{sl.clip(p.stderr or p.stdout, 160)}")
-        _check(g, auto, mc, higher, result, mc, base)
+        lost.append((mc, _check(g, auto, mc, higher, result, mc, base)))
+    return [(c, n) for c, n in lost if n]
 
 
 def _check(g, a, b, higher, result, c, base):
-    """Lost in `result`, yet still on `higher` and not already on `base` (the edge's merge base):
+    """How many edits are lost in `result`, yet still on `higher` and not already on `base` (the edge's merge base):
     a reverted hotfix (gone from higher) or a revert restoring base content owes nothing."""
     ke = ll.kept_edits(g.path, a, b, result)
     if ke is None:  # git failed: containment unproven is a STOP, not a pass (11.1-r1-06)
         raise Stop(f"hotfix {c[:10]}: its edits could not be read against the heal result (git failed)")
     if not ke[1]:
-        return
+        return 0
     hk = ll.kept_edits(g.path, a, b, higher)
     bk = ll.kept_edits(g.path, a, b, base)
     if hk is None or bk is None:
         raise Stop(f"hotfix {c[:10]}: its edits could not be read against {higher} / the merge base (git failed)")
-    lost = ke[1] - hk[1] - bk[0]
-    if lost:
-        subj = g.run("log", "-1", "--format=%s", c)
-        raise Stop(f"heal would drop hotfix {c[:10]} ({subj[:60]}): {len(lost)} edit(s) lost under -X ours — "
-                   "merge that edge by hand, then resume")
+    return len(ke[1] - hk[1] - bk[0])
 
 
 def go_requires(text, prefix):

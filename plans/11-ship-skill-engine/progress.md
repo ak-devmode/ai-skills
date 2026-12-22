@@ -30,7 +30,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ai-skills/plans/11-ship-skill-engine/scope.md
 **Last action:** CEO review done (2026-12-19) — scope amended, 11.4 added
-**Next action:** Alex re-approves finish table rev 3, then /plan-eng-review on scope.md
+**Next action:** supervise lanes 11.1 + 11.4 on homelab2026 (lane-signal watcher); then review panes, fetch-back, 11.1 task 1.6 dry runs
 **Open blockers:** None
 **Key files changed:** None yet
 
@@ -65,12 +65,31 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
   Both runs STOP at the staging->develop heal: scope 244 (#1139 staging, hotfix #1143 main) never reached backbone develop (0 GeneralGood files on develop); -X ours would drop 31 edits. Trial pick of #1139 onto develop conflicts in tenant migrations.manifest/registry + blueprint seedpin v21 — 244's owner lands it on develop, then `ship.py resume` both runs. Locks held until then.
 - Live-run findings -> 11.2 fix list: (1) App approval needs contents:write (raised, Alex 86); (2) step lines buffer off-TTY — flush per line; (3) transport errors (TLS timeout, connection reset) STOP the run — retry first; (4) backbone etude tests 310-420s vs go test -timeout 7m — flake_signatures added (kalpa-docs a3c1dab5), raise the cap; (5) -m 1 pick of a PR that merged develop into itself can STOP stricter than needed (#101/0d11a99); (6) prod gate opened /dev/tty r+ (not seekable) so it always read headless — fixed fbdd6e3 with a real-pty test; (7) backbone ci.yml never passed go_test_cache (0/207 cached) — backbone #1157; (8) CD builds queue on the 2 self-hosted wellmed-ci runners on the staging host (15 min wait) — trial an org arm64 GitHub-hosted larger runner (Team plan), backbone first via WELLMED_CI_RUNNER, measure vs 19-min unit tests at ~same $300/mo.
 
+- (2026-12-20) Skill name = `/promote` (dir `promote/`), not `/ship`: Claude Code reserves `/ship` as a built-in and refuses to load a custom skill of that name ("Not loaded: a custom /ship", seen on homelab2026). Engine stays `scripts/ship.py`. Implementation call under Operating Contract rule 5.
+
+- (2026-12-20) Alex 64 A: no `--admin` anywhere — a review-only bot identity approves /promote's PRs so GitHub enforces checks and up-to-date (supersedes the self-approval `--admin` rule; closes r4-01/04/05).
+- (2026-12-20) Alex 65 A: `production-deploy.sh` writes one atomic completion record (tag + sync + epoch) and fails the deploy if the write fails — wellmed-infrastructure lane; /promote gates on it (closes r4-02).
+- (2026-12-20) Driver: 11.1 review cap raised past 3 (convergence 35→14→9); fresh review lineage for the rebuilt engine after round 4 (reviewer's recommendation).
+- (2026-12-20) Alex 66 A: 11.1 gets one more review round (r6, `9d972f2..HEAD`, the unreviewed r5 fixes) plus a read-only probe on backbone's real history: one fix landed as three unrelated squash PRs, #1148 develop / #1146 staging / #1147 main. Not SHIP → no round 7; the driver brings Alex an engine-surface assessment.
+- (2026-12-20) 11.1 r6: DO NOT SHIP (r6-01 approval not pinned to the judged SHA; r6-02 relative PACKET_OUTBOX); backbone probe correct (landed by containment, heal keeps the fix). All findings since r4 sit in `ship.py sources` + approval.
+- (2026-12-20) Alex 67 A: the engine stops merging source PRs into develop; the /promote skill runs the driver-merge CLI per OPEN source PR, then hands develop→staging→main to the engine. End state unchanged (one command, starts at branch→develop). `ship.py sources` deleted.
+- (2026-12-20) Alex 68 A: develop merges go through driver-merge as today, incl. its narrow `--admin` (self-review only block). 64 A's no-`--admin` now covers the engine's staging/main merges only. Skill name stays `/promote` (Alex confirmed).
+- (2026-12-20) Alex 69: /promote invokes the built-in /ship on red source PRs, then merges with driver-merge; steward SKILL.md generated from ship.toml (11.2 Task 2.3b). /ship floor = Claude Code 2.1.333; MBA 2.1.296, box 2.1.332 — Alex upgrades.
+- (2026-12-20) 11.1 r7: DO NOT SHIP — r7-01 the cut reverted driver-merge's reviewed redaction (driver's brief error: 'restore pre-11.1'), r7-02 skill passes the primary checkout as --repo. r6-01/02 clear.
+- (2026-12-20) Alex 71 A: fix lane restores redaction + fixes --repo; review of only the fix commits, red-then-green on restored tests; no full round 8.
+- (2026-12-20) Alex 72: no auto-mode rule changes. Alex runs prod merges himself in a terminal; /promote hands him the one `ship.py run … --to main` line (engine TTY confirm = prod gate). The GitHub App solves branch protection only, not auto-mode prompts.
+- (2026-12-20) /verify 11.1 run 1: advisory, 6 blocks — codex judge found prod gate not re-hashed after the yes, and D65 record checked after the image (both fixed b60c6f0/41cb836); inner-merge fixture + 3-repo critical path added; init STOPped on org ruleset types non_fast_forward/deletion (fixed f3f5df8). Branch pushed to origin (Alex OK) so MBA and box share it.
+- (2026-12-20) Alex 74 A (re-opens 68 — its premise 'develop has no up-to-date rule' was wrong: every Kalpa develop + pmg-chatwoot develop is strict): no --admin on develop; driver-merge approves through the promote App pinned to the judged SHA, updates the branch, merges without --admin. 68 A superseded.
+- (2026-12-20) Alex 75: Kalpa tiers T0 infrastructure · T1 assistant bpjs cashier catalog consultation finance hq lab pharmacy radiology satu-sehat supply-chain · T2 backbone · T3 gateway-go · T4 fe hq-fe (written to kalpa-docs/ship.toml). Live init gaps → lane 11.1-cfix: per-level cd_workflow (fe), empty go_module_prefix disables tier check, multi-module infra.
+- (2026-12-20) 11.4: SHIP at review round 4 (0 findings); branch `concurrency/11-11.4` @ `dd54f67` fetched back to the MBA. `/verify 11.4` waits for 11.1 (finish-conditions.md lives on the 11.1 branch).
+
 ---
 
 ## Progress Log
 
 | Date | Skill/Action | Status | Notes |
 |------|--------------|--------|-------|
+| 2026-12-20 | /concurrency | In progress | 11.1 (opus, homelab2026/int, herdr worktree concurrency/11-11.1) + 11.4 (sonnet, homelab2026/int, slot a4 concurrency/11-11.4) dispatched; box workspace "11 run", tab "11 lanes" |
 | 2026-12-19 | /plan-ceo-review | Done | HOLD SCOPE; 23 decisions; outside voice codex gpt-6.1-sol completed |
 | 2026-12-19 | /scope | Done | Scope created — engine + skill (11.1), live proof (11.2), retire fleet promote workflow (11.3) |
 
@@ -82,6 +101,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 |------|--------|-------|
 | Review `ship init` output for Kalpa + PMG and the dry-run plans | [x] Done 2026-12-20 (Alex 76) | 11.1 exit |
 | Confirm each live prod run | [ ] Pending | 11.2 |
+| Create the review-only bot identity (GitHub machine user or App) with approve rights on wellmed repos + PMG; token into each machine's keychain | [x] Done 2026-12-20 | GitHub App `kalpa-promote-reviewer` (id 6308190, public, PR write + contents read); installed Kalpa-Health (195115876) + Padma-Medical-Group (195116353), all repos; key: MBA keychain `promote-github-app` (hex on read), homelab `~/.config/promote/app.pem` 600. Approval-counts check rides 11.2's first live PR; fallback = contents write |
 
 ---
 

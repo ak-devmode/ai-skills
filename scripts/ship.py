@@ -63,6 +63,11 @@ HEADER = ("# ship.toml — /ship config (scope 11). Written by `ship.py init`; h
           "# init adds what the live repos show and never removes a gate or a tier (D43).\n")
 
 
+def say(line):
+    """The default output: flushed per line, so a file, tee or pipe sees each step as it happens."""
+    print(line, flush=True)
+
+
 def home():
     return os.path.expanduser(os.environ.get("SHIP_HOME") or "~/.cache/ship")
 
@@ -179,7 +184,7 @@ def intent_of(plan_rows, migrations):
 
 
 class Engine:
-    def __init__(self, cfg, run, gh, host, ask=None, out=print, sleep=time.sleep):
+    def __init__(self, cfg, run, gh, host, ask=None, out=say, sleep=time.sleep):
         self.cfg, self.run_id, self.gh, self.host = cfg, run["run"], gh, host
         self.spec, self.ask, self.out, self.sleep = run, ask or tty_ask, out, sleep
         self.dir = os.path.join(home(), "runs", self.run_id)
@@ -1277,7 +1282,7 @@ def exit_on_signals():
         signal.signal(s, leave)
 
 
-def main(argv=None, gh=None, host=None, ask=None, out=print):
+def main(argv=None, gh=None, host=None, ask=None, out=say):
     ap = argparse.ArgumentParser(prog="ship.py", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     i = sub.add_parser("init")

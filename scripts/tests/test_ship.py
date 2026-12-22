@@ -15,6 +15,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -3156,6 +3157,45 @@ class TransportRetryEngine(Fixture):
             self.assertEqual(self.run_to("staging", "s1"), 1)
         self.assertIn("no longer this run's", self.stop())
         self.assertEqual(len(calls), 1)
+
+
+class LinesFlushOffTty(unittest.TestCase):
+    """11.2-fix1 item 3: with stdout on a pipe, a step line is readable while the run still goes on."""
+
+    CHILD = """
+import sys
+from unittest import mock
+sys.path.insert(0, sys.argv[1])
+from _helpers import load
+ship = load("ship.py")
+
+def run(eng):
+    eng.emit("staging", "svc", 101, "ci", "ok")
+    sys.stdin.readline()  # the run goes on until the parent has read the line
+    return 0
+cfg = {"envs": {}, "deploy": {}, "repos": {}}
+with mock.patch.object(ship.Engine, "run", run), mock.patch.object(ship, "load_config", return_value=cfg), \\
+        mock.patch.object(ship, "scope_rows", return_value=[]):
+    sys.exit(ship.main(["resume", "r1"]))
+"""
+
+    def test_first_step_line_arrives_before_the_run_exits(self):
+        import select
+        with tempfile.TemporaryDirectory() as t:
+            os.makedirs(os.path.join(t, "runs", "r1"))
+            with open(os.path.join(t, "runs", "r1", "run.json"), "w") as fh:
+                json.dump({"run": "r1", "config": "x", "scopes": []}, fh)
+            env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+            p = subprocess.Popen([sys.executable, "-c", self.CHILD, os.path.dirname(os.path.abspath(__file__))],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=dict(env, SHIP_HOME=t))
+            try:
+                ready, _, _ = select.select([p.stdout], [], [], 10)
+                self.assertTrue(ready, "no line while the run was still going")
+                self.assertEqual(p.stdout.readline(), "staging svc #101 ci ok\n")
+                self.assertIsNone(p.poll())
+            finally:
+                p.communicate("\n", timeout=30)
+            self.assertEqual(p.returncode, 0)
 
 
 class TtyAskOnARealTerminal(unittest.TestCase):

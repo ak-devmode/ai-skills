@@ -188,6 +188,7 @@ class Engine:
         self.jpath = os.path.join(self.dir, "journal.jsonl")
         self.seen = set()
         self.approved = set()  # (level, repo, pr, head) the reviewer identity approved this run (D64)
+        self.lost = {}  # (unit, operation, its steps so far) -> answers lost to transport (tick)
         self.locks = {}  # repo -> lock oid; None while the take is in flight
         self.dpath = os.path.join(self.dir, "deadlines.json")
         try:  # a resume keeps the first deadline of every wait (11.1-r2-13)
@@ -373,10 +374,25 @@ class Engine:
         for g in groups:
             g = [r for r in g if lv in self.cfg["ladder"] and lv in self.rc(r)["levels"]]
             while True:
-                states = [self.unit(lv, r) for r in g]
+                states = [self.tick(self.unit, lv, r) for r in g]
                 if all(s == "done" for s in states):
                     break
                 self.sleep(self.cfg["poll_seconds"])
+
+    def tick(self, act, *unit):
+        """One step of a unit. A mutation whose answer was lost waits, then the next tick observes
+        GitHub and re-checks the locks before it acts again: landed is seen, not repeated."""
+        try:
+            return act(*unit)
+        except sl.Lost as e:
+            own = tuple(f"{self.cfg['envs'].get(lv, lv)} {unit[-1]} #" for lv in unit[:-1])
+            k = (unit, e.op, sum(x.startswith(own) for x in self.seen))  # its own new step line restarts the budget
+            n = self.lost[k] = self.lost.get(k, 0) + 1
+            if n > len(sl.RETRY_DELAYS):
+                raise
+            self.journal(event="lost", unit=unit, reason=str(e), attempt=n)
+            self.sleep(sl.RETRY_DELAYS[n - 1])
+            return "wait"
 
     def converge(self):
         lad = self.cfg["ladder"]
@@ -384,7 +400,7 @@ class Engine:
             hi, lo = lad[i], lad[i - 1]
             rs = [r for r in self.repos() if hi in self.rc(r)["levels"] and lo in self.rc(r)["levels"]]
             while True:
-                states = [self.heal(hi, lo, r) for r in rs]
+                states = [self.tick(self.heal, hi, lo, r) for r in rs]
                 if all(s == "done" for s in states):
                     break
                 self.sleep(self.cfg["poll_seconds"])

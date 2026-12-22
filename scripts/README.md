@@ -318,6 +318,8 @@ Output is one line per step — `<env> <repo> #<pr> <step> ok|fail|n/a` — then
 or `STOP <run>: <reason> — then: ship.py resume <run>`. `plan` prefixes its lines `plan `.
 A run holds its repo locks only while its process drives it: a STOP, a crash or SIGTERM/SIGHUP releases them (a
 SIGKILL cannot — `unlock`); `resume` takes them again, or STOPs naming the new holder.
+A gh/aws call lost to transport (timeout, reset, refused, EOF, 5xx) is retried after 2, 5 and 15 s before it STOPs;
+a mutation is repeated only after re-observing GitHub shows it did not land. A 4xx is never retried.
 `init` also reports `drift deploy proof unconfigured: <repo> <level> (<missing keys>)` for every level past the first where a repo deploys (`cd_workflow` not `"none"`, not `script`) and its deploy-proof keys are missing; it never writes deploy config, so that drift stays until the keys are filled by hand.
 
 Exit: 0 done · 1 STOP (or drift under `init --check`) · 2 usage. Runs journal to `$SHIP_HOME/runs/<run>/` (default

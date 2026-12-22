@@ -833,7 +833,7 @@ class Gates(Fixture):
     def test_merges_are_always_merge_commits(self):
         gh = sl.GitHub()
         seen = []
-        gh.gh = lambda *a: seen.append(a) or (0, "", "")
+        gh._act = lambda *a: seen.append(a) or (0, "", "")
         gh.merge("org/svc", 5)
         self.assertIn("--merge", seen[0])
         self.assertNotIn("--squash", seen[0])
@@ -2939,6 +2939,223 @@ class MigratesModes(Clocked):
         self.assertEqual(self.run_with("self", "backbone_unreachable"), 1, self.out)
         self.assertIn("backbone_unreachable", self.stop())
         self.assertIn("within", self.stop())
+
+
+TRANSPORT = ['Post "https://api.github.com/graphql": net/http: TLS handshake timeout',
+             "read tcp 10.0.0.2:51234->140.82.112.6:443: read: connection reset by peer",
+             "dial tcp 140.82.112.6:443: connect: connection refused",
+             'Get "https://api.github.com/user": unexpected EOF',
+             "dial tcp 140.82.112.6:443: i/o timeout",
+             "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com",
+             "remote error: tls: handshake failure",
+             "HTTP 502: Bad Gateway (https://api.github.com/graphql)"]
+
+
+class TransportRetryAdapters(unittest.TestCase):
+    """11.2-fix1 item 2: a read lost to transport is retried after 2, 5 and 15 s; nothing else is."""
+
+    def setUp(self):
+        self.slept, self.cmds = [], []
+        p = mock.patch.object(sl.time, "sleep", self.slept.append)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def fake(self, *answers):
+        """sh answers in turn, the last one repeating."""
+        left = list(answers)
+
+        def sh(cmd, timeout=300, env=None):
+            self.cmds.append(cmd)
+            return left.pop(0) if len(left) > 1 else left[0]
+        return mock.patch.object(sl, "sh", sh)
+
+    def test_read_fails_twice_then_succeeds_for_every_transport_message(self):
+        for msg in TRANSPORT:
+            with self.subTest(msg):
+                self.slept.clear()
+                with self.fake((1, "", msg), (1, "", msg), (0, "alex\n", "")):
+                    self.assertEqual(sl.GitHub().login(), "alex")
+                self.assertEqual(self.slept, [2, 5])
+
+    def test_read_gives_up_after_three_retries(self):
+        with self.fake((1, "", TRANSPORT[0])), self.assertRaises(Stop) as cm:
+            sl.GitHub().pr_view("org/svc", 1)
+        self.assertIn("TLS handshake timeout", str(cm.exception))
+        self.assertEqual((self.slept, len(self.cmds)), ([2, 5, 15], 4))
+
+    def test_other_failures_are_never_retried(self):
+        for rc, err in ((1, "gh: Not Found (HTTP 404)"), (1, "HTTP 403: rate limit, connection reset by peer"),
+                        (127, "[Errno 2] No such file or directory: 'gh'"), (1, "no checks reported on the 'x' branch")):
+            with self.subTest(err):
+                self.cmds.clear()
+                with self.fake((rc, "", err)):
+                    self.assertEqual(sl.GitHub().gh("api", "x")[0], rc)
+                self.assertEqual((self.slept, len(self.cmds)), ([], 1))
+
+    def test_a_hung_command_is_transport_whatever_its_arguments_say(self):
+        hung = str(subprocess.TimeoutExpired(["gh", "api", "HTTP 404"], 300))
+        self.assertTrue(sl.transport(127, hung))
+        self.assertFalse(sl.transport(127, "[Errno 7] Argument list too long: 'connection reset by peer'"))
+
+    def test_mutations_run_once_and_report_the_lost_answer(self):
+        gh = sl.GitHub()
+        for name, call in (("create", lambda: gh.pr_create("o/r", "staging", "h", "t", "b")),
+                           ("update", lambda: gh.update_branch("o/r", 1)),
+                           ("merge", lambda: gh.merge("o/r", 1, "abc"))):
+            with self.subTest(name):
+                self.cmds.clear()
+                with self.fake((1, "", TRANSPORT[1])), self.assertRaises(sl.Lost):
+                    call()
+                self.assertEqual((self.slept, len(self.cmds)), ([], 1))
+
+    def test_approval_lost_to_transport_is_lost_and_a_refusal_is_not(self):
+        view = json.dumps({"headRefOid": "abc"})
+        with self.fake((0, view, ""), (1, "", TRANSPORT[1])), self.assertRaises(sl.Lost):
+            sl.GitHub().approve("o/r", 1, "tok", "abc")
+        with self.fake((0, view, ""), (1, "", "HTTP 422")):
+            self.assertFalse(sl.GitHub().approve("o/r", 1, "tok", "abc")[0])
+
+    def test_lost_approval_that_landed_is_not_posted_again(self):
+        view, posts = json.dumps({"headRefOid": "abc"}), []
+        for reviews, want in (("77\n", 1), ("", 2)):  # landed; not landed
+            posts.clear()
+
+            def sh(cmd, timeout=300, env=None):
+                if "POST" in cmd:
+                    posts.append(cmd)
+                    return (1, "", TRANSPORT[1]) if len(posts) == 1 else (0, "", "")
+                return (0, reviews, "") if any("/reviews" in c for c in cmd) else (0, view, "")
+            with self.subTest(reviews), mock.patch.object(sl, "sh", sh):
+                gh = sl.GitHub()
+                with self.assertRaises(sl.Lost):
+                    gh.approve("o/r", 1, "tok", "abc")
+                self.assertEqual(gh.approve("o/r", 1, "tok", "abc"), (True, ""))
+                self.assertEqual(len(posts), want)
+
+    def test_lost_rerun_is_repeated_only_if_the_attempt_did_not_move(self):
+        for landed, want in ((True, 1), (False, 2)):
+            state = {"attempt": 1, "posts": 0}
+
+            def sh(cmd, timeout=300, env=None):
+                if cmd[1:3] == ["run", "view"]:
+                    return 0, f"{state['attempt']}\n", ""
+                state["posts"] += 1
+                state["attempt"] += landed or state["posts"] > 1
+                return (1, "", TRANSPORT[1]) if state["posts"] == 1 else (0, "", "")
+            with self.subTest(landed=landed), mock.patch.object(sl, "sh", sh):
+                gh = sl.GitHub()
+                with self.assertRaises(sl.Lost):
+                    gh.rerun("o/r", "7")
+                gh.rerun("o/r", "7")
+                self.assertEqual(state["posts"], want)
+                gh.rerun("o/r", "7")  # settled: a later flake gets its own rerun
+                self.assertEqual(state["posts"], want + 1)
+
+    def test_ssm_send_is_retried(self):
+        target = {"instance": "i-1", "serve_port": 80}
+        done = json.dumps(["Success", json.dumps({"flock": True, "upstreams": []})])
+        msg = 'Could not connect to the endpoint URL: "https://ssm.ap-southeast-3.amazonaws.com/"'
+        with self.fake((255, "", msg), (255, "", msg), (0, "cid", ""), (0, done, "")):
+            self.assertTrue(sl.Host({}).serving("staging", target)["flock"])
+        self.assertEqual(self.slept, [2, 5, 3])
+
+
+class TransportRetryEngine(Fixture):
+    """A mutation whose answer was lost is never blindly repeated: the next tick observes GitHub
+    (the engine's own read-back) and acts only if it did not land."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.scope("s1", [("svc", 1)])
+        self.slept = []
+        p = self.engine_sleep(self.slept.append)
+        p.start()
+        self.addCleanup(p.stop)
+
+    @staticmethod
+    def engine_sleep(fn):  # Engine binds its default sleep at definition; subprocess uses time.sleep too
+        init = ship.Engine.__init__
+        return mock.patch.object(init, "__defaults__", init.__defaults__[:-1] + (fn,))
+
+    def lose(self, name, times, landed):
+        real, calls = getattr(self.gh, name), []
+
+        def call(*a):
+            calls.append(a)
+            if len(calls) <= times:
+                if landed:
+                    real(*a)
+                raise sl.Lost("connection reset by peer")
+            return real(*a)
+        setattr(self.gh, name, call)
+        return calls
+
+    def test_lost_merge_and_create_that_landed_are_not_repeated(self):
+        for name in ("merge", "pr_create"):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                calls = self.lose(name, 1, landed=True)
+                self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+                to_staging = [n for _, b, n in self.gh.merges if b == "staging"]
+                self.assertEqual(to_staging, [101])
+                self.assertEqual(len([p for p in self.gh.prs.values() if p["baseRefName"] == "staging"]), 1)
+                self.assertEqual(len([c for c in calls if 101 in c or "staging" in c]), 1)
+                self.assertIn("staging svc #101 merge ok", self.out)
+                self.assertIn(2, self.slept)
+
+    def test_lost_merge_that_did_not_land_is_done_again(self):
+        self.lose("merge", 2, landed=False)
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertEqual([x for x in self.slept if x], [2, 5])
+        self.assertNotIn("staging svc #101 merge fail", self.out)
+
+    def test_merge_lost_four_times_stops(self):
+        calls = self.lose("merge", 99, landed=False)
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertEqual(([x for x in self.slept if x], len(calls)), ([2, 5, 15], 4))
+        self.assertIn("connection reset by peer", self.stop())
+
+    def test_retry_budget_starts_over_after_progress(self):
+        gh, cfg = self.gh, ship.load_config(self.cfg)
+        eng = ship.Engine(cfg, {"run": "r"}, gh, self.host, out=self.out.append)
+
+        def lose(*unit):
+            raise sl.Lost("connection reset by peer", "api -X")
+        for ref in ("a", "b"):
+            for _ in range(3):
+                self.assertEqual(eng.tick(lose, "staging", "svc"), "wait")
+            eng.emit("staging", "svc", 101, "update", "ok", ref=ref)
+        for _ in range(3):
+            eng.tick(lose, "staging", "svc")
+        with self.assertRaises(sl.Lost):
+            eng.tick(lose, "staging", "svc")
+
+    def test_another_repos_progress_leaves_the_budget_alone(self):
+        eng = ship.Engine(ship.load_config(self.cfg), {"run": "r"}, self.gh, self.host, out=self.out.append)
+
+        def lose(*unit):
+            raise sl.Lost("connection reset by peer", "pr merge")
+        for i in range(3):
+            eng.tick(lose, "staging", "svc")
+            eng.emit("staging", "gw", 7, "ci", "ok", ref=str(i))
+        with self.assertRaises(sl.Lost):
+            eng.tick(lose, "staging", "svc")
+
+    def test_lost_merge_rechecks_the_lock_before_repeating(self):
+        calls = self.lose("merge", 1, landed=False)
+        bare = self.gh.remotes["org/svc"]
+
+        def steal(seconds):
+            if seconds:
+                git(bare, "update-ref", "refs/ship/lock", git(bare, "rev-parse", "develop"))
+        with self.engine_sleep(steal):
+            self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("no longer this run's", self.stop())
+        self.assertEqual(len(calls), 1)
 
 
 class TtyAskOnARealTerminal(unittest.TestCase):

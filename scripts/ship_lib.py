@@ -47,6 +47,15 @@ class Stop(Exception):
         super().__init__(redact(str(msg)))
 
 
+class Lost(Stop):
+    """A mutation whose answer was lost to a transport error: it may have landed. Never repeated
+    blindly — Engine.tick observes GitHub again and acts only if it did not land."""
+
+    def __init__(self, msg="", op=""):
+        super().__init__(msg)
+        self.op = op
+
+
 SECRET, redact = rules_lib.SECRET, rules_lib.redact
 
 
@@ -360,7 +369,8 @@ def lock_take(g, run, owner, hours, now=None):
 
 def lock_release(g, oid):
     """Delete the lock only if it is still `oid` (expected-OID release)."""
-    ok, err = g.push(f"--force-with-lease={LOCK_REF}:{oid}", f":{LOCK_REF}")
+    ok, _ = retrying(lambda: g.push(f"--force-with-lease={LOCK_REF}:{oid}", f":{LOCK_REF}"),
+                     lambda r: not r[0] and transport(1, r[1]))  # the lease makes a repeat harmless
     return ok
 
 
@@ -874,6 +884,38 @@ SHIP_PY
 """
 
 
+# ---------------------------------------------------------------- transport errors (11.2-fix1)
+
+RETRY_DELAYS = (2, 5, 15)  # seconds before each retry of a call the network lost
+_TRANSPORT = re.compile(
+    r"time(?:d )?-?out|tls: |deadline exceeded|connection (?:was )?(?:reset|refused|closed|aborted)|broken pipe|\bEOF\b"
+    r"|no such host|could not resolve|temporary failure in name resolution|network is unreachable|no route to host"
+    r"|error connecting to|could not connect to the endpoint|(?:HTTP|status code:?) 5\d\d\b"
+    r"|\((?:5\d\d|InternalServerError|ServiceUnavailable(?:Exception)?)\)", re.I)
+
+
+def transport(rc, err):
+    """Did a failed gh/aws/git call die in transport (or on a 5xx)? A 4xx is an answer, never
+    retried. rc 127 is `sh`'s own: a hang past its limit counts, a command that never started
+    does not — and its text quotes the arguments, so only its ending is read."""
+    if rc == 0:
+        return False
+    if rc == 127:
+        return bool(re.search(r"timed out after [\d.]+ seconds$", err or ""))
+    return not re.search(r"HTTP 4\d\d\b", err or "") and bool(_TRANSPORT.search(err or ""))
+
+
+def retrying(call, lost):
+    """call(), repeated after each RETRY_DELAYS while lost(result). Only for calls safe to repeat."""
+    r = call()
+    for delay in RETRY_DELAYS:
+        if not lost(r):
+            break
+        time.sleep(delay)
+        r = call()
+    return r
+
+
 def sh(cmd, timeout=300, env=None):
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
@@ -893,8 +935,10 @@ def reviewer_token(cfg, slug, platform=None, http=None, now=None):
     and pull_requests:write (app_lib.reviewer_token). Metadata in `<app_dir>/app.json` (app_id,
     slug, owner; app_dir defaults to ~/.config/promote, `[reviewer] app_dir` overrides). Anything
     missing is a STOP, never --admin."""
+    def steady(*a):  # a lookup, or minting a short-lived token: both safe to repeat
+        return retrying(lambda: (http or app_lib.github_http)(*a), lambda r: r[0] == 0 or r[0] >= 500)
     try:
-        return app_lib.reviewer_token(os.path.expanduser(cfg.get("app_dir") or APP_DIR), slug, platform, http, now,
+        return app_lib.reviewer_token(os.path.expanduser(cfg.get("app_dir") or APP_DIR), slug, platform, steady, now,
                                       run=lambda *a, **k: sh(*a, **k))
     except app_lib.AppError as e:
         raise Stop(str(e))
@@ -1022,9 +1066,10 @@ class Host:
         lock = HOST_LOCK.replace("__LOCK__", shlex.quote(repo_cfg["flock"])) if repo_cfg.get("flock") else ""
         script = (HOST_SCRIPT.replace("__LOCKLINES__", lock)
                   .replace("__ARGS__", shlex.quote(json.dumps(args))).replace("__PY__", HOST_PY.strip("\n")))
-        rc, cid, err = sh(["aws", "ssm", "send-command", "--instance-ids", host, "--document-name",
-                           "AWS-RunShellScript", "--parameters", json.dumps({"commands": [script]}),
-                           "--query", "Command.CommandId", "--output", "text"])
+        rc, cid, err = retrying(  # the script only reads, so sending it twice is harmless
+            lambda: sh(["aws", "ssm", "send-command", "--instance-ids", host, "--document-name",
+                        "AWS-RunShellScript", "--parameters", json.dumps({"commands": [script]}),
+                        "--query", "Command.CommandId", "--output", "text"]), lambda r: transport(r[0], r[2]))
         if rc:
             raise Stop(f"ssm send-command to {host}: {clip(err, 200)}")
         for _ in range(60):
@@ -1061,12 +1106,27 @@ def _epoch(v):
 
 
 class GitHub:
-    """The gh CLI. Every method returns plain data; a gh failure raises Stop unless noted."""
+    """The gh CLI. Every method returns plain data; a gh failure raises Stop unless noted. Reads
+    (`gh`) retry a transport error; mutations (`_act`) run once and raise Lost on one."""
 
     PR = "number,state,headRefName,headRefOid,baseRefName,mergeCommit,mergeStateStatus,reviewDecision,title"
 
     def gh(self, *args):
-        return sh(["gh", *args], timeout=300)
+        return retrying(lambda: sh(["gh", *args], timeout=300), lambda r: transport(r[0], r[2]))
+
+    def __init__(self):
+        self.lost_reruns = {}  # (slug, run id) -> its attempt number before a rerun whose answer was lost
+        self.unsure = set()  # (slug, pr, sha) whose approval was posted: read back before a repeat
+
+    def _act(self, *args):
+        r = sh(["gh", *args], timeout=300)
+        self._lost(r, " ".join(args[:2]))
+        return r
+
+    @staticmethod
+    def _lost(r, op):
+        if transport(r[0], r[2]):
+            raise Lost(f"gh {op}: {clip(r[2], -200)}", op)
 
     def _json(self, *args):
         rc, out, err = self.gh(*args)
@@ -1098,7 +1158,7 @@ class GitHub:
                           "number,title,body,baseRefName", "-L", "20")
 
     def pr_create(self, slug, base, head, title, body):
-        rc, out, err = self.gh("pr", "create", "-R", slug, "--base", base, "--head", head, "--title", title,
+        rc, out, err = self._act("pr", "create", "-R", slug, "--base", base, "--head", head, "--title", title,
                                "--body", body)
         if rc:
             raise Stop(f"PR create {slug} {head}->{base}: {clip(err, 200)}")
@@ -1122,19 +1182,29 @@ class GitHub:
         return out[-20000:] if rc == 0 else ""
 
     def rerun(self, slug, run_id):
-        rc, _, err = self.gh("run", "rerun", str(run_id), "-R", slug, "--failed")
+        rc, out, err = self.gh("run", "view", str(run_id), "-R", slug, "--json", "attempt", "--jq", ".attempt")
+        if rc:
+            raise Stop(f"gh run view {slug} {run_id}: {clip(err, 200)}")
+        key, attempt = (slug, run_id), out.strip()
+        if self.lost_reruns.pop(key, attempt) != attempt:
+            return  # the lost rerun landed: GitHub is already on a newer attempt
+        try:
+            rc, _, err = self._act("run", "rerun", str(run_id), "-R", slug, "--failed")
+        except Lost:
+            self.lost_reruns[key] = attempt
+            raise
         if rc:  # 11.1-r1-30: a failed rerun is not a spent try that "ran"
             raise Stop(f"gh run rerun {slug} {run_id}: {clip(err, 200)}")
 
     def update_branch(self, slug, n):
-        rc, _, err = self.gh("api", "-X", "PUT", f"repos/{slug}/pulls/{n}/update-branch")
+        rc, _, err = self._act("api", "-X", "PUT", f"repos/{slug}/pulls/{n}/update-branch")
         if rc:
             raise Stop(f"update-branch {slug}#{n}: {clip(err, 200)}")
 
     def merge(self, slug, n, head=None):
         """--match-head-commit pins the merge to the head CI was judged on (11.1-r1-05). Never
         --admin (D64): GitHub enforces the base's checks and freshness."""
-        rc, _, err = self.gh("pr", "merge", str(n), "-R", slug, "--merge",
+        rc, _, err = self._act("pr", "merge", str(n), "-R", slug, "--merge",
                              *(["--match-head-commit", head] if head else []))
         return rc == 0, clip(err, 200)
 
@@ -1142,8 +1212,24 @@ class GitHub:
         """The reviewer identity's approval (D64), pinned to the judged head `sha`
         (app_lib.approve_pinned): head read before and after posting commit_id=sha; the token
         goes only into gh's env and is scrubbed from any error returned."""
+        key = (slug, n, sha)
+        if key in self.unsure:  # an earlier post's answer was lost: did it land?
+            rc, out, err = self.gh("api", "--paginate", f"repos/{slug}/pulls/{n}/reviews", "--jq",
+                                   f'.[] | select(.state == "APPROVED" and .commit_id == "{sha}" and '
+                                   '.user.type == "Bot") | .id')
+            if rc:
+                raise Stop(f"reviews of {slug}#{n} unreadable after a lost approval: {clip(err, 200)}")
+            if out.strip():
+                return True, ""
+
+        def post(args):
+            self.unsure.add(key)
+            rc, out, err = sh(["gh", *args], env=dict(os.environ, GH_TOKEN=token))
+            err = (err or "").replace(token, "[token]")
+            self._lost((rc, out, err), "approve")
+            return rc, out, err
         return app_lib.approve_pinned(
-            lambda args: sh(["gh", *args], env=dict(os.environ, GH_TOKEN=token)),
+            post,
             lambda: (self.pr_view(slug, n) or {}).get("headRefOid"), slug, n, token, sha,
             body="/ship: CI judged this head; review-only approval (D64)")
 

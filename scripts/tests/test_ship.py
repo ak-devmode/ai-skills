@@ -382,12 +382,11 @@ class Picks(Fixture):
         self.assertNotIn("Merge develop into feature", msg)
         self.assertIn("cherry picked from commit", msg)
 
-    def resolved_pr(self, *later):
+    def resolved_pr(self, *later, lines="".join(f"line {i}\n" for i in range(30))):
         """#2 edits line 5, then merges a develop whose unlisted #3 edited it too: the resolution
         makes the -m 1 diff conflict on staging, where #2's own commits apply."""
         self.repo("svc")
         self.config({"svc": ""})
-        lines = "".join(f"line {i}\n" for i in range(30))
         self.feature("svc", 2, [("a.txt", "line 5\n", "line 5 pr2\n"), ("b.txt", "", "pr2\n"), *later],
                      inner=lambda: self.feature("svc", 3, [("a.txt", "line 5\n", "line 5 rider\n"),
                                                            ("rider.txt", "", "unlisted\n")]),
@@ -411,6 +410,82 @@ class Picks(Fixture):
         self.out.clear()
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 0, self.out)
         self.assertIn("plan staging svc pick -  landed #2", self.out)
+
+    def test_work_done_inside_the_inner_merge_is_never_dropped(self):
+        """A fix typed while resolving the merge is in no commit of the PR: the retry would lose it."""
+        lines = "".join(f"line {i}\n" for i in range(30)).replace("line 20\n", "line 20 fix\n")
+        self.resolved_pr(lines=lines)
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("#2 does not pick cleanly", self.stop())
+        self.assertIn("edits a.txt beyond its conflicts", self.stop())
+        self.assertEqual(self.gh.merges, [])
+
+    def test_a_line_the_author_gave_up_in_the_merge_is_not_revived(self):
+        """Line 5 resolved to develop's side, line 15 combined: #2's own commits would bring its line 5 back."""
+        self.repo("svc")
+        self.config({"svc": ""})
+        lines = "".join(f"line {i}\n" for i in range(30))
+        mid = "".join(f"line {i}\n" for i in range(6, 15))
+        self.feature("svc", 2, [("a.txt", f"line 5\n{mid}line 15\n", f"line 5 pr2\n{mid}line 15 pr2\n"),
+                                ("b.txt", "", "pr2\n")],
+                     inner=lambda: self.feature("svc", 3, [("a.txt", "line 5\n", "line 5 rider\n"),
+                                                           ("a.txt", "line 15\n", "line 15 rider\n")]),
+                     resolve={"a.txt": lines.replace("line 5\n", "line 5 rider\n")
+                              .replace("line 15\n", "line 15 rider + pr2\n")})
+        self.scope("s1", [("svc", 2)])
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("drops the PR's side of a conflict in a.txt", self.stop())
+        self.assertEqual(self.gh.merges, [])
+
+    def test_merge_extras_are_edits_outside_the_conflict_blocks(self):
+        t = tempfile.mkdtemp(dir=self.t)
+        base = [f"line {i}" for i in range(30)]
+
+        def put(name, lines):
+            with open(os.path.join(t, name), "w", encoding="utf-8", errors="surrogateescape") as f:
+                f.write("\n".join(lines) + "\n")
+
+        def at(**kw):
+            return [kw.get(f"l{i}", x) for i, x in enumerate(base)]
+        git(t, "init", "-q", "-b", "a")
+        git(t, "config", "user.email", "t@example.com")
+        git(t, "config", "user.name", "t")
+        put("a.txt", base)
+        put("c.txt", base)
+        git(t, "add", ".")
+        git(t, "commit", "-qm", "base")
+        git(t, "checkout", "-qb", "b")
+        put("a.txt", at(l5="theirs"))
+        git(t, "commit", "-qam", "b")
+        git(t, "checkout", "-q", "a")
+        put("a.txt", at(l5="ours", l25="ours too"))
+        git(t, "commit", "-qam", "a")
+        both = at(l5="both", l25="ours too")
+        edits, drop = "edits %s beyond its conflicts", "drops the PR's side of a conflict in a.txt"
+        cases = (("resolved", {"a.txt": both}, []),
+                 ("took ours", {"a.txt": at(l5="ours", l25="ours too")}, []),
+                 ("took theirs", {"a.txt": at(l5="theirs", l25="ours too")}, [drop]),
+                 ("took neither", {"a.txt": both[:5] + both[6:]}, [drop]),
+                 ("other line", {"a.txt": at(l5="both", l20="fix", l25="ours too")}, [edits % "a.txt"]),
+                 ("dropped a clean edit", {"a.txt": at(l5="both")}, [edits % "a.txt"]),
+                 ("clean file", {"a.txt": both, "c.txt": at(l1="fix")}, [edits % "c.txt"]),
+                 ("not utf-8", {"a.txt": both, "c.txt": at(l1="caf\udce9")}, [edits % "c.txt"]),
+                 ("new file", {"a.txt": both, "new.txt": ["x"]}, [edits % "new.txt"]))
+        for name, files, want in cases:
+            with self.subTest(name):
+                git(t, "checkout", "-q", "--detach", "a")
+                subprocess.run(["git", "-C", t, "merge", "-q", "b"], capture_output=True)
+                for f, lines in files.items():
+                    put(f, lines)
+                git(t, "add", ".")
+                git(t, "commit", "-qm", "merge")
+                self.assertEqual(ship.merge_extras(sl.Git(t), git(t, "rev-parse", "HEAD").strip(), "b"), want)
+
+    def test_prod_prompt_names_a_pr_picked_commit_by_commit(self):
+        self.resolved_pr()
+        self.answer = "yes"
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        self.assertIn("picked commit by commit, merge resolution not carried: svc #2", self.asked[0])
 
     def test_own_commits_that_conflict_too_stop_and_leave_nothing(self):
         self.resolved_pr(("a.txt", "line 5 rider + pr2\n", "line 5 final\n"))
@@ -585,10 +660,11 @@ class Heals(Fixture):
     # 11.2-fix2 item 1: a hotfix the heal would drop is carried down in its own PR
     BLOCK = "".join(f"block {i}\n" for i in range(9))
 
-    def stranded(self, *edits, dev=("block 1\n", "block 1 pr2\n")):
+    def stranded(self, *edits, dev=("block 1\n", "block 1 pr2\n"), own=lambda: None):
         """staging holds a pick of #7 (a new file) plus hotfix `edits` develop never got; develop's
         #8 edits the same file, so `-X ours` drops the hotfix though it applies there alone."""
         m = self.feature("svc", 7, [("n.txt", "", self.BLOCK)])
+        own()
         w = self.src["svc"]
         for lv in ("staging", "main"):
             git(w, "fetch", "-q", "origin")
@@ -600,6 +676,17 @@ class Heals(Fixture):
 
     def downs(self):
         return [p for p in self.gh.prs.values() if "/down-" in p["headRefName"]]
+
+    def test_main_hotfix_and_its_follow_up_reach_develop_through_staging(self):
+        """staging -> develop then sees each hotfix twice, the original and staging's pick of it."""
+        self.stranded(own=lambda: self.hotfix("svc", "staging", "a.txt", "line 20\n", "line 20 stg\n", "stg only"))
+        for i, (old, new) in enumerate((("block 6\n", "block 6 hot\n"), ("block 6 hot\n", "block 6 hotter\n"))):
+            self.hotfix("svc", "main", "n.txt", old, new, f"hot {i}")
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        self.assertEqual({p["baseRefName"] for p in self.downs()}, {"staging", "develop"})
+        for lv in ("staging", "develop"):
+            self.assertIn("block 6 hotter", self.read("svc", lv, "n.txt"))
+        self.assertIn("block 1 pr2", self.read("svc", "develop", "n.txt"))
 
     def test_dropped_hotfix_is_down_picked_in_a_pr_then_healed(self):
         hot, = self.stranded(("block 6\n", "block 6 hot\n"))
@@ -641,6 +728,24 @@ class Heals(Fixture):
                 self.assertEqual(len(self.downs()), 1)
                 self.assertIn("block 6 hot", self.read("svc", "develop", "n.txt"))
                 self.assertEqual(self.steps().count(f"develop svc #{self.downs()[0]['number']} downpick ok"), 1)
+
+    def test_hotfix_landing_after_a_killed_down_pick_push_joins_its_branch(self):
+        self.stranded(("block 6\n", "block 6 hot\n"))
+        real = self.gh.pr_create
+
+        def call(slug, base, head, *a):
+            if "/down-" in head:
+                raise Crash()
+            return real(slug, base, head, *a)
+        self.gh.pr_create = call
+        with self.assertRaises(Crash):
+            self.run_to("main", "s1")
+        self.gh.pr_create = real
+        self.hotfix("svc", "staging", "n.txt", "block 6 hot\n", "block 6 hotter\n", "late")
+        run = os.listdir(os.path.join(self.t, "ship", "runs"))[0]
+        self.assertEqual(self.ship("resume", run), 0, self.out)
+        self.assertEqual(len(self.downs()), 1)
+        self.assertIn("block 6 hotter", self.read("svc", "develop", "n.txt"))
 
     def test_down_pick_of_a_hotfix_amended_on_the_higher_level(self):
         """The lost edit builds on an earlier hotfix commit: the pair is carried, in order."""

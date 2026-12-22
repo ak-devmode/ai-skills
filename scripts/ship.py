@@ -491,7 +491,10 @@ class Engine:
             prev = self.cfg["ladder"][self.cfg["ladder"].index(lv) - 1]
             g.run("merge", "-q", "--no-ff", "-m", f"ship: {prev} -> {lv} whole tip ({self.run_id})", f"origin/{prev}")
         for u in todo:
-            self.emit(lv, repo, u["pr"], "pick", "ok" if pick(g, u, self.cfg, self.plan) else "n/a", ref=u["merge"])
+            got = pick(g, u, self.cfg, self.plan)
+            self.emit(lv, repo, u["pr"], "pick", "ok" if got else "n/a", ref=u["merge"])
+            if got == "own":  # its merge resolution stays behind: the prod prompt says so
+                self.emit(lv, repo, u["pr"], "pick-own", "ok", ref=u["merge"])
         self.check_locks()
         ok, err = g.push(f"HEAD:refs/heads/{head}")
         if not ok:
@@ -607,6 +610,8 @@ class Engine:
         if getattr(self, "_prod_yes", None) == cur:  # in-process only: no file can stand in (11.1-r1-28)
             return
         summary = ", ".join(f"{r} {sorted(p)}" for r, p in sorted(self.plan["intent"]["prs"].items()))
+        own = sorted({" ".join(k.split()[1:3]) for k in self.seen if " pick-own ok@" in k})
+        summary += f"; picked commit by commit, merge resolution not carried: {', '.join(own)}" if own else ""
         ans = self.ask(f"PROD {self.cfg['ladder'][-1]}: scopes {', '.join(self.spec['scopes'])}; PRs {summary}; "
                        f"migrations {self.plan['intent']['migrations'] or 'none'}; intent {cur[:12]}. Type yes: ")
         if ans is None:
@@ -779,25 +784,25 @@ class Engine:
         First the lost commits alone, then with the other hotfixes on their files (a hotfix amended
         or partly reverted later needs its neighbours). A set is taken only when it picks cleanly,
         brings back nothing `hi` has since dropped, and makes the heal lossless; else STOP. A branch
-        already pushed (killed before its PR existed) is reused as it is."""
+        already pushed (killed before its PR existed) is built on, so a later hotfix joins it."""
         rc, head = self.rc(repo), f"ship/{self.run_id}/down-{hi}-{lo}"
         low, high, first = f"origin/{lo}", f"origin/{hi}", f"origin/{self.cfg['ladder'][0]}"
-        if not g.tip(f"origin/{head}"):
-            why = None
-            for shas in down_sets(g, low, high, first, [c for c, _ in lost]):
-                g.run("checkout", "-q", "-B", head, low)
-                bad = down_pick(g, shas, low, high)
-                if not bad:
-                    tip = g.tip("HEAD")
-                    g.run("checkout", "-q", "--detach", "HEAD")
-                    left = self.heal_merge(g, hi, lo, repo)
-                    if not left:
-                        break
-                    bad = f"still leaves {left[0][0][:10]} dropped"
-                why = why or bad
-            else:
-                raise Stop(f"{repo}: {lost_reason(g, lost)}, and its down-pick onto {lo} {why} — merge that edge "
-                           "by hand, then resume")
+        base, why = f"origin/{head}" if g.tip(f"origin/{head}") else low, []
+        for shas in down_sets(g, low, high, first, [c for c, _ in lost]):
+            g.run("checkout", "-q", "-B", head, base)
+            bad = down_pick(g, shas, low, high)
+            if not bad:
+                tip = g.tip("HEAD")
+                g.run("checkout", "-q", "--detach", "HEAD")
+                left = self.heal_merge(g, hi, lo, repo)
+                if not left:
+                    break
+                bad = f"still leaves {left[0][0][:10]} dropped"
+            why += [bad] if bad not in why else []
+        else:
+            raise Stop(f"{repo}: {lost_reason(g, lost)}, and its down-pick onto {lo} {'; with its neighbours: '.join(why)}"
+                       " — merge that edge by hand, then resume")
+        if tip != g.tip(base) or base == low:
             self.journal(event="downpick", repo=repo, level=lo, source=hi, commits=shas, head=tip)
             self.check_locks()
             ok, err = g.push(f"{tip}:refs/heads/{head}")
@@ -869,7 +874,8 @@ def landed_state(g, u, target):
 
 
 def pick(g, u, cfg, plan):
-    """One `cherry-pick -m 1 --no-commit` of the PR's merge commit + a composed message (D36)."""
+    """One `cherry-pick -m 1 --no-commit` of the PR's merge commit + a composed message (D36).
+    True, "own" when only its own commits picked (pick_own), False when HEAD already holds it."""
     m = u["merge"]
     parents = g.run("rev-list", "--parents", "-n1", m).split()[1:]
     p = g.run("cherry-pick", "--no-commit", *(["-m", "1"] if len(parents) > 1 else []), m, check=False)
@@ -878,9 +884,9 @@ def pick(g, u, cfg, plan):
         g.run("reset", "-q", "--hard", "HEAD")
         g.run("cherry-pick", "--quit", check=False)
         done = pick_own(g, u) if len(parents) > 1 else None
-        if done is not None:
+        if done in ("own", False):
             return done
-        raise Stop(prereq_reason(g, u, files, cfg, plan))
+        raise Stop(prereq_reason(g, u, files, cfg, plan) + (f"; {done}" if done else ""))
     if g.ok("diff", "--cached", "--quiet"):
         return False
     subs = (g.run("log", "--no-merges", "--format=%s", f"{m}^1..{m}^2").splitlines() if len(parents) > 1
@@ -911,11 +917,16 @@ def pick_own(g, u):
     into its branch carries that merge's resolution in its -m 1 diff, which can conflict where the
     PR's own commits apply. Picks exactly those (M^1..M^2 without merges, so never a rider) in
     order, -x each; the last also names M, so the PR reads as landed, and counts the edits of M
-    left behind (the resolution's). None, HEAD untouched, when no such merge exists or one conflicts."""
+    left behind (the resolution's). "own", or False when HEAD already holds them. HEAD untouched:
+    None when no such merge exists or a commit conflicts, else why not (work typed into a merge)."""
     m, start = u["merge"], g.tip("HEAD")
     inner = g.run("rev-list", "--first-parent", "--merges", f"{m}^1..{m}^2").split()
     if not any(g.ok("merge-base", "--is-ancestor", f"{i}^2", f"{m}^1") for i in inner):
         return None
+    for i in g.run("rev-list", "--merges", f"{m}^1..{m}^2").split():
+        extra = merge_extras(g, i, f"{m}^1")
+        if extra:
+            return f"its own commits alone are not its work: its merge {i[:10]} {', '.join(extra)}"
     for c in g.run("rev-list", "--reverse", "--topo-order", "--no-merges", f"{m}^1..{m}^2").split():
         if isinstance(cherry(g, c), str):
             g.run("reset", "-q", "--hard", start)
@@ -929,7 +940,56 @@ def pick_own(g, u):
     g.run("commit", "-q", "--amend", "--no-verify", "-m", g.run("log", "-1", "--format=%B") +
           f"\n\n{u['title']} (#{u['pr']}): picked commit by commit, its merge conflicts here; {len(ke[1])} edit(s) "
           f"of its source-branch merge resolution not carried\n\n(cherry picked from commit {m})\n")
-    return True
+    return "own"
+
+
+def merge_extras(g, mc, source):
+    """What merge `mc` holds that the PR's own commits do not say, one phrase per file; [] when it only
+    combined its conflicts. `git merge-tree` redoes the merge: every hunk from that tree to mc's must
+    lie inside a conflict block, and no block may settle on nothing or on one side alone when the
+    side given up is the PR's (not on `source`, its base) — its commits would bring that back.
+    Anything not provably a resolution (binary, mode, modify/delete, octopus) counts as an edit."""
+    if g.ok("rev-parse", "-q", "--verify", f"{mc}^3"):
+        return ["is an octopus merge"]
+    p = g.run("-c", "merge.conflictStyle=merge", "merge-tree", "--write-tree", f"{mc}^1", f"{mc}^2", check=False)
+    if p.returncode not in (0, 1) or not p.stdout.split():
+        raise Stop(f"git merge-tree --write-tree failed on {mc[:10]} (needs git >= 2.38): "
+                   f"{sl.clip(p.stderr or p.stdout, 160)}")
+    ours, theirs = (not g.ok("merge-base", "--is-ancestor", f"{mc}^{n}", source) for n in (1, 2))  # the PR's?
+    auto, out = p.stdout.split()[0], []
+    for f in filter(None, g.run("diff", "--no-renames", "--name-only", "-z", auto, mc).split("\0")):
+        try:
+            old = g.run("show", f"{auto}:{f}", check=False).stdout.split("\n")
+            diff = g.run("diff", "--no-renames", "--no-ext-diff", "--no-color", "-U0", auto, mc, "--", f":(literal){f}")
+        except UnicodeDecodeError:
+            out.append(f"edits {f} beyond its conflicts")
+            continue
+        blocks, start, mid = [], None, None  # 1-based lines of <<<<<<<, =======, >>>>>>>
+        for n, ln in enumerate(old, 1):
+            if ln.startswith("<<<<<<< "):
+                start, mid = n, None
+            elif ln == "=======" and start:
+                mid = mid or n
+            elif ln.startswith(">>>>>>> ") and mid:
+                blocks.append((start, mid, n))
+                start = mid = None
+        gone, added, inside = set(), {}, []
+        for h in re.split(r"^(?=@@ -)", diff, flags=re.M)[1:]:
+            at, count = re.match(r"@@ -(\d+)(?:,(\d+))? ", h).groups()
+            at, count = int(at), int(count or 1)
+            gone |= set(range(at, at + count))
+            added[at] = [x[1:] for x in h.split("\n")[1:] if x.startswith("+")]
+            inside.append(any(s <= at and at + max(count, 1) - 1 <= e for s, _, e in blocks))
+        if not inside or not all(inside):
+            out.append(f"edits {f} beyond its conflicts")
+            continue
+        for s, m, e in blocks:
+            got = [x for n in range(s, e + 1) for x in ([] if n in gone else [old[n - 1]]) + added.get(n, [])]
+            one, two = old[s:m - 1], old[m:e - 1]
+            if ours and one != got and got in (two, []) or theirs and two != got and got in (one, []):
+                out.append(f"drops the PR's side of a conflict in {f}")
+                break
+    return out
 
 
 def prereq_reason(g, u, files, cfg, plan):
@@ -985,21 +1045,32 @@ def carried(g, rng):
 def down_sets(g, lower, higher, first, lost):
     """The commit sets a down-pick tries, oldest commit first: the lost ones, then those plus
     every other hotfix on `higher` touching their files. A commit that a lost merge's own
-    `-m 1` pick already brings is left out, so nothing is picked twice."""
+    `-m 1` pick already brings is left out, so nothing is picked twice; so is an original whose
+    pick is on `higher` too (an upper edge's down-pick): the pick, made to fit there, stands in."""
     order = g.run("rev-list", "--reverse", "--topo-order", f"{lower}..{higher}").split()
+    stand = {src: c for c in order for src in sl.PICKED.findall(g.run("log", "-1", "--format=%B", c))}
+
+    def last(c):
+        while c in stand:
+            c = stand[c]
+        return c
     files = {f for c in lost for f in files_of(g, c)}
     wide = set(lost) | {c for c in hotfixes(g, lower, higher, first) if files & set(files_of(g, c))}
     within = {x for c in lost if g.ok("rev-parse", "-q", "--verify", f"{c}^2")
               for x in g.run("rev-list", f"{c}^1..{c}^2").split()}
-    sets = [[c for c in order if c in s and c not in within] for s in (set(lost), wide)]
+    sets = [[c for c in order if c in s and c not in within] for s in ({last(c) for c in lost}, set(map(last, wide)))]
     return sets[:1] if sets[0] == sets[1] else sets
 
 
 def down_pick(g, shas, lower, higher):
-    """`cherry-pick -x` each commit onto HEAD (merges `-m 1`), one already there skipped. None when
+    """`cherry-pick -x` each commit onto HEAD (merges `-m 1`), one already there skipped (by its
+    trailer, or an empty pick). None when
     the result holds; else why not: a conflict (commit and files), or an edit `higher` no longer
     has and `lower` never had, which the heal would then keep forever."""
+    there = set(sl.PICKED.findall(g.run("log", "--format=%B", f"{lower}..HEAD")))
     for c in shas:
+        if c in there:
+            continue
         got = cherry(g, c, *(["-m", "1"] if g.ok("rev-parse", "-q", "--verify", f"{c}^2") else []))
         if isinstance(got, str):
             return f"conflicts in {got} (picking {c[:10]}, {subject(g, c)})"

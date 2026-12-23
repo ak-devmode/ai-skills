@@ -69,3 +69,19 @@ round. Still raise it: a check that cannot fail is worth fixing. But `/verify`'s
 check quality, and a review round spent on the gate is a round not spent on the work.
 `record` enforces the cap, and also treats a finish table, ledger, progress, scope or plan
 document as scaffolding whatever `target` says.
+
+## 8. A new path into existing logic: re-test the old path, by its outcome
+
+When the range adds a branch, guard, lookup or early return inside logic that existing
+callers already run (a shared hot path: create, save, sign-off, session, billing), the
+OLD path is part of the change. Require a test of the old path that asserts what it
+produces at the far end (the row, membership, document or event it creates), not only
+that it returns without error, and running the new code's real query, not a stub of it.
+Missing → `blocking`. Ask too: when the new code fails, what happens to every caller
+that never needed it? A "must not fail the caller" fallback turns that into a silent
+outage, so the outcome assertion is the only thing that sees it.
+
+WellMed 247.1 (2026-12-22): a historic-visit guard added to the session path every live
+visit takes used a stubbed-only query that hit the wrong schema; the fallback opened no
+session for any live visit on Padma prod for 15 hours. Twelve review rounds read only
+the new historic path.

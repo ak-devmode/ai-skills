@@ -1,6 +1,7 @@
 ---
 name: plan
-version: 3.17.0
+version: 3.18.0
+effort: high
 description: |
   Execute tasks from a structured plan document step by step, logging progress and
   stopping at human checkpoints. Plan files follow the naming convention *-PLAN.md

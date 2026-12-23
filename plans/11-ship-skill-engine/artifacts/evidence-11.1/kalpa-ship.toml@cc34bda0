@@ -1,0 +1,270 @@
+# ship.toml — /ship config (scope 11). Written by `ship.py init`; hand edits survive:
+# init adds what the live repos show and never removes a gate or a tier (D43).
+ladder = ["develop", "staging", "main"]
+flake_signatures = []
+report_checks = []
+tiers = [["wellmed-infrastructure"], ["wellmed-assistant", "wellmed-bpjs", "wellmed-cashier", "wellmed-catalog", "wellmed-consultation", "wellmed-finance", "wellmed-hq", "wellmed-lab", "wellmed-pharmacy", "wellmed-radiology", "wellmed-satu-sehat", "wellmed-supply-chain"], ["wellmed-backbone"], ["wellmed-gateway-go"], ["wellmed-fe", "wellmed-hq-fe"]]
+plans = "plans"
+lock_hours = 12
+poll_seconds = 30
+max_wait_minutes = 90
+push_timeout = 120
+go_module_prefix = "github.com/kalpa-health/"
+project = "kalpa"
+gh_account = "ak-devmode"
+
+[reviewer]
+
+[repos.wellmed-assistant]
+path = "../wellmed-assistant"
+slug = "kalpa-health/wellmed-assistant"
+cd_workflow = ".github/workflows/cd.yml"
+module = "github.com/kalpa-health/wellmed-assistant"
+
+[repos.wellmed-assistant.levels.develop]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-assistant.levels.staging]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-assistant.levels.main]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-backbone]
+path = "../wellmed-backbone"
+slug = "kalpa-health/wellmed-backbone"
+cd_workflow = ".github/workflows/cd.yml"
+module = "github.com/kalpa-health/wellmed-backbone"
+
+[repos.wellmed-backbone.levels.develop]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-backbone.levels.staging]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-backbone.levels.main]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-bpjs]
+path = "../wellmed-bpjs"
+slug = "kalpa-health/wellmed-bpjs"
+cd_workflow = ".github/workflows/cd.yml"
+module = "github.com/kalpa-health/wellmed-bpjs"
+
+[repos.wellmed-bpjs.levels.develop]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-bpjs.levels.staging]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-bpjs.levels.main]
+cd_workflow = "none"
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-cashier]
+path = "../wellmed-cashier"
+slug = "kalpa-health/wellmed-cashier"
+cd_workflow = ".github/workflows/cd.yml"
+module = "github.com/kalpa-health/wellmed-cashier"
+
+[repos.wellmed-cashier.levels.develop]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-cashier.levels.staging]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-cashier.levels.main]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-catalog]
+path = "../wellmed-catalog"
+slug = "kalpa-health/wellmed-catalog"
+cd_workflow = ".github/workflows/cd.yml"
+module = "github.com/kalpa-health/wellmed-catalog"
+
+[repos.wellmed-catalog.levels.develop]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-catalog.levels.staging]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-catalog.levels.main]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-consultation]
+path = "../wellmed-consultation"
+slug = "kalpa-health/wellmed-consultation"
+cd_workflow = ".github/workflows/cd.yml"
+module = "github.com/kalpa-health/wellmed-consultation"
+
+[repos.wellmed-consultation.levels.develop]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-consultation.levels.staging]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-consultation.levels.main]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-fe]
+path = "../wellmed-fe"
+slug = "kalpa-health/wellmed-fe"
+cd_workflow = ".github/workflows/deploy-dev.yml"
+
+[repos.wellmed-fe.levels.develop]
+gating = ["ci / Build", "ci / Lint", "ci / Unit Test"]
+
+[repos.wellmed-fe.levels.staging]
+gating = ["ci / Build", "ci / Lint", "ci / Unit Test"]
+cd_workflow = ".github/workflows/deploy-staging.yml"
+
+[repos.wellmed-fe.levels.main]
+gating = ["ci / Build", "ci / Lint", "ci / Unit Test"]
+cd_workflow = ".github/workflows/deploy-production.yml"
+
+[repos.wellmed-finance]
+path = "../wellmed-finance"
+slug = "kalpa-health/wellmed-finance"
+cd_workflow = ".github/workflows/cd.yml"
+module = "github.com/kalpa-health/wellmed-finance"
+
+[repos.wellmed-finance.levels.develop]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-finance.levels.staging]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-finance.levels.main]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-gateway-go]
+path = "../wellmed-gateway-go"
+slug = "kalpa-health/wellmed-gateway-go"
+cd_workflow = ".github/workflows/cd.yml"
+module = "github.com/kalpa-health/wellmed-gateway-go"
+
+[repos.wellmed-gateway-go.levels.develop]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-gateway-go.levels.staging]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-gateway-go.levels.main]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-hq]
+path = "../wellmed-hq"
+slug = "kalpa-health/wellmed-hq"
+cd_workflow = ".github/workflows/cd-dev.yml"
+module = "github.com/kalpa-health/wellmed-hq"
+
+[repos.wellmed-hq.levels.develop]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-hq.levels.staging]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+cd_workflow = ".github/workflows/cd-staging.yml"
+
+[repos.wellmed-hq.levels.main]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+cd_workflow = ".github/workflows/cd-prod.yml"
+
+[repos.wellmed-hq-fe]
+path = "../wellmed-hq-fe"
+slug = "kalpa-health/wellmed-hq-fe"
+cd_workflow = ".github/workflows/deploy-production.yml"
+
+[repos.wellmed-hq-fe.levels.develop]
+cd_workflow = "none"
+gating = []
+
+[repos.wellmed-hq-fe.levels.main]
+gating = []
+
+[repos.wellmed-infrastructure]
+path = "../wellmed-infrastructure"
+slug = "kalpa-health/wellmed-infrastructure"
+modules = ["github.com/kalpa-health/wellmed-infrastructure/go", "github.com/kalpa-health/wellmed-infrastructure/go-sdk", "pgbgate"]
+
+[repos.wellmed-infrastructure.levels.develop]
+cd_workflow = "none"
+gating = ["Terraform fmt, validate, module tests"]
+
+[repos.wellmed-infrastructure.levels.main]
+cd_workflow = "none"
+gating = ["Terraform fmt, validate, module tests"]
+
+[repos.wellmed-lab]
+path = "../wellmed-lab"
+slug = "kalpa-health/wellmed-lab"
+cd_workflow = ".github/workflows/cd.yml"
+module = "github.com/kalpa-health/wellmed-lab"
+
+[repos.wellmed-lab.levels.develop]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-lab.levels.staging]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-lab.levels.main]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-pharmacy]
+path = "../wellmed-pharmacy"
+slug = "kalpa-health/wellmed-pharmacy"
+cd_workflow = ".github/workflows/cd.yml"
+module = "github.com/kalpa-health/wellmed-pharmacy"
+
+[repos.wellmed-pharmacy.levels.develop]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-pharmacy.levels.staging]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-pharmacy.levels.main]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-radiology]
+path = "../wellmed-radiology"
+slug = "kalpa-health/wellmed-radiology"
+cd_workflow = ".github/workflows/cd.yml"
+module = "github.com/kalpa-health/wellmed-radiology"
+
+[repos.wellmed-radiology.levels.develop]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-radiology.levels.staging]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-radiology.levels.main]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-satu-sehat]
+path = "../wellmed-satu-sehat"
+slug = "kalpa-health/wellmed-satu-sehat"
+cd_workflow = ".github/workflows/cd.yml"
+module = "github.com/kalpa-health/wellmed-satu-sehat"
+
+[repos.wellmed-satu-sehat.levels.develop]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-satu-sehat.levels.staging]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-satu-sehat.levels.main]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-supply-chain]
+path = "../wellmed-supply-chain"
+slug = "kalpa-health/wellmed-supply-chain"
+cd_workflow = ".github/workflows/cd.yml"
+module = "github.com/kalpa-health/wellmed-supply-chain"
+
+[repos.wellmed-supply-chain.levels.develop]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-supply-chain.levels.staging]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]
+
+[repos.wellmed-supply-chain.levels.main]
+gating = ["ci / Lint", "ci / Unit Test", "ci / govulncheck", "gitleaks / Gitleaks"]

@@ -1,0 +1,220 @@
+---
+name: promote
+version: 0.5.0
+description: |
+  Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
+  heal the ladder back down, and prove every deploy on the serving colour. The engine
+  (`scripts/ship.py`) does all of it; this skill sets it up, launches it in a visible herdr
+  pane, relays its one-line events, and diagnoses any STOP. Named promote because Claude Code
+  reserves /ship as a built-in.
+
+  Use when asked to "promote scope 11", "ship these scopes to staging", "promote to prod",
+  "/promote", "resume the promotion", or "set up ship.toml". Not for feature -> develop
+  merges on their own (driver-merge) or a single hotfix.
+allowed-tools:
+  - Bash
+  - Read
+  - Grep
+---
+
+# /promote — scope promotion through the ship engine
+
+## 1. What the engine owns
+
+`scripts/ship.py` is the whole promotion: a reconcile loop that observes git, the PRs and
+the serving host, then takes one action at a time. Never re-implement a step here — no hand
+cherry-picks, no `gh pr merge`, no deploy checks by eye. Every decision (what to pick, when
+CI is green, when the reviewer identity approves, whether a deploy is proven, whether a heal drops a
+hotfix) is the engine's, and its STOP reason is the diagnosis to start from. The engine's
+staging and main merges never take `--admin` (D64): a review-only GitHub App approves the head
+it judged, and GitHub enforces the checks and freshness. The develop merges before it (§3.2)
+are driver-merge's, under driver-merge's own rules — and since Alex 74 A (2026-12-20,
+superseding 68 A) they take no `--admin` either wherever the App is installed for the repo's
+owner: driver-merge has the same App approve the judged head, updates the branch when develop
+moved, re-waits the required checks and merges without `--admin`. Only an owner without the App
+(ak-devmode personal repos) keeps driver-merge's narrow `--admin` case.
+
+Prod is gated in the engine, not here: before any `main` merge it asks for `yes` on its own
+TTY, bound to the plan's intent hash (scopes, PRs, repos, migrations). The main leg is Alex's
+to launch (§3.3, Alex 72): this skill hands him the one `run … --to main` line and never runs
+it, resumes it or types into its pane through its own tools. Never answer the prompt for
+Alex, never pipe `yes` into it, never run `run` headless.
+
+## 2. Setup — once per project
+
+2.1 The project's docs repo holds `ship.toml` (Kalpa: `kalpa-docs/ship.toml`, PMG:
+`pmg-docs/ship.toml`). If it is missing or the repos changed, write or heal it:
+
+```
+python3 ~/Projects/ai-skills/scripts/ship.py init --docs <docs-repo> --project <name> <repo-path>...
+```
+
+`init` reports each drift as a `drift …` line and never removes a gating check or a tier.
+`--check` reports without writing. Show Alex the drift lines; a new gating list or tier is his
+to approve before the first run.
+
+2.2 Each scope's `progress.md` needs its PR block (written by `/plan` through
+`ship.py prblock add`). A scope without one STOPs with candidate `prblock add` commands —
+show them, let Alex confirm which PRs belong, then run the confirmed ones.
+
+2.3 The reviewer identity is the `promote` GitHub App, installed on each org. Its metadata is
+`~/.config/promote/app.json` (`app_id`, `slug`, `owner`); its private key is in the macOS
+keychain (service `promote-github-app`, account `promote`) or `~/.config/promote/app.pem` mode
+600 on Linux. The engine mints a short-lived, one-repo installation token in memory; never
+print, copy or log the key or a token. Missing config is a STOP — a setup step for Alex, never
+a reason to merge another way.
+
+## 3. Run
+
+3.1 Plan first, inline — it is read-only:
+
+```
+python3 ~/Projects/ai-skills/scripts/ship.py plan --config <docs>/ship.toml --to <staging|main> <scope>...
+```
+
+Relay the `plan …` lines: picks and already-landed PRs per level and repo, tiers, the intent
+hash, migrations. A plan STOP (prerequisite closure, partial landing, tier/go.mod mismatch,
+locked branch, held lock) is diagnosed per §4 before anything runs.
+
+3.2 Merge the source PRs into develop with the driver-merge CLI, from THIS pane, as `/plan`
+does for each unit (D43, Alex 67/68). The engine never merges a source PR: it STOPs on a
+PR-block row whose PR is still OPEN.
+
+- [ ] **Be the driver.** If this session is not yet the registered driver, register it per
+      `/plan` §5.8.2 (`dispatch-log.py --scope <scope> --status driver --pane "$HERDR_PANE_ID"`).
+      Exit 3 is a STOP: tell Alex what it said; a lane, helper or review pane never merges.
+- [ ] **One call per OPEN source PR.** The open ones are the `plan develop <repo> #<pr> needs
+      its develop merge` lines from §3.1; the unit is that row's in `ship.py prblock show
+      <scope>/progress.md`; `<primary>` is the repo's EFFECTIVE absolute path, never the raw ship.toml value (init writes it relative to
+      the docs folder and `~/.config/ship/local.toml` overrides it per machine — 11.1-r8-01):
+      `python3 -c "import sys; sys.path.insert(0, '$HOME/Projects/ai-skills/scripts'); import ship; print(ship.load_config('<config>')['repos']['<repo>']['path'])"`.
+- [ ] **`--repo` is a checkout AT THE PR HEAD, never `<primary>` as such.** driver-merge's
+      verdict gate refuses a checkout whose HEAD is not the PR head, and `<primary>` normally
+      sits on develop (11.1-r7-02). Read the head:
+      `gh pr view <n> --repo <owner/name> --json headRefName,headRefOid`. Then pick, in order:
+  1. **The PR's own worktree.** In `git -C <primary> worktree list --porcelain`, the block
+     whose `branch` is `refs/heads/<headRefName>` AND whose `HEAD` is `<headRefOid>`, with an
+     empty `git -C <that path> status --porcelain`. Use its absolute path as printed. A
+     worktree on the branch at another commit, or dirty, is someone's lane: never move it —
+     fall to 2.
+  2. **A temporary worktree at the head**, removed after the call whatever it returned:
+     `git -C <primary> fetch origin pull/<n>/head`, confirm `git -C <primary> rev-parse
+     FETCH_HEAD` is `<headRefOid>`, then `git -C <primary> worktree add --detach <tmp>
+     <headRefOid>` with `<tmp>` a fresh absolute path under `mktemp -d`; afterwards
+     `git -C <primary> worktree remove --force <tmp>`.
+  3. **Neither** (no matching worktree, and the fetch, the SHA check or `worktree add` fails)
+     → STOP: `#<n> (<repo>): no checkout at <headRefOid[:12]> and none could be made — <the
+     error>`. Do not merge it, do not launch the run.
+
+      Every call pins the outbox to `<primary>`, so a packet or `merged` event outlives a
+      removed worktree (the 11.1-r6-02 loss):
+
+```
+PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <checkout at the PR head> --pr <n> --scope <scope folder> --unit <unit> --driver --method merge --handoff
+```
+
+- [ ] **A refusal follows its `next:` line** — driver-merge classifies it; never re-judge it from
+      the `[FAIL]` text. Handle the other open PRs meanwhile; launch no run until all are merged.
+  - `next: ship` → §3.2.1.
+  - `next: wait` → checks still running: re-run the call every 5 min; after 90 min it is `alex`.
+  - `next: review` → the head has commits no review saw (a /ship fix is one). Run `/review` for
+    the unit at the PR head, and `/verify` if the verdict gate then asks for it; retry the call.
+  - `next: alex` (or no `next:` line) → STOP: quote the `[FAIL]` lines and the `NOT MERGED` /
+    `PACKET` line to Alex.
+- [ ] **Never work around driver-merge's rules** (the App approval, and the narrow `--admin`
+      case where no App is installed). A refusal naming the App config is a setup step for
+      Alex, never a reason to merge by hand with `--admin`.
+- [ ] **All merged** (re-run §3.1: no `plan develop … needs its develop merge` line) → §3.3.
+
+3.2.1 **Hand a red PR to the built-in `/ship`** (Alex 69), one visible pane per PR. /ship fixes
+and pushes the PR branch; it never merges. Alex types one line per PR: Claude Code starts a watch
+only from a line a person types, so never send `/ship` into a pane yourself (`pane run`,
+`send-text`, a startup prompt, `claude -p`).
+
+- [ ] **A worktree on the PR's branch**, not a detached one: §3.2's option 1, else
+      `git -C <primary> fetch origin <headRefName>`, then `git -C <primary> worktree add <tmp>
+      <headRefName>` (never `-B`, which would drop unpushed work). Its HEAD must be `<headRefOid>`;
+      if not, or if git refuses, STOP.
+- [ ] **Open the pane:** `python3 ~/Projects/ai-skills/scripts/ship-handoff.py open --config
+      <config> --repo <repo> --pr <n> --worktree <dir>`. It writes the repo's checks, trunks and
+      limits from ship.toml to the checkout's `.claude/skills/steward/SKILL.md` (which /ship reads)
+      and starts Claude there in auto mode. Exit 3 is a STOP, including a third handoff of one PR.
+- [ ] **Give Alex the lines in one block**, one per PR: `<repo> #<n>: pane <id>, type /ship <n>`.
+- [ ] **Wait** as a background command: `python3 ~/Projects/ai-skills/scripts/ship-handoff.py wait
+      --pane <id> --worktree <dir> --pr <n> --scope <scope folder> --unit <unit>`. Its last line is
+      `result: …`: `merge` → retry §3.2's call with `--repo <dir>`; `review` → as `next: review`,
+      then retry; `alex`, `gave-up` or `timeout` → STOP, quoting the line.
+- [ ] **After the merge**, close the pane (`herdr pane close <id>`), then remove `<tmp>` if you made
+      it, without `--force`: a refusal means unpushed work, so tell Alex. A merge ends the watch.
+
+3.3 Launch the run in a visible pane. **`--to staging`** runs as below. **`--to main`** runs
+the staging leg first exactly as below (`--to staging`, to `DONE`), then the main leg is
+Alex's (Alex 72): open the helper pane, print the one line for him to type there himself,
+and stop driving —
+
+```
+python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to main <scope>...
+```
+
+— never through `herdr pane run`, `send-keys` or this skill's Bash tool. Its TTY intent-hash
+`yes` is the prod gate. Reading that pane to relay events (§3.4) is fine; writing to it is not.
+The staging leg:
+
+```
+PANE=$(~/Projects/ai-skills/scripts/herdr-pane.sh helper)
+herdr pane run "$PANE" "python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to staging <scope>..."
+herdr pane wait-output "$PANE" --regex '^(DONE|STOP)[ :]|^Traceback' --timeout 7200000
+herdr pane read "$PANE" --lines 60
+```
+
+Flags: `--fast` drops the per-tier deploy waits; `--whole-tip` promotes the lower branch's
+whole tip instead of picks. Pass them only when Alex asks.
+
+3.4 Relay the engine's event lines as they are, one per step:
+`<env> <repo> #<pr> <step> ok|fail|n/a` (steps: pick, pick-own, ci, rerun, update, approve, merge, cd, deploy,
+backmerge, downpick, script). `pick-own` = a source PR picked as its own commits after its `-m 1`
+pick conflicted; `downpick` = a hotfix the heal would drop, cherry-picked down in its own PR first. Do not summarise them into prose. When the prod prompt appears, tell Alex
+to answer it in pane `$PANE`, then wait again.
+
+3.5 Resume is the same command shape: `ship.py resume <run>` in the same pane. The engine
+re-observes the world, so a resume after a crash or a STOP never repeats a done action. A
+stopped run holds no repo lock: other runs may use its repos, and resume takes the locks again
+or STOPs naming the new holder. A `--to main` run is resumed the same way it was launched: hand Alex the `resume` line.
+
+## 4. Diagnose a STOP
+
+Quote the STOP line, name the cause in one sentence, and give the one fix. The usual ones:
+
+| STOP says | Fix |
+|---|---|
+| `it needs #N … add scope S` / `requires <module> <ver>, not on …` (go.mod) | Add the named scope to the run, or ship it first |
+| `tiers in ship.toml disagree with go.mod` | Fix `tiers` in ship.toml, then re-plan |
+| `has no PR block` | Run the printed `ship.py prblock add` lines (Alex confirms the PRs), then re-plan |
+| `not merged into develop — merge it with driver-merge (promote SKILL §3) first` | Run §3.2's driver-merge loop from the driver pane, then resume |
+| driver-merge `the gate's checkout … is at …, not the PR head` | `--repo` was not at the PR head; re-pick it per §3.2 |
+| driver-merge `NOT MERGED` (§3.2) | Follow its `next:` line per §3.2: `ship` goes to §3.2.1, only `alex` (with its `PACKET`) goes to Alex |
+| `ship-handoff: refused` / `result: alex\|gave-up\|timeout` (§3.2.1) | /ship could not take or finish the PR; quote the line to Alex, then re-run §3.2 once he answers |
+| `no reviewer identity` / `not installed on <org>` / `must be mode 600` | §2.3 setup is incomplete — Alex's step; never work around it |
+| `needs Alex's yes on the engine's TTY` | Hand Alex the `--to main` line to run himself in a pane (§3.3) |
+| `prod merge declined` | Alex said no; nothing more to do unless Alex re-runs |
+| `… still pending after N min` | Check what is pending (CI, CD, mergeability, host); resume once it moves |
+| `deploy not proven within N min` | The host never showed the merge serving; check CD and the host, then resume |
+| `lock state unreadable` / `rulesets unreadable` / `required checks not fully readable` | gh access or an unmodelled ruleset; fix access or the ruleset model — never pass a guess |
+| `the lock on <repo> did not release` | Run the printed `ship.py unlock … --force <repo>` (this run's own lock) |
+| `another ship.py process is driving this run` | Let the other process finish, or stop it first |
+| `CD workflow push trigger unreadable` / `cd_workflow … not readable` | Fix the workflow shape or `cd_workflow` in ship.toml |
+| `merge-tree … failed` | Install git >= 2.38 on this machine, then resume |
+| `Traceback` (no STOP line) | An engine bug: quote the last frames to Alex; do not resume blind |
+| `partly on <level>` | A PR landed by hand in part; Alex resolves the diff, then resume |
+| `… and its down-pick onto <level> …` / `even after down-pick #N` | The hotfix conflicts on the lower level: land it there by hand (a PR keeping the hotfix), then resume |
+| `down-pick PR #N was closed by hand` | Reopen it or land the hotfix by hand, then resume |
+| `gating check(s) failed` | Read the failed run's log; fix on develop, re-plan |
+| `lacks ruleset-required …` | Re-run `ship.py init` and approve the grown gating list |
+| `locked by run …` | Wait, resume it on its host, or `ship.py unlock --config … --force` (Alex's call) |
+| `push … hung` | Unlock the 1Password SSH agent, then resume |
+| `gh is logged in as …` | `gh auth switch -u <account>`, then resume |
+| `deploy not proven: … rollback` | The host did not take the merge; check CD and the host before resuming |
+| `intent … changed` | The scopes' PRs changed since the plan; re-plan and confirm again |
+
+Never break a lock, edit a branch, or re-run with different flags to get past a STOP without
+Alex saying so.

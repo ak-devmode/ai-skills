@@ -1,0 +1,106 @@
+{
+  "verdicts": [
+    {
+      "check_id": "p1-names-resolve",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "Independently reran the scanner on the specified range: all four references resolve."
+    },
+    {
+      "check_id": "p1-scope-deliverables",
+      "verdict": "fail",
+      "rung_reached": 4,
+      "reason": "Read-only probes confirmed that the documented source command selects squash and the updated-head guard accepts unchecked content within a base-modified file."
+    },
+    {
+      "check_id": "p1-no-overbuild",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "The engine, adapters, shared rules reader and App helper follow the scoped responsibilities and recorded decisions."
+    },
+    {
+      "check_id": "ship-unit-tests",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "The HEAD-pinned runner reports 180 tests and 273 subtests passing. Inspected fixtures exercise the listed histories, guards, recovery, locks and convergence cases."
+    },
+    {
+      "check_id": "ship-one-line-output",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "The passing test executes through main and checks event formatting and duplicate suppression. The additional n/a status is explicitly required by the scope."
+    },
+    {
+      "check_id": "prod-gate-token",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "Passing tests cover missing TTY confirmation, refusal, changed intent during confirmation and changed intent before merging. Code rechecks intent at both boundaries."
+    },
+    {
+      "check_id": "pr-block-roundtrip",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "Passing tests exercise CLI additions, escaped titles, parsing, idempotency and engine updates at level boundaries."
+    },
+    {
+      "check_id": "ship-skill-lint",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "Independently reran the skill linter: zero issues or notes."
+    },
+    {
+      "check_id": "init-configs-approved",
+      "verdict": "fail",
+      "rung_reached": 4,
+      "reason": "Both bundled configs match their cited git objects, and approval is recorded. However, the Kalpa config lacks required deployment-proof configuration; its real Host adapter immediately refuses staging."
+    },
+    {
+      "check_id": "deploy-proof-serving-colour",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "The pinned runner and inspected implementation support the configured proof contract, including every upstream, loaded workers, health, completion records and immediate refusal of missing records."
+    }
+  ],
+  "findings": [
+    {
+      "check_id": "p1-scope-deliverables",
+      "lens": "conformance",
+      "severity": "high",
+      "where": "scripts/driver-merge.py:772",
+      "text": "update_result compares filenames, not merge content. A read-only probe supplied parents [judged, base] and an additional CI-definition edit inside a file also changed by base; it returned true. app_clear can therefore adopt an unchecked replacement head without rerunning review, floor or CI-definition gates. This does not establish that the head is update-branch's own result."
+    },
+    {
+      "check_id": "p1-scope-deliverables",
+      "lens": "conformance",
+      "severity": "high",
+      "where": "promote/SKILL.md:113; scripts/driver-merge.py:895",
+      "text": "The source-merge command omits --method merge. Independently invoking its argument path confirmed method=squash. This violates the scope's no-squash requirement and its promise that original PR history stays on develop. Pass the merge method explicitly."
+    },
+    {
+      "check_id": "init-configs-approved",
+      "lens": "conformance",
+      "severity": "high",
+      "where": "plans/11-ship-skill-engine/artifacts/evidence-11.1/kalpa-ship.toml@cc34bda0; scripts/ship.py:1050",
+      "text": "The approved Kalpa config contains no deploy hosts, upstream configuration or migration-proof settings. Using its backbone entry with the real Host adapter immediately raises 'no deploy host for staging'. init --check does not detect these omissions, and the captured dry run contains only already-landed PRs. The scoped deployment-verification config remains incomplete; the recorded PMG deferral does not cover Kalpa."
+    },
+    {
+      "check_id": "p1-scope-deliverables",
+      "lens": "test-plan",
+      "severity": "medium",
+      "where": "scripts/tests/test_driver_merge.py:299; scripts/tests/test_ship.py:820",
+      "text": "Updated-head tests reject extra filenames but omit unchecked changes within a base-modified file. Merge-method tests exercise the engine adapter, while the skill's source command reaches a different CLI default. These gaps allow both confirmed conformance defects through the passing suite."
+    },
+    {
+      "check_id": "unowned",
+      "lens": "rejection-audit",
+      "severity": "low",
+      "where": "plans/11-ship-skill-engine/artifacts/review-11.1.jsonl:48; plans/11-ship-skill-engine/artifacts/review-11.1.jsonl:70",
+      "text": "Two fixed anchors identify partial fixes: r1-29 still uses an arbitrary merge base at faee9ae, and r1-31 still keeps deadlines only in memory at b8b7478. Those portions are subsequently fixed by bd393b8 and fcc2a42 respectively. Update the disposition evidence to include the completing commits; neither defect remains at HEAD."
+    }
+  ],
+  "nit_checks": [],
+  "lever_candidates": [],
+  "feature_map": "n/a",
+  "judge": "codex gpt-6.1-sol",
+  "run_id": "11.1-20261220T144218-f7b8"
+}

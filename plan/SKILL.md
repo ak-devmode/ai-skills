@@ -1,6 +1,6 @@
 ---
 name: plan
-version: 3.18.0
+version: 3.18.1
 effort: high
 description: |
   Execute tasks from a structured plan document step by step, logging progress and
@@ -512,8 +512,9 @@ on a direct-to-main repo a branch diff is empty by construction.
 4. **Merge your own PR — drivers only.** Once the unit is Done, a driver (a session Alex
    drives directly, or a `/concurrency` driver) merges each repo's PR for it without asking:
    `~/Projects/ai-skills/scripts/driver-merge.py merge --repo <repo> --pr <n> --scope <scope
-   folder> --unit {N}.{P} --driver`. Run `check` first if you want the conditions without
-   acting. The script decides, not you: it merges only when CI is green with real runs (no
+   folder> --unit {N}.{P} --driver --method merge` (never squash: `/promote` picks each
+   develop PR's merge commit, and `--driver` without `--method` is refused).
+   Run `check` first if you want the conditions without acting. The script decides, not you: it merges only when CI is green with real runs (no
    checks, or skipped-only, is not green), the review is SHIP or accepted and saw the PR's
    head, every code commit in the PR sits in one of the unit's review ranges, the gate
    (run `--blocking`) reads `pass`, `door.py` finds no floor path, no CI definition is touched
@@ -527,6 +528,11 @@ on a direct-to-main repo a branch diff is empty by construction.
    not know refuses it (`--admin` would bypass it unread), and every required check of the base is present on the head with every entry of its name SUCCESS (a required job
    skipped by `if:` counts, as on GitHub; one that never reported does not). Any other
    BLOCKED is a two-way packet. Each merge posts a `merged` event (repo, PR, sha).
+   - **Every PR goes in the scope's PR block first** — lane or driver, merged or not:
+     `~/Projects/ai-skills/scripts/ship.py prblock add <scope>/progress.md --repo <repo dir
+     name> --pr <n> --unit {N}.{P} --title "<PR title>"` (idempotent; never hand-edit the
+     block). `/promote` ships exactly the PRs this block lists; a PR missing from it is not
+     promoted.
    - **A repo with no CI never auto-merges.** pmg-docs and ai-skills have no workflow
      today, so their PRs always refuse on vacuous green and park as a two-way packet:
      Alex merges by hand. That is by design — an empty check list is never green; do not

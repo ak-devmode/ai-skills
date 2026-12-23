@@ -47,6 +47,7 @@ import time
 
 
 SIG = re.compile(r"[A-Za-z0-9_]{3}")
+ANY = re.compile(r"\S")  # kept_edits: every non-blank line is an edit
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _CACHE = {}
 # The squash search (rules 3 and 4) diffs the change against trunk commits, one git call each.
@@ -206,8 +207,9 @@ def _hunks(path, a, b, files):
     return None if rc else (res, binary)
 
 
-def _undone(path, after, x, change, files):
-    """Keys of the change's significant edits that diff(after, x) undoes; None when git fails."""
+def _undone(path, after, x, change, files, sig=SIG):
+    """Keys of the change's significant edits (lines `sig` matches) that diff(after, x) undoes;
+    None when git fails."""
     h1, b1 = change
     d2 = hunks(path, after, x, files, memo=False)
     if d2 is None:
@@ -223,9 +225,9 @@ def _undone(path, after, x, change, files):
             continue
         added, gaps = {}, {}
         for _, _, ns, nl, rem, add in hs:
-            added.update((ns + i, t) for i, t in enumerate(add) if SIG.search(t))
+            added.update((ns + i, t) for i, t in enumerate(add) if sig.search(t))
             if not nl:
-                gaps[ns] = {t for t in rem if SIG.search(t)}
+                gaps[ns] = {t for t in rem if sig.search(t)}
         for os_, ol, _, _, _, add in h2.get(f, []):
             if ol:
                 out.update((f, "+", i) for i in set(added) & set(range(os_, os_ + ol)))
@@ -274,6 +276,53 @@ def arrival(path, a, b, target="HEAD"):
     return None
 
 
+def _modes(path, a, b):
+    """{file: new mode} for a..b's mode flips, adds and deletions — a deletion's mode is "" (the
+    file absent), so deleting an empty file, which no hunk carries, is still an edit (11.1-r2-09);
+    None when git fails."""
+    rc, out = _git(path, "diff", "--raw", "--no-renames", "--no-abbrev", a, b)
+    if rc:
+        return None
+    res = {}
+    for ln in out.splitlines():
+        meta, _, f = ln.partition("\t")
+        parts = meta.split()
+        if len(parts) >= 5 and parts[0] != ":" + parts[1]:
+            res[_name(f) if f.startswith('"') else f] = "" if parts[1] == "000000" else parts[1]
+    return res
+
+
+def _mode_at(path, x, f):
+    rc, out = _git(path, "ls-tree", x, "--", f)
+    return out.split()[0] if rc == 0 and out.strip() else ("" if rc == 0 else None)
+
+
+def kept_edits(path, a, b, x):
+    """Strict preservation (scope 11 D53/D54): (kept, lost) — every edit of the change a..b that
+    tree-ish x holds, and the ones it lacks — or None when git fails. An edit is any non-blank
+    added or removed line (no word-character threshold: `}` and `9,` count, 11.1-r1-07) and any
+    mode flip (key (file, "mode", mode)). A change with no edit gives (set(), set()): nothing to
+    prove, which callers must not read as a failure, and a failure (None) must never be read as
+    nothing to prove (11.1-r1-06). This is not `arrival`'s majority rule, and x is read as a tree,
+    not by ancestry, so a heal's result or a target tip is judged by what it holds. Callers
+    decide on `lost` alone: empty = preserved, all = absent, anything between = partial."""
+    change = hunks(path, a, b)
+    modes = _modes(path, a, b)
+    if change is None or modes is None:
+        return None
+    files = sorted(set(change[0]) | change[1])
+    every = _undone(path, b, a, change, files, ANY) if files else set()
+    lost = _undone(path, b, x, change, files, ANY) if files else set()
+    if every is None or lost is None:
+        return None
+    for f, mode in modes.items():
+        have = _mode_at(path, x, f)
+        if have is None:
+            return None
+        every.add((f, "mode", mode))
+        if have != mode:
+            lost.add((f, "mode", mode))
+    return every - lost, every & lost
 
 
 def _trunk_lines(path, mb, target):

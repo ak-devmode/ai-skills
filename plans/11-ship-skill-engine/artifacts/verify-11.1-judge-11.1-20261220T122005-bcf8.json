@@ -1,0 +1,113 @@
+{
+  "verdicts": [
+    {
+      "check_id": "p1-names-resolve",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "Independently reran the scanner on the specified range: all four references resolve."
+    },
+    {
+      "check_id": "p1-scope-deliverables",
+      "verdict": "fail",
+      "rung_reached": 4,
+      "reason": "Reproduced a source-merge gate bypass and a deployment-proof bypass. The specified PMG workflow-only proof mode is also absent."
+    },
+    {
+      "check_id": "p1-no-overbuild",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "The engine, adapters and shared helpers follow the scoped boundaries and recorded decisions; no unnecessary framework was found."
+    },
+    {
+      "check_id": "ship-unit-tests",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "The HEAD-pinned runner reports 177 tests and 266 subtests passing. Inspected fixtures genuinely exercise the listed cases, including the repaired inner merge and three-repo integration."
+    },
+    {
+      "check_id": "ship-one-line-output",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "The selected test executes through main, checks event formatting and rejects duplicate step lines."
+    },
+    {
+      "check_id": "prod-gate-token",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "The passing tests exercise refusal without yes and changed intent. Code rechecks intent after confirmation and immediately before the main merge."
+    },
+    {
+      "check_id": "pr-block-roundtrip",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "The passing tests exercise helper writes, parsing, escaped titles, idempotent additions and boundary cell updates."
+    },
+    {
+      "check_id": "ship-skill-lint",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "Independently reran the skill linter: promote/SKILL.md is clean."
+    },
+    {
+      "check_id": "init-configs-approved",
+      "verdict": "inconclusive",
+      "rung_reached": 2,
+      "reason": "Progress records approval, but neither ship.toml nor its cited commit exists in the available docs repositories. The real dry-run output is unavailable."
+    },
+    {
+      "check_id": "deploy-proof-serving-colour",
+      "verdict": "fail",
+      "rung_reached": 4,
+      "reason": "A read-only probe reproduced after_merge returning done with deploy n/a for an init-supported workflow_run deployment, without checking CD or the host."
+    }
+  ],
+  "findings": [
+    {
+      "check_id": "p1-scope-deliverables",
+      "lens": "conformance",
+      "severity": "high",
+      "where": "scripts/driver-merge.py:789",
+      "text": "During the App update wait, any head different from the originally judged head is accepted after checking required CI. It overwrites facts.head without rerunning the review, floor or CI-definition gates. A read-only merge() probe judged A, observed a later pushed C after update-branch, and issued --match-head-commit C successfully. Pin the update result and reject unrelated movement, or rerun all gates."
+    },
+    {
+      "check_id": "deploy-proof-serving-colour",
+      "lens": "conformance",
+      "severity": "high",
+      "where": "scripts/ship.py:565",
+      "text": "init recognizes workflow_run deployments at deploys_level(), but execution only evaluates push filters. A workflow_run targeting main therefore becomes deploy n/a. The regression probe returned done without invoking CD or host proof, bypassing the serving-colour and completion-record requirements."
+    },
+    {
+      "check_id": "p1-scope-deliverables",
+      "lens": "conformance",
+      "severity": "medium",
+      "where": "scripts/ship.py:596; scope.md:311",
+      "text": "The scope explicitly permits pmg-integrations to prove deployment through its self-hosted deploy run. Every normal deploying repo instead enters the SSM/nginx/container proof path; no workflow-only mode exists. A probe using its actual deploy workflow and successful CD stopped with 'no deploy host for main'."
+    },
+    {
+      "check_id": "p1-scope-deliverables",
+      "lens": "test-plan",
+      "severity": "medium",
+      "where": "scripts/tests/test_ship.py:500",
+      "text": "The planned content-changing-heal deployment case remains uncovered. The hotfix convergence fixture configures no CD workflow, while the three-repo CD fixture heals equivalent trees. Neither proves that a content-changing heal waits for and verifies deployment."
+    },
+    {
+      "check_id": "init-configs-approved",
+      "lens": "evidence",
+      "severity": "medium",
+      "where": "plans/11-ship-skill-engine/progress.md:51",
+      "text": "The approval entry cites kalpa-docs cc34bda0, pmg-docs 914e0c3 and intent cf0a5bbc7ad9. Both config files and cited commits are unavailable in the supplied checkouts, and no captured real dry-run output accompanies them. The author's entry alone cannot establish config correctness."
+    }
+  ],
+  "nit_checks": [],
+  "lever_candidates": [
+    {
+      "lever_id": "external-repo-evidence-missing",
+      "check_id": "init-configs-approved",
+      "gap": "The external config revisions and real init/dry-run evidence are unavailable to the judge.",
+      "lever": "Provide a read-only evidence bundle containing both ship.toml files at the cited commits, pinned repo revisions, and actual init --check and plan output."
+    }
+  ],
+  "feature_map": "n/a",
+  "judge": "codex gpt-6.1-sol",
+  "run_id": "11.1-20261220T122005-bcf8"
+}

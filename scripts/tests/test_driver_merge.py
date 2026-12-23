@@ -11,6 +11,7 @@ it) — so run_gate's own reading of that answer is what the table exercises.
 import contextlib
 import io
 import json
+import re
 import os
 import subprocess
 import tempfile
@@ -21,6 +22,8 @@ from _helpers import dispatch_env, load
 
 dm = load("driver-merge.py")
 dm.UNKNOWN_SLEEP = 0
+dm.rules_lib.RETRY_DELAYS = (0, 0, 0)  # transport retries, without the wait
+LOST = "Post https://api.github.com/graphql: read tcp: connection reset by peer"
 
 
 def git(repo, *args):
@@ -69,6 +72,12 @@ LIVE_CLASSIC = {"url": "u", "required_pull_request_reviews": {
                 "required_conversation_resolution": {"enabled": False}, "lock_branch": {"enabled": False},
                 "allow_fork_syncing": {"enabled": False}}
 NOT_PROTECTED = (1, "Branch not protected (HTTP 404)")
+PENDING = [{"__typename": "CheckRun", "name": "ci", "status": "IN_PROGRESS"}]
+FAILED = [{"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "FAILURE"}]
+# placeholders; a case with "behind" builds them as real commits (11.1-gfix item 1: the tree is checked)
+SHAS = {"new": "d" * 40,  # the head update-branch makes
+        "pushed": "e" * 40,  # a head someone pushes after update-branch (11.1-efix item 1)
+        "tip": "9" * 40}  # develop's tip as the branches API serves it
 SKIPPED = [{"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SKIPPED"},
            {"__typename": "StatusContext", "context": "x", "state": "NEUTRAL"}]
 
@@ -273,6 +282,82 @@ CASES = [
      {"merged": False, "packet": "two-way", "says": "not the checked head"}),
     ("read-back head unreadable", {"merge_rc": 1, "readback_head": None}, 1,
      {"merged": False, "packet": "two-way", "says": "an unreadable head"}),
+    # Alex 74 A (11.1-cfix item 4): no --admin where the promote App is installed for the owner —
+    # the App approves the judged head, the branch is updated when the base moved, the required
+    # checks are re-waited on the new head, and the merge runs without --admin
+    ("app: review missing -> App approves, no --admin", {"state": "BLOCKED", "app": "installed"}, 0,
+     {"merged": True, "admin": False, "approved": True, "event": "promote App approval"}),
+    ("app: strict develop is not refused, no --admin", {"state": "BLOCKED", "app": "installed",
+                                                     "protection": (0, dict(BOUND_CI, strict=True)),
+                                                     "check_runs": (0, [run("ci", APP)])},
+     0, {"merged": True, "admin": False, "approved": True}),
+    ("app: base moved -> update, re-wait, merge the new head", {"state": "BLOCKED", "app": "installed", "behind": 2,
+                                                             "wait": [[], PENDING, GREEN]},
+     0, {"merged": True, "admin": False, "approved": True, "updated": True, "event": "branch updated"}),
+    ("app: check fails on the updated head", {"state": "BLOCKED", "app": "installed", "behind": 1, "merge_only": True,
+                                            "wait": [FAILED]},
+     1, {"merged": False, "approved": True, "updated": True, "says": "not satisfied on the updated head"}),
+    ("app: head moved before approval", {"state": "BLOCKED", "app": "installed", "merge_only": True,
+                                       "head_moves": True},
+     1, {"merged": False, "says": "nothing approved"}),
+    # 11.1-efix item 1: only update-branch's own result is taken — a merge commit (judged, base tip)
+    # carrying nothing but base-side files; any other head refuses at once, whatever CI says
+    *[(f"app: {why} after update -> refuse", {"state": "BLOCKED", "app": "installed", "behind": 1,
+                                              "merge_only": True, "pushed": pushed},
+       1, {"merged": False, "approved": True, "updated": True, "says": "after the gate judged",
+           "why": f"re-run driver-merge ({says}"})
+      for why, pushed, says in [("commit pushed atop", "atop", "not a merge"), ("unrelated head", "replace", "not a merge"),
+                                ("merge carrying PR-side content", "smuggle", "its content is not the merge"),
+                                ("second parent off the base", "offbase", "its second parent"),
+                                # 11.1-gfix item 1 — verify run 3's probe: parents [judged, base] plus an extra
+                                # CI-definition edit inside a file the base also changed (same filenames)
+                                ("merge with an extra edit in a base-changed file", "content", "its content is not the merge"),
+                                ("conflicting merge resolved by hand", "conflict", "merging the judged head with"),
+                                ("head not fetchable", "unfetchable", "its commits could not be fetched")]],
+    # 11.1-gfix item 2: --driver without --method is refused — no silent squash
+    ("driver without --method -> usage refusal", {"method": None}, 2,
+     {"merged": False, "no_gh": True, "packet": None, "says": "needs an explicit --method"}),
+    ("explicit --method squash still honoured", {"method": "squash"}, 0, {"merged": True, "squash": True}),
+    ("app: config missing on an org -> refuse, never --admin", {"state": "BLOCKED", "owner_type": "Organization"},
+     1, {"merged": False, "says": "never falls back to --admin"}),
+    ("app: config missing, owner unreadable -> refuse", {"state": "BLOCKED", "owner_type": None},
+     1, {"merged": False, "says": "never falls back to --admin"}),
+    ("app: lookup fails -> refuse", {"state": "BLOCKED", "app": "error"}, 1, {"merged": False, "says": "HTTP 500"}),
+    # not installed for the owner (ak-devmode personal repos): today's --admin allowlist
+    ("app: not installed for the owner -> today's --admin", {"state": "BLOCKED", "app": "not-installed"}, 0,
+     {"merged": True, "admin": True}),
+    ("app: config missing, personal owner -> today's --admin", {"state": "BLOCKED", "owner_type": "User"}, 0,
+     {"merged": True, "admin": True}),
+]
+
+
+# Who acts on a refusal (Alex 69): name, scenario, route on the `next:` line.
+RED = [dict(GREEN[0], conclusion="FAILURE")]
+RUNNING = [dict(GREEN[0], status="IN_PROGRESS", conclusion=None)]
+ROUTES = [
+    ("red check", {"checks": RED, "state": "UNSTABLE"}, "ship"),
+    ("red and pending", {"checks": RED + [dict(RUNNING[0], name="e2e")]}, "ship"),
+    ("cancelled check", {"checks": [dict(GREEN[0], conclusion="CANCELLED")]}, "ship"),
+    ("behind", {"state": "BEHIND"}, "ship"),
+    ("conflicts", {"state": "DIRTY"}, "ship"),
+    ("changes requested", {"state": "BLOCKED", "review": "CHANGES_REQUESTED"}, "ship"),
+    ("unresolved review thread", {"state": "BLOCKED", "review": "APPROVED", "threads": [True, False]}, "ship"),
+    ("blocked, threads resolved", {"state": "BLOCKED", "review": "APPROVED", "threads": [True]}, "alex"),
+    ("blocked, threads unreadable", {"state": "BLOCKED", "review": "APPROVED"}, "alex"),
+    ("pending", {"checks": RUNNING}, "wait"),
+    ("mergeability unknown", {"state": "UNKNOWN"}, "wait"),
+    ("fixes past the review", {"after_review": "app/fix.go"}, "review"),
+    ("fixes past the review, red again", {"after_review": "app/fix.go", "checks": RED}, "ship"),
+    ("fixes past the review, still running", {"after_review": "app/fix.go", "checks": RUNNING}, "wait"),
+    ("no checks at all", {"checks": []}, "alex"),
+    ("needs a manual approval", {"checks": [dict(GREEN[0], conclusion="ACTION_REQUIRED")]}, "alex"),
+    ("draft", {"draft": True}, "alex"),
+    ("review not SHIP", {"verdict": "DO NOT SHIP"}, "alex"),
+    ("verdict gate says no", {"gate": (0, {"verdict": "advisory"})}, "alex"),
+    ("floor path beats a red check", {"floor": True, "checks": RED}, "alex"),
+    ("CI change beats a red check", {"path": ".github/workflows/ci.yml", "checks": RED}, "alex"),
+    ("prod base beats a red check", {"base": "main", "checks": RED}, "alex"),
+    ("gh unreadable", {"gh_view_rc": 1}, "alex"),
 ]
 
 
@@ -315,14 +400,47 @@ class DriverMergeTest(unittest.TestCase):
             recs.append({"record": "acceptance", "by": "Alex (standing policy)"})
         with open(os.path.join(scope, "artifacts", "review-10.3.jsonl"), "w") as f:
             f.write("".join(json.dumps(r) + "\n" for r in recs))
+        self.shas = dict(SHAS)
+        if o.get("behind"):  # update-branch's world as real commits: update_result merges them locally
+            pushed = o.get("pushed")
+            git(repo, "checkout", "-q", "develop")
+            commit(repo, ".github/workflows/ci.yml", "on: push\n", "base: ci")
+            tip = commit(repo, ".github/workflows/ci.yml", "on: push\njobs: {}\n", "base moves")
+            if pushed == "conflict":
+                tip = commit(repo, "app/a.go", "w\n", "base edits the PR's file")
+            git(repo, "checkout", "-q", "--detach", head)
+            if pushed == "conflict":  # a merge commit GitHub's update-branch could not have made
+                new = git(repo, "commit-tree", f"{head}^{{tree}}", "-p", head, "-p", tip, "-m", "hand merge")
+            else:
+                git(repo, "merge", "-q", "--no-edit", tip)
+                new = git(repo, "rev-parse", "HEAD")
+            p = new
+            if pushed == "atop":
+                p = commit(repo, "app/late.go", "l\n", "pushed atop")
+            elif pushed == "replace":
+                git(repo, "checkout", "-q", "--detach", base)
+                p = commit(repo, "app/other.go", "o\n", "unrelated")
+            elif pushed == "smuggle":
+                p = commit(repo, "app/evil.go", "e\n", "smuggled")
+                p = git(repo, "commit-tree", f"{p}^{{tree}}", "-p", head, "-p", tip, "-m", "merge + PR-side file")
+            elif pushed == "content":
+                p = commit(repo, ".github/workflows/ci.yml", "on: push\njobs: {evil: {}}\n", "extra CI edit")
+                p = git(repo, "commit-tree", f"{p}^{{tree}}", "-p", head, "-p", tip, "-m", "merge + CI edit")
+            elif pushed == "unfetchable":
+                p = "e" * 40
+            git(repo, "checkout", "-q", "feature/x")
+            self.shas = {"new": new, "pushed": p, "tip": tip}
         if o.get("lane_ahead"):  # the checkout holds a commit the PR head lacks
             commit(repo, "app/c.go", "c\n", "unpushed fix")
         return repo, scope, base, head
 
-    def fake_gh(self, o, base, head, calls):
+    def fake_gh(self, o, base, head, calls, repo=None):
         pr = {"number": 7, "state": "OPEN", "isDraft": o.get("draft", False), "baseRefName": o.get("base", "develop"),
               "headRefName": "feature/x", "baseRefOid": base, "headRefOid": head,
               "mergeStateStatus": o.get("state", "CLEAN"), "reviewDecision": o.get("review", "REVIEW_REQUIRED"), "url": "u", "statusCheckRollup": o.get("checks", GREEN)}
+
+        now = {"head": head, "wait": list(o.get("wait", [GREEN]))}
+        NEW_HEAD, PUSHED, BASE_TIP = self.shas["new"], self.shas["pushed"], self.shas["tip"]
 
         def gh(*args):
             calls.append(args)
@@ -332,10 +450,46 @@ class DriverMergeTest(unittest.TestCase):
                 if "state,mergeCommit,headRefOid" in args:
                     st = o.get("readback", "MERGED")
                     return 0, json.dumps({"state": st, "mergeCommit": {"oid": "f" * 40} if st == "MERGED" else None,
-                                          "headRefOid": o.get("readback_head", head)}), ""
+                                          "headRefOid": o.get("readback_head", now["head"])}), ""
+                if "headRefOid" in args:  # the App path's head reads
+                    return 0, json.dumps({"headRefOid": "c" * 40 if o.get("head_moves") else now["head"]}), ""
+                if "headRefOid,statusCheckRollup" in args:  # the re-wait on the updated head
+                    rollup = now["wait"].pop(0) if len(now["wait"]) > 1 else now["wait"][0]
+                    return 0, json.dumps({"headRefOid": now["head"], "statusCheckRollup": rollup}), ""
                 return 0, json.dumps(pr), ""
+            if args[:2] == ("api", "graphql"):
+                if "threads" not in o:
+                    return 1, "", "HTTP 502"
+                return 0, json.dumps({"data": {"repository": {"pullRequest": {"reviewThreads": {
+                    "pageInfo": {"hasNextPage": False}, "nodes": [{"isResolved": x} for x in o["threads"]]}}}}}), ""
             if args[0] == "api":
-                path = args[-1]
+                path = next((x for x in reversed(args) if x.startswith(("repos/", "users/"))), args[-1])
+                if path.startswith("users/"):
+                    t = o.get("owner_type", "User")
+                    return (0, json.dumps({"login": "Owner", "type": t}), "") if t else (1, "", "HTTP 502")
+                if "/compare/" in path:
+                    rng = path.rsplit("/compare/", 1)[1]
+                    if rng.startswith(f"{head}...") and o.get("behind"):  # files changed, from the real commits
+                        r = subprocess.run(["git", "-C", repo, "diff", "--name-only", rng], capture_output=True, text=True)
+                        if r.returncode:
+                            return 1, "", "HTTP 404: No common ancestor"
+                        return 0, json.dumps({"files": [{"filename": f} for f in r.stdout.split()]}), ""
+                    if rng.endswith(f"...{BASE_TIP}"):  # is the second parent on the base?
+                        on = o.get("pushed") != "offbase"
+                        return 0, json.dumps({"status": "ahead" if on else "diverged", "behind_by": 0 if on else 1}), ""
+                    return 0, json.dumps({"behind_by": o.get("behind", 0), "ahead_by": 1}), ""
+                if path.endswith("/branches/develop"):  # the base tip
+                    return 0, json.dumps({"name": "develop", "commit": {"sha": BASE_TIP}}), ""
+                if "/commits/" in path and "/check-runs" not in path:
+                    sha = path.rsplit("/", 1)[1]
+                    parents = {NEW_HEAD: [head, BASE_TIP],
+                               PUSHED: {"atop": [NEW_HEAD], "replace": [base]}.get(o.get("pushed"), [head, BASE_TIP])}
+                    if o.get("pushed") == "offbase" and sha == PUSHED:
+                        parents[PUSHED] = [head, "8" * 40]
+                    return 0, json.dumps({"sha": sha, "parents": [{"sha": x} for x in parents.get(sha, [])]}), ""
+                if path.endswith("/update-branch"):
+                    now["head"] = PUSHED if o.get("pushed") else NEW_HEAD
+                    return 0, json.dumps({"message": "Updating pull request branch."}), ""
                 if "/check-runs" in path:  # one page, as --paginate --slurp serves it
                     crc, runs = o.get("check_runs", (0, []))
                     if crc:
@@ -359,6 +513,34 @@ class DriverMergeTest(unittest.TestCase):
             return 1, "", "unexpected gh call"
         return gh
 
+    def flaky(self, plan, gh):
+        """`gh` over a network that drops answers. plan["read"]: the first try of every distinct read is
+        lost. plan["merge"|"update"|"approve"]: per try, "lost" never arrived, "landed" took effect
+        but its answer was lost, "ok" (then for good) went through."""
+        seen, landed = set(), set()
+
+        def call(*args):
+            kind = "approve" if args[0] == "AS" and "-X" in args else "merge" if args[:2] == ("pr", "merge") else \
+                "update" if any(str(x).endswith("/update-branch") for x in args) else "read"
+            if kind == "read":
+                if plan.get("read") and args not in seen:
+                    seen.add(args)
+                    return 1, "", LOST
+                if args[-1:] and any(str(x).endswith("/reviews") for x in args):
+                    return 0, "91\n" if "approve" in landed else "", ""
+                rc, out, err = gh(*args)
+                if "state,mergeCommit,headRefOid" in args and "merge" in plan and "merge" not in landed:
+                    out = json.dumps(dict(json.loads(out), state="OPEN", mergeCommit=None))
+                return rc, out, err
+            todo = plan.get(kind) or ["ok"]
+            how = todo.pop(0) if len(todo) > 1 else todo[0]
+            if how == "lost":
+                return 1, "", LOST
+            landed.add(kind)
+            got = gh(*args)
+            return (1, "", LOST) if how == "landed" else got
+        return call
+
     def run_case(self, cmd, o):
         repo, scope, base, head = self.build(o)
         calls = []
@@ -369,20 +551,55 @@ class DriverMergeTest(unittest.TestCase):
         argv = [cmd, "--repo", repo, "--pr", "7", "--scope", scope, "--unit", "10.3"]
         if o.get("driver", True):
             argv.append("--driver")
+        if o.get("method", "merge"):
+            argv += ["--method", o.get("method", "merge")]
+        if o.get("handoff"):
+            argv.append("--handoff")
         out = io.StringIO()
         real_sh, gates = dm.sh, []
+        app_dir = os.path.join(repo + "-app")  # absent: the App config is missing unless the case installs it
+        if o.get("app"):
+            os.makedirs(app_dir)
+            with open(os.path.join(app_dir, "app.json"), "w") as f:
+                json.dump({"app_id": 4242, "slug": "promote-reviewer", "owner": "Owner"}, f)
+
+        def installation(d, slug, **kw):
+            st = {"installed": 200, "not-installed": 404, "error": 500}[o["app"]]
+            if st != 200:
+                raise dm.app_lib.AppError(f"reviewer identity: the promote App is not installed on Owner (HTTP {st})", st)
+            return 77
+
+        def app_gh(*args):
+            calls.append(args)
+            return 0, "{}", ""
+        fake = self.fake_gh(o, base, head, calls, repo)
+        if "flaky" in o:
+            net = self.flaky({k: v if isinstance(v, bool) else list(v) for k, v in o["flaky"].items()},
+                             lambda *a: (app_gh if a[0] == "AS" else fake)(*a))
+        else:
+            net = lambda *a: (app_gh if a[0] == "AS" else fake)(*a)
+
+        def gh_as(token, *args):
+            return net("AS", token, *args)
 
         def fake_sh(cmd, cwd=None, timeout=120):
+            if cmd[:1] == ["git"] and "fetch" in cmd:
+                return 1, "", "fatal: Could not read from remote repository."
             if dm.VERDICT_GATE not in cmd:
                 return real_sh(cmd, cwd=cwd, timeout=timeout)
             gates.append(cmd)
             grc, gdoc = o.get("gate", (0, {"verdict": "pass", "marker": ""}))
             return grc, gdoc if isinstance(gdoc, str) else json.dumps(gdoc) + "\n", ""
         with mock.patch.dict(os.environ, env, clear=True), \
-                mock.patch.object(dm, "gh", self.fake_gh(o, base, head, calls)), \
-                mock.patch.object(dm, "sh", fake_sh), \
+                mock.patch.object(dm, "gh", net), \
+                mock.patch.object(dm, "sh", fake_sh), mock.patch.object(dm, "APP_DIR", app_dir), \
+                mock.patch.object(dm, "CHECK_POLL", 0), mock.patch.object(dm, "CHECK_WAIT", 2), mock.patch.object(dm, "gh_as", gh_as), \
+                mock.patch.object(dm.app_lib, "installation", installation), \
+                mock.patch.object(dm.app_lib, "reviewer_token", lambda d, slug, **kw: "ghs_TOKEN"), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             rc = dm.main(argv)
+        self.assertTrue(all("ghs_TOKEN" not in " ".join(map(str, c)) for c in calls if c[0] != "AS"), calls)
+        self.assertNotIn("ghs_TOKEN", out.getvalue())
         self.assertTrue(all("--blocking" in g for g in gates), gates)
         outbox = os.path.join(repo, ".decision-queue", "outbox")
         files = sorted(os.listdir(outbox)) if os.path.isdir(outbox) else []
@@ -391,20 +608,46 @@ class DriverMergeTest(unittest.TestCase):
         events = [readj(os.path.join(outbox, f)) for f in files if f.startswith("evt-")]
         return rc, out.getvalue(), calls, packets, events
 
+    def test_first_err_redacts_before_clipping(self):  # 11.1-r3-01
+        got = dm.first_err("fatal: https://user:" + "p" * 300 + "@github.com/o/x\n", 1)
+        self.assertNotIn("ppppp", got)
+
+    def test_malformed_credentialed_origin_is_not_echoed(self):  # 11.1-r4-06
+        with mock.patch.object(dm, "git", return_value=(0, "https://u:s3cretpw@github.com\n", "")):
+            with self.assertRaises(dm.Refuse) as cm:
+                dm.repo_slug("/r")
+        self.assertNotIn("s3cretpw", str(cm.exception))
+
     def test_merge_table(self):
         for name, o, want_rc, want in CASES:
             with self.subTest(name):
                 rc, out, calls, packets, events = self.run_case("merge", o)
                 merges = [c for c in calls if c[:2] == ("pr", "merge")]
+                approvals = [c for c in calls if c[0] == "AS"]
+                updates = [c for c in calls if c[0] == "api" and any(str(x).endswith("/update-branch") for x in c)]
                 self.assertEqual(rc, want_rc, out)
+                self.assertEqual(bool(approvals), bool(want.get("approved")), approvals)
+                if approvals:  # pinned to the judged head, by the App's token only
+                    (approval,) = approvals
+                    self.assertEqual(approval[1], "ghs_TOKEN")
+                    self.assertIn("event=APPROVE", approval)
+                    self.assertTrue(any(str(x).startswith("commit_id=") and len(x) == 50 for x in approval), approval)
+                self.assertEqual(bool(updates), bool(want.get("updated")), updates)
+                if updates:
+                    self.assertTrue(any(str(x).startswith("expected_head_sha=") for x in updates[0]), updates)
+                    if want["merged"]:
+                        self.assertIn(self.shas["new"], merges[0])
                 self.assertTrue(all("--auto" not in c for c in calls), "auto-merge must never be set")
                 if want.get("says"):
                     self.assertIn(want["says"], out)
+                if want.get("why"):
+                    self.assertIn(want["why"], out)
                 if want.get("no_gh"):
                     self.assertEqual(calls, [])
                 if want["merged"]:
                     self.assertEqual(len(merges), 1, out)
                     self.assertIn("--match-head-commit", merges[0])
+                    self.assertIn("--squash" if want.get("squash") else "--merge", merges[0])  # 11.1-gfix item 2
                     self.assertEqual("--admin" in merges[0], bool(want.get("admin")), merges[0])
                     self.assertIn("MERGED Owner/", out)
                     self.assertEqual([e["kind"] for e in events], ["merged"], out)
@@ -430,15 +673,63 @@ class DriverMergeTest(unittest.TestCase):
                             self.assertIn(o["path"], packets[0]["evidence"])
                             self.assertIn("CI change", json.dumps(packets[0]))
 
+    def test_skill_commands_merge_with_merge_commits(self):  # 11.1-gfix item 2
+        """The commands /promote §3.2 and /plan run parse to --method merge — the CLI path itself,
+        not the engine adapter (which always passes --merge)."""
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        for skill in ("promote", "plan"):
+            with self.subTest(skill), open(os.path.join(root, skill, "SKILL.md")) as f:
+                text = re.sub(r"\s*\n\s*", " ", f.read())  # commands wrap across lines in prose
+            cmds = re.findall(r"driver-merge\.py merge [^`\n]*?--driver[^`\n]*?(?=`|$|\s\()", text)
+            self.assertTrue(cmds, skill)
+            for cmd in cmds:
+                argv = re.sub(r"<[^>]+>|\{N\}\.\{P\}", "1", cmd).split()[1:]
+                a = dm.arg_parser().parse_args(argv)
+                self.assertTrue(a.driver, cmd)
+                self.assertEqual(a.method, "merge", cmd)
+
+    def test_routes(self):
+        for name, o, want in ROUTES:
+            with self.subTest(name):
+                rc, out, _, packets, _ = self.run_case("check", o)
+                self.assertEqual(rc, 1, out)
+                self.assertRegex(out, rf"(?m)^next: {want} — ")
+                self.assertEqual(packets, [])
+
+    def test_eligible_check_routes_to_merge_and_a_merge_prints_no_route(self):
+        self.assertRegex(self.run_case("check", {})[1], r"(?m)^next: merge\b")
+        self.assertNotIn("next:", self.run_case("merge", {})[1])
+
+    def test_handoff_writes_a_packet_only_for_alex(self):
+        for o, packets_want, route in (({"checks": RED}, 0, "ship"), ({"checks": RUNNING}, 0, "wait"),
+                                       ({"after_review": "app/fix.go"}, 0, "review"),
+                                       ({"floor": True, "checks": RED}, 1, "alex"), ({"gh_view_rc": 1}, 1, "alex")):
+            with self.subTest(route=route, o=o):
+                rc, out, calls, packets, _ = self.run_case("merge", dict(o, handoff=True))
+                self.assertEqual(rc, 1, out)
+                self.assertRegex(out, rf"(?m)^next: {route} — ")
+                self.assertIn("NOT MERGED", out)
+                self.assertEqual(len(packets), packets_want, out)
+                self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
+
+    def test_handoff_routes_a_failure_after_the_branch_update(self):
+        base = {"state": "BLOCKED", "app": "installed", "behind": 1, "handoff": True}
+        for wait, route in ((RED, "ship"), (RUNNING, "wait")):
+            with self.subTest(route):
+                _, out, _, packets, _ = self.run_case("merge", dict(base, wait=[wait]))
+                self.assertRegex(out, rf"(?m)^next: {route} — ")
+                self.assertEqual(packets, [])
+
     def test_check_never_merges_or_writes(self):
         for name, o, want_rc, _ in CASES:
-            if o.get("merge_rc") or o.get("readback") or "readback_head" in o:
+            if o.get("merge_rc") or o.get("readback") or "readback_head" in o or o.get("merge_only"):
                 continue  # merge-only failures: check is eligible there
             with self.subTest(name):
                 rc, out, calls, packets, events = self.run_case("check", o)
-                want = 1 if want_rc else 0
+                want = want_rc if want_rc in (0, 2) else 1
                 self.assertEqual(rc, want, out)
-                self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
+                self.assertEqual([c for c in calls if c[:2] == ("pr", "merge") or c[0] == "AS"
+                                  or "-X" in c], [], "check approves, updates and merges nothing")
                 self.assertEqual((packets, events), ([], []))
 
     def test_refusal_then_merged_elsewhere_is_a_second_packet(self):  # 10.3-r3-03
@@ -512,6 +803,64 @@ class DriverMergeTest(unittest.TestCase):
         card = readj(os.path.join(repo, ".decision-queue", "outbox", f"{pid}.json"))
         self.assertEqual(len(card["context"]), 400)
         self.assertTrue(card["context"].startswith("o/r#1 was merged elsewhere: ") and card["context"].endswith("…"))
+
+    def test_transport_errors_are_ridden_out(self):  # 11.2-fix2 item 3
+        """A lost read is repeated. A lost mutation is read back first, and repeated only if it did
+        not land: `n` is how often each one took effect or was refused at the fake's far side."""
+        app = {"state": "BLOCKED", "app": "installed"}
+        for name, o, n in (
+                ("every read lost once", {"flaky": {"read": True}}, {"merge": 1}),
+                ("every read lost once, App path", dict(app, behind=1, flaky={"read": True}),
+                 {"merge": 1, "update": 1, "approve": 1}),
+                ("merge lost before GitHub", {"flaky": {"merge": ["lost", "lost", "ok"]}}, {"merge": 1}),
+                ("merge landed, answer lost", {"flaky": {"merge": ["landed"]}}, {"merge": 1}),
+                ("approval lost", dict(app, flaky={"approve": ["lost", "ok"]}), {"merge": 1, "approve": 1}),
+                ("approval landed, answer lost", dict(app, flaky={"approve": ["landed"]}), {"merge": 1, "approve": 1}),
+                ("update lost", dict(app, behind=1, flaky={"update": ["lost", "ok"]}),
+                 {"merge": 1, "update": 1, "approve": 1}),
+                ("update landed, answer lost", dict(app, behind=1, flaky={"update": ["landed"]}),
+                 {"merge": 1, "update": 1, "approve": 1})):
+            with self.subTest(name):
+                rc, out, calls, packets, events = self.run_case("merge", o)
+                self.assertEqual(rc, 0, out)
+                self.assertIn("MERGED Owner/", out)
+                self.assertEqual((packets, [e["kind"] for e in events]), ([], ["merged"]))
+                got = {"merge": sum(c[:2] == ("pr", "merge") for c in calls),
+                       "update": sum(any(str(x).endswith("/update-branch") for x in c) for c in calls),
+                       "approve": sum(c[0] == "AS" and "-X" in c for c in calls)}
+                self.assertEqual({k: v for k, v in got.items() if v}, n)
+
+    def test_a_refused_repeat_is_read_back(self):
+        """The lost try can land after its read-back: the repeat's 4xx is then no failure."""
+        lost, refused = (1, "", LOST), (1, "", "HTTP 422: expected head sha didn't match")
+        for name, answers, landed, want in (("landed late", [lost, refused], [False, True], (refused, True)),
+                                            ("refused for good", [lost, refused], [False, False], (refused, False)),
+                                            ("refused at once", [refused], [], (refused, False)),
+                                            ("read-back unreadable", [lost], [None], (lost, False))):
+            with self.subTest(name):
+                a, b = list(answers), list(landed)
+                self.assertEqual(dm.rules_lib.reobserving(lambda: a.pop(0), lambda: b.pop(0)), want)
+                self.assertEqual((a, b), ([], []))
+
+    def test_a_lasting_outage_still_refuses(self):
+        rc, out, calls, packets, events = self.run_case("merge", {"flaky": {"merge": ["lost"]}})
+        self.assertEqual((rc, events, len(packets)), (1, [], 1), out)
+        self.assertIn("NOT MERGED", out)
+        self.assertIn("connection reset", out)
+
+    def test_an_answer_is_never_retried(self):
+        tries = []
+        with mock.patch.object(dm, "gh", lambda *a: tries.append(a) or (1, "", "HTTP 404: Not Found")):
+            self.assertRaises(dm.Refuse, dm.pr_view, "o/r", 7)
+        self.assertEqual(len(tries), 1)
+
+    def test_app_lookups_retry_and_a_4xx_does_not(self):
+        for answers, want in (([(0, {}), (502, {}), (200, {"id": 5})], 3), ([(404, {})], 1)):
+            with self.subTest(answers), mock.patch.object(dm.time, "sleep"):
+                got, left = [], list(answers)
+                http = dm.app_lib.steady(lambda *a: got.append(a) or left.pop(0))
+                self.assertEqual(http("GET", "u", "jwt"), answers[-1])
+                self.assertEqual(len(got), want)
 
     def test_event_failure_exits_4(self):
         o = {}

@@ -54,5 +54,19 @@ were stated, seed with the defaults below and refine at /plan kickoff:}
 
 ---
 
+## PR block
+
+Script-owned (`ship.py prblock`): `/plan` adds a row per PR it opens, `/promote` updates the
+level cells at each level boundary. Do not hand-edit rows. The level columns must match the
+project's ship.toml `ladder`; for a ladder other than develop/staging/main, change the header and
+separator before the first row (`/promote` refuses a block missing a ladder level).
+
+<!-- ship:prblock:begin -->
+| Repo | PR | Unit | Title | develop | staging | main |
+|---|---|---|---|---|---|---|
+<!-- ship:prblock:end -->
+
+---
+
 ## Artifacts
 (none yet)

@@ -95,8 +95,18 @@ by `test_entrypoint.py`'s compile check.
       closed: bad range, unresolved ref, git error, unreadable defaults/base file = one-way.
       Callers treat a non-zero exit as one-way.
 
-    driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P [--driver] [--method squash|merge|rebase]
-      stdout: one `[ok]`/`[FAIL]` line per condition, `verdict: ELIGIBLE|REFUSED …`; merge adds
+    ship-handoff.py steward|open --config SHIP.toml --repo NAME --pr N [--worktree DIR] [--launcher CMD]
+    ship-handoff.py wait --pane ID --worktree DIR --pr N --scope DIR --unit N.P [--timeout MIN]
+      /promote §3.2.1: a red source PR goes to the built-in /ship. open renders the steward file from
+      ship.toml, starts Claude (auto mode) in a helper pane and prints `PANE <id>` + `TYPE /ship <n>`; it
+      never types /ship. At most 2 handoffs per PR, counted in `<git common dir>/ship-handoff.json`.
+      wait polls driver-merge check and prints `result: merge|review|alex|gave-up|timeout — <why>`
+      exit: 0 ready / retry · 1 for Alex · 2 usage or unknown repo · 3 refused, nothing opened
+
+    driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P [--driver --method squash|merge|rebase] [--handoff]
+      stdout: one `[ok]`/`[FAIL]` line per condition, `verdict: ELIGIBLE|REFUSED …`, and who acts next:
+      `next: merge|alex|ship|wait|review — <why>` (unclassified = alex). --handoff: a refusal routed
+      ship / wait / review writes no packet, /promote §3.2 acts on it; merge adds
       `MERGED <owner/repo>#N <sha>` + `EVENT … merged`, or `PACKET <id>` + `NOT MERGED — <why>`, or
       `MERGED-ELSEWHERE <owner/repo>#N <sha>` + `PACKET <id>` (merged, but not at the checked head)
       exit: 0 eligible / merged + event written · 1 refused / not merged · 2 usage · 4 merged, event not written
@@ -112,7 +122,12 @@ by `test_entrypoint.py`'s compile check.
       review's base..head for the repo in the unit (else "unreviewed commits", named), verdict-gate.py
       --blocking reads `pass` (advisory, not-judged, predates or unknown = no merge), door.py finds no floor path on
       merge-base..head, no CI definition touched (workflows, actions, CODEOWNERS… — a two-way "CI change"
-      packet, Alex merges by hand; not floor: CI edits are reversible), mergeStateStatus CLEAN/HAS_HOOKS (BLOCKED → `--admin` only when
+      packet, Alex merges by hand; not floor: CI edits are reversible), mergeStateStatus CLEAN/HAS_HOOKS (BLOCKED on
+      reviewDecision REVIEW_REQUIRED with every required check satisfied, Alex 74 A: where the promote GitHub App
+      (`app_lib.py`, D64) is installed for the owner, the App approves the judged head, the branch is updated when
+      the base moved, the required checks are re-waited on the new head and the merge runs WITHOUT `--admin`; App
+      config missing on an org owner refuses, never `--admin`. Only where the App is not installed for the owner, or
+      no App is configured and the owner is a personal account: `--admin` only when
       reviewDecision is REVIEW_REQUIRED, the base's protection is EXACTLY the modelled shape — an allowlist
       (Alex 97): required checks with strict off + required reviews, every other classic setting off or
       absent, no ruleset rule but a non-strict required_status_checks or a pull_request without thread
@@ -123,7 +138,9 @@ by `test_entrypoint.py`'s compile check.
       `gh pr merge --match-head-commit`, never `--auto`; the merge is read back as MERGED at the checked
       head before the `merged` event (MERGED at another head is someone else's merge: no event, a packet) (repo, PR, base, sha; degraded review / admin / gate marker flagged). A failed
       condition writes a packet instead: one-way with the matched paths for a floor hit, else two-way.
-      Fails closed on every gh/git error, unreadable verdict, or unknown check/merge state.
+      Fails closed on every gh/git error, unreadable verdict, or unknown check/merge state. A transport error
+      (timeout, reset, EOF, 5xx) is not one yet: reads retry after 2, 5 and 15 s, and the approval, branch update
+      and merge repeat only after a read-back shows the lost one did not land.
 
     plans-index.py validate <index>       exit: 0 conformant · 1 issues found
     plans-index.py next-number <index>    stdout: highest whole scope number + 1
@@ -292,3 +309,62 @@ disagrees with where its folder sits on disk. Everything else — un-numbered
 program rows (`catalog-program`, `roadmap`), per-plan rows, long descriptions — is
 a NOTE. A validator that cries wolf is a validator that gets ignored, which is the
 same failure as a rule nobody obeys.
+
+## ship.py, ship_lib.py, rules_lib.py — the /promote engine (scope 11)
+
+`ship.py` promotes exactly a list of scopes' PRs up a project's ladder (develop → staging →
+main), heals the ladder back down and proves every deploy. `/promote` is its thin skill
+(Claude Code reserves `/ship`). `ship_lib.py` holds the adapters (git, gh, SSM host, lock,
+TOML subset, PR block); `rules_lib.py` is the branch-ruleset reader and `app_lib.py` the
+promote GitHub App (reviewer identity, D64: key, JWT, installation, token, pinned approve),
+both shared with `driver-merge.py`. Stdlib only.
+
+```
+ship.py init    --docs D --project P [--org O] [--gh-account A] [--check] REPO_PATH...
+ship.py plan    --config ship.toml --to LEVEL [--fast] [--whole-tip] SCOPE...
+ship.py run     --config ship.toml --to LEVEL [--fast] [--whole-tip] SCOPE...
+ship.py resume  RUN
+ship.py prblock add|set|show PROGRESS.md --repo R --pr N [--unit U --title T | --level L --value V]
+ship.py unlock  --config ship.toml --force [REPO...]
+```
+
+Output is one line per step — `<env> <repo> #<pr> <step> ok|fail|n/a` — then `DONE <run>`
+or `STOP <run>: <reason> — then: ship.py resume <run>`. `plan` prefixes its lines `plan `.
+A run holds its repo locks only while its process drives it: a STOP, a crash or SIGTERM/SIGHUP releases them (a
+SIGKILL cannot — `unlock`); `resume` takes them again, or STOPs naming the new holder.
+A gh/aws call lost to transport (timeout, reset, refused, EOF, 5xx) is retried after 2, 5 and 15 s before it STOPs;
+a mutation is repeated only after re-observing GitHub shows it did not land. A 4xx is never retried.
+An SSM error that is not throttling, transport or "invocation not registered yet" (AccessDenied, an expired token) STOPs at
+once naming the call, instead of polling to the deadline.
+A PR whose `-m 1` pick conflicts and that merged its source branch into itself is retried as its own non-merge
+commits, `-x` each (step `pick-own`, named again in the prod prompt: the merge's conflict resolution is not carried). It
+STOPs when one of those conflicts too, or when that merge also edited something outside its conflicts or gave up the PR's side of one, naming the files.
+A hotfix the `-X ours` heal would drop is cherry-picked down first (`-x`, merges `-m 1`) in the engine's own PR
+(`ship/<run>/down-<hi>-<lo>`, step `downpick`), carried like any other, then the heal runs again. It STOPs, naming the
+commit and files, only when that pick conflicts, would restore an edit the higher level dropped, or its CI stays red.
+`init` also reports `drift deploy proof unconfigured: <repo> <level> (<missing keys>)` for every level past the first where a repo deploys (`cd_workflow` not `"none"`, not `script`) and its deploy-proof keys are missing; it never writes deploy config, so that drift stays until the keys are filled by hand.
+`proof = "workflow"` on a repo is the opt-in for one with no deploy host: `deploy ok` then means the CD run for the merge
+commit succeeded, and no host is read (the journal's `proof` event says so). It is refused beside any host-proof key or
+`migrates`, and per level; without it a missing host still STOPs.
+
+Exit: 0 done · 1 STOP (or drift under `init --check`) · 2 usage. Runs journal to `$SHIP_HOME/runs/<run>/` (default
+`~/.cache/ship`).
+
+`ship.toml` (in the project's docs repo; `init` writes it and never removes a gate or tier):
+
+| Key | Meaning |
+|---|---|
+| `ladder` | Branch order, default `["develop","staging","main"]` |
+| `tiers` | List of repo-name lists, promoted in order (go.mod requires checked) |
+| `go_module_prefix` | Module prefix that marks an intra-project go.mod require |
+| `flake_signatures` | Regexes on a failed log that allow a rerun (max 2) |
+| `report_checks` | Check names that never gate |
+| `envs` | Level → host env name for deploy proof |
+| `deploy` | `hosts.<env>` (host role -> instance id, e.g. `app = "i-..."`), `roles.<role>` (`flock` — the nginx-edit lock — and `nginx_pid`), `region` (SSM region for the host's completion-record read) for the SSM proof. No default host, lock or pidfile: a deploying repo/level missing one STOPs before anything moves, naming the key |
+| `repos.<name>` | `slug`, `path`, `module`, `cd_workflow`, `migrates`, `gh_account`, `script`, `proof` (`"workflow"`: no deploy host, see above), `host` (the role this repo deploys to), `flock` (this repo's nginx-edit lock when it differs from its role's — gateway-go vs wellmed-fe on one fe host), `upstream_conf` (glob of the nginx files holding this repo's upstreams), `health` (`"/path"`, `"grpc"`, or a table `{upstream = "/path" or "grpc"}` — a table selects which upstreams are this repo's and probes each its own way), `serve_port` (a fixed port with no nginx in front — wellmed-hq: replaces `upstream_conf`; no worker-start check, no lock unless this repo sets `flock`), `version_from` (`"image"`, the default: the `sha-<hex>` tag of the container behind each port; or `"health"`: the commit is the `version_field` (dotted path) of the JSON each port's HTTP health returns — wellmed-fe, wellmed-hq). Either way the served value proves the merge only as ≥ 7 hex that prefix the merge sha. `upstreams` (the upstream names to inventory — gateway-go: `["gateway_http", "gateway_grpc"]`; only these are read, and an `include` outside any upstream is then allowed; without it any include refuses; a `health` table must name exactly these). `migrates` (`"sync"` — or `true` — for a service whose tenants backbone's fan-out migrates: proves only with the D65 record's `sync = converged`; `"self"` for backbone, which migrates in a gating deploy step: proves with the record present, its `tag` the served image, and `sync = none`; any other sync value — deferred, timeout, failed, backbone_unreachable, skipped_override — waits to the deadline, then STOPs naming it). `deploy_state` (production-deploy.sh's SSM prefix, `{env}` filled; required with `migrates`). A migrating service needs `<prefix>_COMPLETE` = `{"tag","sync","epoch"}`, the deploy's one atomic completion record (D65): `sync` `converged` and `tag` the served image, read on the host in one call. Absent or malformed STOPs at once |
+| `reviewer` | Optional `app_dir` (default `~/.config/promote`): the review-only GitHub App (D64). `app.json` holds `app_id`, `slug`, `owner`; the key is the macOS keychain item `promote-github-app`/`promote` or `<app_dir>/app.pem` mode 600. A one-repo `pull_requests:write` installation token is minted per run in memory; nothing here ever merges with `--admin` |
+| `repos.<name>.levels.<lv>` | `gating = [...]` (explicit, never inferred at run time) or `ci = "none"`; `cd_workflow`, and the deploy keys `host`, `flock`, `upstream_conf`, `health` (plus `serve_port`, `version_from`, `version_field`, `upstreams`) override the repo's at this level (wellmed-hq: `host = "webhost"` on main) |
+
+Paths are relative to the docs repo; `~/.config/ship/local.toml` `[paths]` overrides them
+per machine. The PR block lives between `<!-- ship:prblock:begin -->` and
+`<!-- ship:prblock:end -->` in a scope's `progress.md`; only `ship.py prblock` writes it.

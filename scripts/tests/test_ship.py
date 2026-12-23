@@ -1268,13 +1268,18 @@ class Locks(Fixture):
         self.assertFalse(sl.lock_release(g, "staging", "0" * 40))
         self.assertEqual(sl.lock_read(g, "staging")[1]["run"], "run-a")
 
-    def test_plan_refuses_a_level_locked_by_another_run(self):
+    def test_plan_names_a_held_level_and_refuses_only_an_expired_holder(self):
         self.config({"svc": ""})
         self.feature("svc", 1, [("b.txt", "", "pr1\n")])
         self.scope("s1", [("svc", 1)])
-        sl.lock_take(sl.Git(self.w), "staging", "other", "alex", 12)
+        g = sl.Git(self.w)
+        oid = sl.lock_take(g, "staging", "other", "alex", 12)
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 0, self.out)
+        self.assertIn("plan staging svc held by run other", "\n".join(self.out))
+        sl.lock_release(g, "staging", oid)
+        sl.lock_take(g, "staging", "dead", "alex", 1, now=1000)
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
-        self.assertIn("locked by run other", self.stop())
+        self.assertIn("locked by run dead", self.stop())
 
 
 class LocksFreedOnStop(Fixture):
@@ -1313,11 +1318,15 @@ class LocksFreedOnStop(Fixture):
     def test_resume_refuses_a_foreign_lock_and_leaves_only_that_one(self):
         run = self.stopped()
         sl.lock_take(sl.Git(self.src["svc"]), "main", "other", "bob", 12)
+        with open(self.cfg) as fh:
+            text = fh.read()
+        with open(self.cfg, "w") as fh:
+            fh.write("lock_wait_minutes = 0\n" + text)
         merges = list(self.gh.merges)
         self.out.clear()
         self.assertEqual(self.ship("resume", run), 1)
         self.assertIn("svc/main is locked by run other (bob on", self.stop())
-        self.assertEqual(self.gh.merges, merges)
+        self.assertNotIn(("org/svc", "main"), [m[:2] for m in self.gh.merges[len(merges):]])  # gw may go on
         self.assertEqual((self.holder("gw"), self.holder("svc")), (None, "other"))  # gw was taken first, then freed
 
     def test_unhandled_exit_frees_every_lock(self):
@@ -1359,17 +1368,15 @@ class LocksFreedOnStop(Fixture):
         self.assertEqual((self.holder("svc"), self.holder("gw")), (None, None))
 
     def test_a_lock_that_will_not_release_is_named_beside_the_stop_reason(self):
-        with mock.patch.object(sl, "lock_release", return_value=False):
+        real = sl.lock_release
+        with mock.patch.object(sl, "lock_release", lambda g, lv, oid: lv != "main" and real(g, lv, oid)):
             self.answer = "no"
             self.assertEqual(self.run_to("main", "s1"), 1)
         self.assertIn("prod merge declined", self.stop())
-        self.assertIn(f"ship.py unlock --config {self.cfg} --force gw/main gw/staging svc/staging", self.stop())
+        self.assertIn(f"ship.py unlock --config {self.cfg} --force gw/main", self.stop())
 
 
-class PerLevelLocks(Fixture):
-    """11.2-locks item 1: a run holds `<repo>/<level>` only while it writes that level, so two runs
-    on one repo pipeline: one on its main leg while the other does develop -> staging."""
-
+class LockFixture(Fixture):
     def setUp(self):
         super().setUp()
         self.w = self.repo("svc")
@@ -1403,6 +1410,10 @@ class PerLevelLocks(Fixture):
         out = []
         rc = ship.main(list(argv), gh=self.gh, host=self.host, ask=lambda p: "yes", out=out.append)
         return rc, out
+
+class PerLevelLocks(LockFixture):
+    """11.2-locks item 1: a run holds `<repo>/<level>` only while it writes that level, so two runs
+    on one repo pipeline: one on its main leg while the other does develop -> staging."""
 
     def test_staging_leg_runs_while_another_run_holds_main(self):
         got = []
@@ -1524,6 +1535,140 @@ class PerLevelLocks(Fixture):
         with mock.patch.object(sl.time, "sleep", lambda s: os.path.exists(lk) and os.unlink(lk)):
             self.g.fetch()
         self.assertEqual(self.g.tip("origin/main"), git(self.gh.remotes["org/svc"], "rev-parse", "main"))
+
+
+class LockQueue(LockFixture):
+    """11.2-locks item 2: a level another live run holds is waited for, not a STOP."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = 1000.0
+
+    def engine(self, run="r", **spec):
+        cfg = ship.load_config(self.cfg)
+        cfg.update(poll_seconds=30, lock_wait_minutes=60)
+        eng = ship.Engine(cfg, dict({"run": run, "owner": "a", "scopes": ["s1"]}, **spec), self.gh, self.host,
+                          out=self.out.append, sleep=lambda s: None)
+        eng.clock = lambda: self.now
+        return eng
+
+    def wants(self, eng, *levels):
+        return eng.tick(lambda *u: "ok" if eng.claim("svc", *levels) or True else "", levels[-1], "svc")
+
+    def test_two_live_runs_take_turns_on_staging(self):
+        import threading
+        out, rc, waiting = [], [], threading.Event()
+
+        def emit(ln):
+            out.append(ln)
+            if " wait " in ln:
+                waiting.set()
+
+        def second():
+            rc.append(ship.main(["run", "--config", self.cfg, "--to", "staging", "s2"], gh=self.gh, host=self.host,
+                                ask=lambda p: "yes", out=emit))
+        t = threading.Thread(target=second, daemon=True)
+
+        def hold():
+            t.start()
+            self.assertTrue(waiting.wait(60), out)
+            self.assertNotIn(" merge ", "\n".join(out))
+        self.at_merge("staging", hold)
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        t.join(60)
+        self.assertEqual(rc, [0], out)
+        first = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+        self.assertEqual(out.count(f"staging svc wait {first}"), 1, out)
+        self.assertEqual((self.read("svc", "staging", "b.txt"), self.read("svc", "staging", "c.txt")), ("pr1", "pr2"))
+        self.assertEqual(self.held(), {})
+
+    def test_an_old_repo_lock_is_waited_for_too(self):
+        self.old_lock()
+        eng = self.engine()
+        self.assertEqual(self.wants(eng, "main"), "wait")
+        self.assertEqual(self.out, ["main svc wait old-run"])
+        self.assertEqual(self.ship("unlock", "--config", self.cfg, "--force"), 0)
+        self.now += 60
+        self.assertEqual(self.wants(eng, "main"), "ok")
+
+    def test_the_cap_stops_naming_the_holder_and_a_resume_waits_afresh(self):
+        sl.lock_take(self.g, "staging", "other", "bob", 12)
+        eng = self.engine()
+        self.assertEqual(self.wants(eng, "staging"), "wait")
+        self.now += 60 * 60 + 1
+        with self.assertRaises(Stop) as cm:
+            self.wants(eng, "staging")
+        self.assertIn("60 min", str(cm.exception))
+        self.assertIn("run other (bob on", str(cm.exception))
+        eng.release()
+        self.assertEqual(self.wants(self.engine(), "staging"), "wait")
+        self.assertEqual(self.held(), {"staging": "other"})
+
+    def test_a_holder_that_expires_while_waited_for_stops(self):
+        sl.lock_take(self.g, "staging", "other", "bob", 1, now=time.time() - 3595)
+        eng = self.engine()
+        self.assertEqual(self.wants(eng, "staging"), "wait")
+        self.now += 60
+        with mock.patch.object(sl.time, "time", return_value=time.time() + 10), self.assertRaises(Stop) as cm:
+            self.wants(eng, "staging")
+        self.assertIn("other", str(cm.exception))
+        self.assertIn("expired", str(cm.exception))
+        self.assertEqual(self.held(), {"staging": "other"})
+
+    def test_polls_back_off(self):
+        sl.lock_take(self.g, "staging", "other", "bob", 12)
+        eng, tries = self.engine(), []
+        real = sl.lock_take
+        with mock.patch.object(sl, "lock_take", lambda *a, **k: (tries.append(self.now - 1000), real(*a, **k))[1]):
+            for _ in range(30):
+                self.wants(eng, "staging")
+                self.now += 30
+        self.assertEqual(tries, [0, 30, 90, 210, 330, 450, 570, 690, 810])
+        self.assertEqual(self.out, ["staging svc wait other"])
+
+    def test_a_killed_wait_keeps_its_clock_and_its_line(self):
+        oid = sl.lock_take(self.g, "staging", "other", "bob", 12)
+        eng = self.engine()
+        self.wants(eng, "staging")
+        again = self.engine()  # SIGKILL: no release ran
+        self.now += 300
+        self.assertEqual(self.wants(again, "staging"), "wait")
+        self.assertEqual((again.deadline, self.out), (eng.deadline, ["staging svc wait other"]))
+        sl.lock_release(self.g, "staging", oid)
+        self.now += 300
+        self.assertEqual(self.wants(again, "staging"), "ok")
+        self.assertEqual(again.deadline, {})
+        with open(again.jpath) as fh:
+            self.assertEqual([json.loads(ln).get("event") for ln in fh], ["lock-wait", "lock-taken"])
+
+    def test_a_holder_that_changes_mid_read_is_still_waited_for(self):
+        other = os.path.join(tempfile.mkdtemp(dir=self.t), "svc")  # another machine: it has no lock objects yet
+        git(self.w, "clone", "-q", git(self.w, "remote", "get-url", "origin"), other)
+        oid, real, turned = sl.lock_take(self.g, "staging", "first", "bob", 12), sl.Git.run, []
+
+        def run(g, *a, **k):
+            if g.path == other and a[0] == "fetch" and not turned:
+                turned.append(1)
+                sl.lock_release(self.g, "staging", oid)
+                sl.lock_take(self.g, "staging", "second", "bob", 12)
+            return real(g, *a, **k)
+        with mock.patch.object(sl.Git, "run", run), self.assertRaises(sl.Busy) as cm:
+            sl.lock_take(sl.Git(other), "staging", "r", "a", 12)
+        self.assertEqual((turned, cm.exception.run), ([1], "second"))
+
+    def test_a_level_never_ends_with_its_lock_still_held(self):
+        eng = self.engine()
+        eng.claim("svc", "staging")
+        with mock.patch.object(sl, "lock_release", lambda *a: False), self.assertRaises(Stop) as cm:
+            eng.tick(lambda *u: "done", "staging", "svc")
+        self.assertIn("svc/staging", str(cm.exception))
+        self.assertEqual(eng.tick(lambda *u: "done", "staging", "svc"), "done")
+        self.assertEqual(self.held(), {})
+
+    def test_a_waiting_unit_holds_nothing(self):
+        sl.lock_take(self.g, "main", "other", "bob", 12)
+        self.assertEqual(self.wants(self.engine(), "staging", "main"), "wait")
+        self.assertEqual(self.held(), {"main": "other"})
 
 
 class Clocked(Fixture):

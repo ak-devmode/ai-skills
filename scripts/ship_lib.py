@@ -12,8 +12,8 @@ rest:
                nginx-edit flock (D58); `judge_proof` decides on it, pure.
 It also owns three formats, one module each (D52): ship.toml (a TOML subset — tables, dotted
 headers, strings, ints, bools, nested arrays — parsed here so Python 3.9 needs no tomllib),
-the progress.md PR block, and the run lock (a parentless commit at refs/ship/lock in each repo
-the run touches, D59: creation is exclusive because any update of it is non-fast-forward).
+the progress.md PR block, and the lock (a parentless commit at refs/ship/locks/<level> in the repo
+whose level a run is writing, D59: creation is exclusive because any update of it is non-fast-forward).
 """
 import contextlib
 import fcntl
@@ -339,6 +339,14 @@ class Git:
 # ---------------------------------------------------------------- lock (D59)
 
 
+class Busy(Stop):
+    """Another live run holds the level: its turn first. `run` is the holder."""
+
+    def __init__(self, why, run):
+        super().__init__(why)
+        self.run = run
+
+
 def lock_ref(lv):
     return LEVEL_LOCKS + lv if lv else LOCK_REF
 
@@ -357,13 +365,14 @@ def lock_list(g, *levels):
     for ref, oid in refs.items():
         if ref != LOCK_REF and not ref.startswith(LEVEL_LOCKS):
             continue
-        if not g.ok("cat-file", "-e", oid):  # no local ref: two runs share this clone's refs
-            if g.run("fetch", "-q", "origin", ref, check=False, timeout=120).returncode:
-                now = g.run("ls-remote", "origin", ref, timeout=120).split()
-                if not now:
-                    continue  # released between the two reads
-                g.run("fetch", "-q", "origin", ref, timeout=120)
-                oid = now[0]
+        for _ in range(5):  # the holder can change between the read and the fetch: read again
+            if not oid or g.ok("cat-file", "-e", oid):
+                break
+            g.run("fetch", "-q", "origin", ref, check=False, timeout=120)  # no local ref: runs share this clone's
+            if not g.ok("cat-file", "-e", oid):
+                oid = (g.run("ls-remote", "origin", ref, timeout=120).split() or [None])[0]
+        if not oid:
+            continue  # released since the first read
         try:
             info = json.loads(g.run("log", "-1", "--format=%B", oid))
         except ValueError:
@@ -380,11 +389,15 @@ def lock_read(g, lv):
 def lock_held(repo, lv, info, now=None):
     """The Stop that names who holds `lv` of `repo`."""
     exp = info.get("expires", 0)
-    age = ("expired" if exp < (now or time.time())
+    age = ("expired" if not lock_live(info, now)
            else f"expires {time.strftime('%Y-%m-%d %H:%M', time.localtime(exp))}")
     return Stop(f"{lock_name(repo, lv)} is locked by run {info.get('run')} ({info.get('owner')} on {info.get('host')}, "
                 f"{age}) — wait, resume it on {info.get('host')}, or break it with "
                 f"ship.py unlock --force {repo}{'/' + lv if lv else ''}")
+
+
+def lock_live(info, now=None):
+    return info.get("expires", 0) >= (now or time.time())
 
 
 def lock_mine(info, run):
@@ -393,15 +406,16 @@ def lock_mine(info, run):
 
 def lock_take(g, lv, run, owner, hours, now=None):
     """Take one level's lock for `run`, or adopt it when this run on this host holds it. A
-    whole-repo lock of another run blocks every level. Raises Stop naming the holder, or returns
-    the lock's oid."""
+    whole-repo lock of another run blocks every level. Returns the lock's oid, or raises naming
+    the holder: Busy for a live run, a plain Stop for an expired one or this run on another host."""
     now, repo = now or time.time(), os.path.basename(g.path)
     me = {"run": run, "owner": owner, "host": socket.gethostname(), "expires": int(now + hours * 3600)}
     for _ in range(2):  # a holder can release between the refused push and the read
         held = lock_list(g, None, lv)
         for k, (oid, info) in sorted(held.items(), key=lambda x: x[0] is not None):
             if not lock_mine(info, run):
-                raise lock_held(repo, k, info, now)
+                why = lock_held(repo, k, info, now)
+                raise Busy(str(why), info["run"]) if lock_live(info, now) and info.get("run") != run else why
         if lv in held:
             return held[lv][0]
         empty = g.run("hash-object", "-t", "tree", "-w", "--stdin", inp="")

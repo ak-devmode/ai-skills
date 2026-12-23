@@ -17,8 +17,10 @@ would drop is first cherry-picked down in its own PR (`downpick`). A main merge 
 Alex's `yes` on this process's TTY for the plan's intent hash (D42). A lock commit at
 refs/ship/locks/<level> in a repo (D59) is held only while the run writes that level there: its
 picks' merge, that merge's deploy proof, or a heal into it. So two runs on one repo pipeline. A
-STOP or any other exit releases what is held, and `resume` takes it again. An older engine's
-whole-repo lock (refs/ship/lock) blocks every level until it is released.
+STOP or any other exit releases what is held, and `resume` takes it again. A level another live
+run holds is queued for: the unit waits its turn (up to `lock_wait_minutes`) while the run's
+other repos go on; an expired holder is a STOP. An older engine's whole-repo lock
+(refs/ship/lock) blocks every level until it is released.
 
 Usage:
   ship.py init --docs DIR --project NAME [--org ORG] [--gh-account LOGIN] REPO_PATH... [--check]
@@ -28,7 +30,8 @@ Usage:
   ship.py prblock add|set|show PROGRESS.md [--repo R --pr N --unit U --title T | --level L --value V]
   ship.py unlock --config FILE --force [REPO | REPO/LEVEL ...]
 Output: run prints one line per step: `<env> <repo> #<pr> <step> ok|fail|n/a` (step: pick, ci,
-  rerun, update, merge, cd, deploy, backmerge, downpick, script), then `DONE <run>` or
+  rerun, update, merge, cd, deploy, backmerge, downpick, script), or `<env> <repo> wait <run>` once
+  when a level's lock is held by that run, then `DONE <run>` or
   `STOP <run>: <reason> — then: ship.py resume <run>`.
 Exit:   0 done / plan ok · 1 STOP · 2 usage
 State:  $SHIP_HOME (default ~/.cache/ship): runs/<run>/{run.json,journal.jsonl,prod-token}, wt/<run>/<repo>.
@@ -66,8 +69,8 @@ MERGE_OK = {"CLEAN", "HAS_HOOKS", "UNSTABLE"}
 GREEN = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 PENDING = {"PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING", "REQUESTED", ""}
 DEFAULTS = {"ladder": ["develop", "staging", "main"], "flake_signatures": [], "report_checks": [], "tiers": [],
-            "plans": "plans", "lock_hours": 12, "poll_seconds": 30, "max_wait_minutes": 90, "push_timeout": 120,
-            "envs": {}, "go_module_prefix": "", "repos": {}, "deploy": {}, "reviewer": {}}
+            "plans": "plans", "lock_hours": 12, "lock_wait_minutes": 180, "poll_seconds": 30, "max_wait_minutes": 90,
+            "push_timeout": 120, "envs": {}, "go_module_prefix": "", "repos": {}, "deploy": {}, "reviewer": {}}
 HEADER = ("# ship.toml — /ship config (scope 11). Written by `ship.py init`; hand edits survive:\n"
           "# init adds what the live repos show and never removes a gate or a tier (D43).\n")
 
@@ -204,6 +207,7 @@ class Engine:
         self.approved = set()  # (level, repo, pr, head) the reviewer identity approved this run (D64)
         self.lost = {}  # (unit, operation, its steps so far) -> answers lost to transport (tick)
         self.locks = {}  # (repo, level) -> lock oid; None while the take is in flight. Level None: an older whole-repo lock
+        self.queue = {}  # repo -> (next try, gap, the Busy last seen) while another run holds its level
         self.dpath = os.path.join(self.dir, "deadlines.json")
         try:  # a resume keeps the first deadline of every wait (11.1-r2-13)
             with open(self.dpath) as fh:
@@ -253,14 +257,17 @@ class Engine:
 
     clock = staticmethod(time.time)  # wall clock: deadlines outlive the process (and a reboot)
 
+    def save_deadlines(self):
+        tmp = self.dpath + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(self.deadline, fh)
+        os.replace(tmp, self.dpath)
+
     def wait(self, key, what):
         k = "|".join(map(str, key))
         if k not in self.deadline:
             self.deadline[k] = self.clock() + 60 * self.cfg["max_wait_minutes"]
-            tmp = self.dpath + ".tmp"
-            with open(tmp, "w") as fh:
-                json.dump(self.deadline, fh)
-            os.replace(tmp, self.dpath)
+            self.save_deadlines()
         dl = self.deadline[k]
         if self.clock() > dl:
             raise Stop(f"{what} still pending after {self.cfg['max_wait_minutes']} min")
@@ -324,16 +331,49 @@ class Engine:
 
     def claim(self, repo, *levels):
         """Hold the lock of each level this unit is about to write. False when one was just taken:
-        the world may have moved before it was, so the caller observes again. Taken in ladder
-        order, so two runs that need two levels of a repo never wait on each other."""
-        new = False
-        for lv in sorted(levels, key=self.cfg["ladder"].index):
-            if self.locks.get((repo, lv)) is None:
+        the world may have moved before it was, so the caller observes again. Raises Busy (tick
+        turns it into a wait) while another live run holds one; a waiting unit keeps none of the
+        locks it asked for, so two runs never wait on each other."""
+        levels = sorted(levels, key=self.cfg["ladder"].index)
+        need = [lv for lv in levels if self.locks.get((repo, lv)) is None]
+        if not need:
+            return True
+        k = f"lock|{repo}|{levels[-1]}"
+        due, _, busy = self.queue.get(repo, (0, 0, None))
+        if busy and self.clock() < min(due, self.deadline.get(k, 0)):
+            raise busy
+        try:
+            for lv in need:
                 self.locks[(repo, lv)] = None
                 self.locks[(repo, lv)] = sl.lock_take(self.git(repo), lv, self.run_id, self.spec["owner"],
                                                       self.cfg["lock_hours"])
-                new = True
-        return not new
+        except sl.Busy as e:
+            self.release(repo, need)
+            self.queued(k, levels[-1], repo, e)
+            raise
+        self.queue.pop(repo, None)
+        if self.deadline.pop(k, None) is not None:
+            self.save_deadlines()
+            self.journal(event="lock-taken", level=levels[-1], repo=repo)
+        return False
+
+    def queued(self, k, lv, repo, busy):
+        """Record one refused take: the wait's clock (kept over a kill), its line (once per wait and
+        holder) and when to try again. STOPs once the wait has lasted lock_wait_minutes."""
+        cap, now = self.cfg["lock_wait_minutes"], self.clock()
+        if k not in self.deadline:
+            self.deadline[k] = now + 60 * cap
+            self.save_deadlines()
+        if now >= self.deadline[k]:
+            raise Stop(f"waited {cap} min for its turn: {busy}")
+        gap = min(2 * self.queue[repo][1], 4 * self.cfg["poll_seconds"]) if repo in self.queue else self.cfg["poll_seconds"]
+        self.queue[repo] = (now + gap, gap, busy)
+        line = f"{self.cfg['envs'].get(lv, lv)} {repo} wait {busy.run}"
+        key = f"{line}@{self.deadline[k]}"
+        if key not in self.seen:
+            self.seen.add(key)
+            self.journal(event="lock-wait", key=key, line=line, level=lv, repo=repo, holder=busy.run)
+            self.out(line)
 
     def release(self, repo=None, levels=None):
         """Release every lock this run holds (or only `repo`'s, or its `levels`); self.locks keeps
@@ -352,6 +392,10 @@ class Engine:
                     del self.locks[k]
             except Exception:  # unreadable or hung: still listed as held; the next one must be freed
                 continue
+        if not repo and any(k.startswith("lock|") for k in self.deadline):  # a stopped run leaves the queue
+            self.deadline = {k: v for k, v in self.deadline.items() if not k.startswith("lock|")}
+            with contextlib.suppress(OSError):
+                self.save_deadlines()
 
     def unreleased(self):
         ks = sorted(f"{r}/{lv}" if lv else r for r, lv in self.locks)
@@ -421,7 +465,12 @@ class Engine:
             st = act(*unit)
             if st == "done":  # merged, proven, or nothing to write: the next run may write this level
                 self.release(unit[-1])
+                held = [sl.lock_name(*k) for k in self.locks if k[0] == unit[-1]]
+                if held:  # never move up still holding this level
+                    raise Stop(f"{', '.join(held)}: the work there is done but the lock would not release")
             return st
+        except sl.Busy:
+            return "wait"
         except sl.Lost as e:
             own = tuple(f"{self.cfg['envs'].get(lv, lv)} {unit[-1]} #" for lv in unit[:-1])
             k = (unit, e.op, sum(x.startswith(own) for x in self.seen))  # its own new step line restarts the budget
@@ -1241,7 +1290,10 @@ def make_plan(cfg, gh, spec, rows, gitf, out=None):
         writes = [None, *cfg["ladder"][:cfg["ladder"].index(spec["to"]) + 1]]
         for lv, (_, info) in sl.lock_list(gitf(r)).items():
             if lv in writes and info.get("run") != spec.get("run"):
-                raise sl.lock_held(r, lv, info)
+                if not sl.lock_live(info):
+                    raise sl.lock_held(r, lv, info)
+                say(f"{lv or 'every level'} {r} held by run {info['run']} ({info.get('owner')} on {info.get('host')})"
+                    " — the run waits its turn")
     for lv in levels:
         for r in repos:
             if lv not in cfg["repos"][r]["levels"] or cfg["repos"][r].get("script") or spec.get("whole_tip"):

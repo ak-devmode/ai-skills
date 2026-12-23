@@ -88,7 +88,9 @@ SH_BUILTIN = {"HOME", "PATH", "PWD", "OLDPWD", "USER", "LOGNAME", "SHELL", "TMPD
 # runners set NODE_ENV) — WellMed scope 197, verify 197.2 (sessionCookies.ts read NODE_ENV).
 # CI runners set CI (GitHub Actions, GitLab, Buildkite…) and GitHub sets GITHUB_ACTIONS: a test
 # that switches on them reads the runner, not an app contract (WellMed 231 verify, pgtest.go).
-RUNTIME_ENV = {"NODE_ENV", "CI", "GITHUB_ACTIONS"}
+# Docker sets and reads DOCKER_HOST for its own client: a test helper that checks it reads the
+# toolchain, not an app contract (WellMed 247 verify, consultation testdb.go).
+RUNTIME_ENV = {"NODE_ENV", "CI", "GITHUB_ACTIONS", "DOCKER_HOST"}
 # A heredoc whose delimiter is quoted (<<'X', <<"X", <<\X, <<-'X') is literal: `$1$I` in a SQL
 # body is never a shell read (WellMed 233 preflight, `format('%1$I', …)`).
 SH_HEREDOC_QUOTED = re.compile(r"(?<!<)<<-?\s*(?:'([^']+)'|\"([^\"]+)\"|\\(\w+))")
@@ -369,7 +371,11 @@ ENV_DECL_LINE = re.compile(r"^\s*(?:export\s+|-\s*)?([A-Z][A-Z0-9_]*)\s*[:=]")
 SEG = r"[A-Za-z0-9_.{}$%<>:-]+"
 SSM_LITERAL = re.compile(r"['\"`](/" + SEG + r"(?:/" + SEG + r")+)['\"`]")
 SSM_FLAG = re.compile(r"--names?\s+['\"]?(/" + SEG + r"(?:/" + SEG + r")+)")
-SSM_HINT = re.compile(r"(?i)ssm|parameter")
+# `ssm` as a word of its own (ssm_param, get_ssm, SSM), never inside `assessment` (WellMed 247)
+SSM_HINT = re.compile(r"(?i)(?<![a-z])ssm(?![a-z])|parameter")
+# Sibling repos found by layout: `<x>-infrastructure` declares SSM paths, `<x>-gateway[-go]` declares routes.
+SIBLING_INFRA = re.compile(r"-infrastructure$")
+SIBLING_GATEWAY = re.compile(r"-gateway(-go)?$")
 SSM_DECL_FILE = re.compile(r"(\.tf$|(^|/)FLEET\.md$|(^|/)ssm[^/]*/(.*/)?[^/]+\.(md|json|ya?ml|txt)$"
                            r"|(^|/)ssm[\w.-]*\.(md|json|ya?ml|txt)$)")
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -738,8 +744,12 @@ def extract(files, full=None):
                         seen.add(name)
                         refs.append(ref("env", name, None, path, lineno))
             if SSM_HINT.search(text):
+                http = {route_path(m.group(i)) for rx, i in ((ROUTE_FETCH, 1), (ROUTE_AXIOS, 2), (ROUTE_GOHTTP, 2),
+                                                             (ROUTE_CLIENT, 3)) for m in rx.finditer(text)}
                 for rx in (SSM_LITERAL, SSM_FLAG):
                     for m in rx.finditer(text):
+                        if m.group(1) in http:  # the same path is this line's HTTP call: a route, not a parameter
+                            continue
                         refs.append(ref("ssm", m.group(1), None, path, lineno))
             for m in PY_PB2.finditer(text):
                 for k in PY_KWARG.finditer(m.group(2)):
@@ -774,9 +784,11 @@ def extract(files, full=None):
 # ---------- declaration indexes (built lazily, per kind) ---------------------------
 
 class Index:
-    def __init__(self, repo_tree, decl_trees, pinned=None):
+    def __init__(self, repo_tree, decl_trees, pinned=None, siblings=None):
         self.repo = repo_tree
         self.all = [repo_tree] + decl_trees
+        # siblings: {"ssm": [tree], "route": [tree]} — read for that one kind only
+        self.sib = siblings or {}
         self._env = self._ssm = self._proto = self._route = None
         self._pinned_fn, self._pinned = pinned, None  # () -> [(dir, label)], built on first miss
 
@@ -802,7 +814,7 @@ class Index:
     def ssm(self):
         if self._ssm is None:
             self._ssm = []
-            for tree in self.all:
+            for tree in self.all + self.sib.get("ssm", []):
                 paths = [p for p in tree.paths if SSM_DECL_FILE.search(p)]
                 for p, text in tree.read(paths).items():
                     rx = SSM_DECL_TF if p.endswith(".tf") else SSM_DECL_ANY
@@ -845,7 +857,7 @@ class Index:
         """[(method or None, path, where)] from router registrations."""
         if self._route is None:
             self._route = []
-            for tree in self.all:
+            for tree in self.all + self.sib.get("route", []):
                 paths = [p for p in tree.paths if is_source(p) and not TEST_FILE.search(p)]
                 for p, text in tree.read(paths).items():
                     # Group prefixes bind in declaration order and reset at each top-level
@@ -873,7 +885,7 @@ class Index:
                                     method, raw = mm.groups()
                             elif verb.lower() not in ("all", "any"):
                                 method = verb.upper()
-                            if raw.startswith("/"):
+                            if raw.startswith("/") or (raw == "" and recv in groups):  # Group("/x").Get("")
                                 self._route.append((method, groups.get(recv, "").rstrip("/") + raw, where))
                         for m in ROUTE_LARAVEL.finditer(line):
                             verb, raw = m.groups()
@@ -900,6 +912,37 @@ def repo_names(repo):
         pass
     names.append(os.path.basename(os.path.realpath(repo)))
     return list(dict.fromkeys(n for n in names if n))
+
+
+def sibling_trees(repo, taken):
+    """Sibling checkouts of the scanned repo, by layout: in the folder holding the repo (and the one holding
+    its primary checkout, for a linked worktree) a `*-infrastructure` repo supplies SSM declarations and a
+    `*-gateway[-go]` repo supplies route declarations. Unreadable or already-given repos are skipped."""
+    homes = [os.path.dirname(os.path.realpath(repo))]
+    try:
+        common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+        if os.path.basename(common) == ".git":
+            homes.append(os.path.dirname(os.path.dirname(common)))
+    except GitError:
+        pass
+    skip = {os.path.realpath(t) for t in taken} | {os.path.realpath(repo)}
+    out = {"ssm": [], "route": []}
+    for home in dict.fromkeys(homes):
+        try:
+            names = sorted(os.listdir(home))
+        except OSError:
+            continue
+        for n in names:
+            path = os.path.realpath(os.path.join(home, n))
+            kind = "ssm" if SIBLING_INFRA.search(n) else "route" if SIBLING_GATEWAY.search(n) else None
+            if not kind or path in skip or not os.path.exists(os.path.join(path, ".git")):
+                continue
+            try:
+                out[kind].append(Tree(path, "HEAD"))
+            except GitError:
+                continue
+            skip.add(path)
+    return out
 
 
 def tree_label(tree):
@@ -1082,6 +1125,7 @@ def main(argv):
         imports = go_proto_imports(go_texts)
         go_mod = tree.read(["go.mod"])["go.mod"] if imports and "go.mod" in tree.paths else ""
         idx = Index(tree, [Tree(d, "HEAD") for d in a.decl_repo],
+                    siblings=sibling_trees(a.repo, a.decl_repo),
                     pinned=(lambda: pinned_proto_dirs(a.repo, go_mod, imports)) if go_mod else None)
     except GitError as exc:
         print(message("ERROR", "git could not read the repo", "a readable git repo and revision",

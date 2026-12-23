@@ -341,6 +341,11 @@ CASES = [
      {},
      {"x/pg.go": "package x\nvar a = os.Getenv(\"CI\")\nvar b = os.Getenv(\"GITHUB_ACTIONS\")\n"},
      0, r"found 2 · resolved 2", ""),
+    # WellMed 247: a test helper checking Docker's own daemon address is not an app contract
+    ("DOCKER_HOST is set by the Docker toolchain",
+     {},
+     {"x/testdb.go": "package x\nvar h = os.Getenv(\"DOCKER_HOST\")\n"},
+     0, r"found 1 · resolved 1", ""),
     # WellMed 231: a one-line array assignment binds (`TF=(--workspace w1 …)`)
     ("a one-line array assignment binds its name",
      {},
@@ -590,6 +595,93 @@ class TestGrepOwnCommits(unittest.TestCase):
     def test_grep_matching_nothing_fails_closed(self):
         p = self.repo.check("--grep", r"\[999")
         self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+
+
+class TestSiblingRepos(unittest.TestCase):
+    """WellMed 247: a client repo's SSM paths live in the sibling `*-infrastructure` repo's ssm/parameters,
+    its routes in the sibling `*-gateway-go` repo behind Fiber Group prefixes. Found by layout (same parent
+    folder), no --decl-repo; a name declared nowhere must still fail."""
+
+    INFRA = json.dumps([{"path": "/wellmed/{env}/gateway-go/JWT_SECRET", "type": "SecureString"}])
+    GATEWAY = ('package patient_emr\n'
+               'func Register(r fiber.Router) {\n'
+               '\temr := r.Group("/patient-emr")\n'
+               '\tpatientGroup := emr.Group("/patient")\n'
+               '\tpatientGroup.Get("", h.Index)\n'
+               '\tpatientGroup.Get("/:id", h.Show)\n'
+               '\temr.Get("/assessment/:reg/:ve/medical-support", h.MS)\n'
+               '}\n')
+
+    def setUp(self):
+        self.fresh()
+
+    def fresh(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def sibling(self, name, files):
+        path = os.path.join(self.tmp.name, name)
+        os.makedirs(path)
+        git(path, "init", "-q", "-b", "main")
+        write(path, dict({"README.md": "x\n"}, **files))
+        git(path, "add", "-A")
+        git(path, "commit", "-q", "-m", "init")
+        return path
+
+    def scan(self, src, siblings=True, name="kalpa-client"):
+        if siblings:
+            self.sibling("wellmed-infrastructure", {"ssm/parameters/gateway-go.json": self.INFRA})
+            self.sibling("wellmed-gateway-go", {"internal/route/v1/patient_emr/routes.go": self.GATEWAY})
+        path = self.sibling(name, {"src/a.py": "x = 1\n"})
+        base = git(path, "rev-parse", "HEAD")
+        write(path, {"src/a.py": src})
+        git(path, "add", "-A")
+        git(path, "commit", "-q", "-m", "head")
+        return run("resolve-identifiers.py", "--repo", path, "--range", f"{base}..HEAD")
+
+    def test_historic_ssm_declared_in_sibling_infra_repo(self):
+        for ph in ("<env>", "{env}", "{ENV}"):
+            with self.subTest(placeholder=ph):
+                self.fresh()
+                p = self.scan(f'ssm_param(f"/wellmed/{ph}/gateway-go/JWT_SECRET")\n')
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertIn("unresolved 0", p.stdout)
+
+    def test_historic_route_declared_in_sibling_gateway_through_groups(self):
+        p = self.scan('api.get("/patient-emr/patient")\napi.get("/patient-emr/patient/{pid}")\n')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("resolved 2", p.stdout)
+
+    def test_historic_route_with_params_is_not_ssm_even_when_the_path_spells_ssm(self):
+        # `assessment` contains "ssm"; the call is an HTTP get, not a parameter read
+        p = self.scan('api.get(f"/patient-emr/assessment/{reg_id}/{ve_id}/medical-support")\n')
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertNotIn("ssm `", p.stdout)
+
+    def test_historic_http_path_on_a_line_that_hints_ssm_is_a_route_not_ssm(self):
+        p = self.scan('api.get("/patient-emr/ssm/{id}/parameter")\n')
+        self.assertNotIn("ssm `", p.stdout)
+        self.assertIn("route `/patient-emr/ssm/{id}/parameter`", p.stdout)
+
+    def test_historic_ssm_declared_nowhere_still_fails(self):
+        p = self.scan('ssm_param("/wellmed/{env}/gateway-go/NOT_DECLARED")\n')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("ssm `/wellmed/{env}/gateway-go/NOT_DECLARED` does not resolve", p.stdout)
+
+    def test_historic_route_declared_nowhere_still_fails(self):
+        p = self.scan('api.get("/patient-emr/nonexistent")\n')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("route `/patient-emr/nonexistent` does not resolve", p.stdout)
+
+    def test_historic_without_siblings_the_declared_names_do_not_resolve(self):
+        p = self.scan('ssm_param("/wellmed/{env}/gateway-go/JWT_SECRET")\n', siblings=False)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+
+    def test_historic_real_ssm_literal_on_a_client_call_line_still_checked(self):
+        # an SSM read that is not an HTTP call keeps its kind: undeclared → fail
+        p = self.scan('boto.get_parameter(Name="/wellmed/develop/other/MISSING_ONE")\n')
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("ssm `/wellmed/develop/other/MISSING_ONE`", p.stdout)
 
 
 if __name__ == "__main__":

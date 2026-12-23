@@ -99,12 +99,89 @@ class TestJudge(unittest.TestCase):
         self.assertIn("(1 commits)", prompt)
         self.assertIn(self.rid, prompt)
 
+    def strip_ran_at(self):
+        # as if no runner row executed in svc: the judge rows-only case
+        with open(self.log) as fh:
+            recs = [json.loads(x) for x in fh]
+        for r in recs:
+            r["ran_at"] = None
+        with open(self.log, "w") as fh:
+            fh.writelines(json.dumps(r) + "\n" for r in recs)
+
+    def review(self, rng):
+        with open(os.path.join(self.scope, "artifacts", "review-9.1.jsonl"), "w") as fh:
+            fh.write(json.dumps({"record": "review", "review_id": "9.1-r1", "range": {"svc": rng}}) + "\n")
+
+    def prepare(self, name, *extra):
+        p = self.judge("prepare", "--out-dir", os.path.join(self.tmp.name, name.replace(" ", "-")), *extra)
+        return p, (read(p.stdout.split("prompt: ")[1].split()[0]) if p.returncode == 0 else p.stdout + p.stderr)
+
+    def test_prepare_reads_up_to_where_the_rows_ran(self):
+        # §4.3a: the judge's range ends where this run's rows executed (`ran_at`), pinned or not;
+        # a review recorded later, or a --range ending elsewhere, never moves it (r2-02, r3-01)
+        self.ledger(self.base)
+        work = git(self.svc, "rev-parse", "HEAD")  # setUp's run executed here, unpinned
+        git(self.svc, "commit", "-q", "--allow-empty", "-m", "later work")
+        later = git(self.svc, "rev-parse", "HEAD")
+        self.review(f"{work}..{later}")
+        cases = [("executed head wins", (), 0, f"`{self.base}..{work}` (1 commits)"),
+                 ("conflicting --range refused", ("--range", f"svc={self.base}..{later}"), 3, "ends where this run")]
+        for name, extra, code, want in cases:
+            with self.subTest(case=name):
+                p, got = self.prepare(name, *extra)
+                self.assertEqual(p.returncode, code, p.stdout + p.stderr)
+                self.assertIn(want, got)
+
+    def test_prepare_reads_legacy_records_where_they_ran(self):
+        # records written before ran_at: an executed row's pin, else its sha, ends the range;
+        # the latest review never does (review r4-02)
+        self.ledger(self.base)
+        work = git(self.svc, "rev-parse", "HEAD")
+        git(self.svc, "commit", "-q", "--allow-empty", "-m", "later")
+        later = git(self.svc, "rev-parse", "HEAD")
+        self.review(f"{work}..{later}")
+        for name, pin in (("pinned legacy", {"sha": work, "source": "review 9.1-r0 (detached worktree)"}),
+                          ("unpinned legacy", None)):
+            with self.subTest(case=name):
+                with open(self.log) as fh:
+                    recs = [json.loads(x) for x in fh]
+                for r in recs:
+                    r.pop("ran_at", None)
+                    r["pin"] = pin if r["command"] != "judge" else None
+                with open(self.log, "w") as fh:
+                    fh.writelines(json.dumps(r) + "\n" for r in recs)
+                p, got = self.prepare(name)
+                self.assertEqual(p.returncode, 0, got)
+                self.assertIn(f"`{self.base}..{work}` (1 commits)", got)
+
+    def test_prepare_without_executed_rows_falls_back(self):
+        # judge rows alone: an explicit --range, else the reviewed head, else HEAD (r3-05)
+        self.ledger(self.base)
+        work = git(self.svc, "rev-parse", "HEAD")
+        git(self.svc, "commit", "-q", "--allow-empty", "-m", "another unit")
+        self.strip_ran_at()
+        cases = [("reviewed head", f"{self.base}..{work}", (), 0, f"`{self.base}..{work}` (1 commits)"),
+                 ("reviewed head not in the clone", f"{self.base}..{'f' * 40}", (), 3, "head is not in svc"),
+                 ("explicit --range wins over a missing reviewed head", f"{self.base}..{'f' * 40}",
+                  ("--range", f"svc={self.base}..{work}"), 0, f"`{self.base}..{work}` (1 commits)")]
+        for name, rng, extra, code, want in cases:
+            with self.subTest(case=name):
+                self.review(rng)
+                p, got = self.prepare(name, *extra)
+                self.assertEqual(p.returncode, code, p.stdout + p.stderr)
+                self.assertIn(want, got)
+
     # ---- prepare --lean (plan 7)
     def commit_file(self, name, lines):
         with open(os.path.join(self.svc, name), "w") as fh:
             fh.write("".join(f"{x}\n" for x in lines))
         git(self.svc, "add", "-A")
         git(self.svc, "commit", "-q", "-m", name)
+        # the runner runs after the unit's commits, as /verify does: its rows' ran_at ends the
+        # judge's range (§4.3a), so a run taken before this commit would not show it
+        p = run("verify-run.py", "run", "--table", os.path.join(self.scope, "finish-conditions.md"),
+                "--log", self.log, "--owner", "9.1", env=self.env)
+        self.rid = p.stdout.split("run_id: ")[1].split()[0]
 
     def prepared(self, *flags):
         p = self.judge("prepare", "--out-dir", os.path.join(self.tmp.name, "w"), *flags)

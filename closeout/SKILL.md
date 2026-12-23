@@ -1,6 +1,7 @@
 ---
 name: closeout
-version: 1.7.0
+version: 1.8.0
+effort: high
 description: |
   Local repo self-heal after a /plan run. Consumes closeout-prep.md and leaves the
   repo healthier than /plan found it: re-runs tests, spot-checks pattern references,

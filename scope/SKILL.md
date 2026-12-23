@@ -1,6 +1,7 @@
 ---
 name: scope
 version: 3.14.0
+effort: xhigh
 description: |
   Task scoping, skill router, and progress tracker. Reads current context (git diff,
   branch, CLAUDE.md, open files), eliminates assumptions via two rounds of open-ended

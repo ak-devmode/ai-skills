@@ -1656,6 +1656,30 @@ class LockQueue(LockFixture):
             sl.lock_take(sl.Git(other), "staging", "r", "a", 12)
         self.assertEqual((turned, cm.exception.run), ([1], "second"))
 
+    def test_losing_every_push_race_still_waits_for_the_last_winner(self):
+        real, held = sl.Git.push, []
+
+        def push(g, *a, **k):
+            """Before each of run r's pushes another run gets in first; all but the last let go at once."""
+            if any(":refs/ship/locks/" in x for x in a) and not getattr(self, "inner", 0):
+                self.inner = 1
+                try:
+                    held.append(sl.lock_take(self.g, "staging", f"w{len(held)}", "bob", 12))
+                finally:
+                    self.inner = 0
+                out = real(g, *a, **k)
+                self.assertFalse(out[0])
+                if len(held) < 3:  # gone again before r reads it
+                    sl.Git.push = real
+                    sl.lock_release(self.g, "staging", held.pop())
+                    held.append(None)
+                    sl.Git.push = push
+                return out
+            return real(g, *a, **k)
+        with mock.patch.object(sl.Git, "push", push), self.assertRaises(sl.Busy) as cm:
+            sl.lock_take(self.g, "staging", "r", "a", 12)
+        self.assertEqual(cm.exception.run, "w2")
+
     def test_a_level_never_ends_with_its_lock_still_held(self):
         eng = self.engine()
         eng.claim("svc", "staging")

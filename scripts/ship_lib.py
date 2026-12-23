@@ -410,7 +410,7 @@ def lock_take(g, lv, run, owner, hours, now=None):
     the holder: Busy for a live run, a plain Stop for an expired one or this run on another host."""
     now, repo = now or time.time(), os.path.basename(g.path)
     me = {"run": run, "owner": owner, "host": socket.gethostname(), "expires": int(now + hours * 3600)}
-    for _ in range(2):  # a holder can release between the refused push and the read
+    for last in (False, False, False, True):  # each refused push is followed by a read naming its winner
         held = lock_list(g, None, lv)
         for k, (oid, info) in sorted(held.items(), key=lambda x: x[0] is not None):
             if not lock_mine(info, run):
@@ -418,6 +418,8 @@ def lock_take(g, lv, run, owner, hours, now=None):
                 raise Busy(str(why), info["run"]) if lock_live(info, now) and info.get("run") != run else why
         if lv in held:
             return held[lv][0]
+        if last:
+            break
         empty = g.run("hash-object", "-t", "tree", "-w", "--stdin", inp="")
         oid = g.run("commit-tree", empty, "-m", json.dumps(me, sort_keys=True))
         if g.push(f"{oid}:{lock_ref(lv)}")[0]:

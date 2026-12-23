@@ -1244,35 +1244,35 @@ class Locks(Fixture):
 
     def test_competing_lock_owners_one_wins(self):
         g = sl.Git(self.w)
-        oid = sl.lock_take(g, "run-a", "alex", 12)
+        oid = sl.lock_take(g, "staging", "run-a", "alex", 12)
         with self.assertRaises(Stop) as cm:
-            sl.lock_take(g, "run-b", "alex", 12)
+            sl.lock_take(g, "staging", "run-b", "alex", 12)
         self.assertIn("locked by run run-a", str(cm.exception))
         self.assertIn("unlock --force", str(cm.exception))
-        self.assertEqual(sl.lock_take(g, "run-a", "alex", 12), oid)  # same run, same host: adopt
+        self.assertEqual(sl.lock_take(g, "staging", "run-a", "alex", 12), oid)  # same run, same host: adopt
 
     def test_expired_lock_is_reported_and_unlock_force_breaks_it(self):
         g = sl.Git(self.w)
-        sl.lock_take(g, "old", "alex", 1, now=1000)
+        sl.lock_take(g, "staging", "old", "alex", 1, now=1000)
         with self.assertRaises(Stop) as cm:
-            sl.lock_take(g, "new", "alex", 1)
+            sl.lock_take(g, "staging", "new", "alex", 1)
         self.assertIn("expired", str(cm.exception))
         self.config({"svc": ""})
         self.assertEqual(self.ship("unlock", "--config", self.cfg, "--force"), 0)
-        self.assertIn("unlock svc: released run old", self.out[-1])
-        sl.lock_take(g, "new", "alex", 1)
+        self.assertIn("unlock svc/staging: released run old", self.out[-1])
+        sl.lock_take(g, "staging", "new", "alex", 1)
 
     def test_release_only_by_expected_oid(self):
         g = sl.Git(self.w)
-        sl.lock_take(g, "run-a", "alex", 12)
-        self.assertFalse(sl.lock_release(g, "0" * 40))
-        self.assertEqual(sl.lock_read(g)[1]["run"], "run-a")
+        sl.lock_take(g, "staging", "run-a", "alex", 12)
+        self.assertFalse(sl.lock_release(g, "staging", "0" * 40))
+        self.assertEqual(sl.lock_read(g, "staging")[1]["run"], "run-a")
 
-    def test_plan_refuses_a_repo_locked_by_another_run(self):
+    def test_plan_refuses_a_level_locked_by_another_run(self):
         self.config({"svc": ""})
         self.feature("svc", 1, [("b.txt", "", "pr1\n")])
         self.scope("s1", [("svc", 1)])
-        sl.lock_take(sl.Git(self.w), "other", "alex", 12)
+        sl.lock_take(sl.Git(self.w), "staging", "other", "alex", 12)
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
         self.assertIn("locked by run other", self.stop())
 
@@ -1293,8 +1293,8 @@ class LocksFreedOnStop(Fixture):
         self.scope("s2", [("svc", 2)])
 
     def holder(self, repo):
-        info = sl.lock_read(sl.Git(self.src[repo]))[1]
-        return info and info["run"]
+        """The run holding any lock of `repo`, whatever the level."""
+        return next((info["run"] for _, info in sl.lock_list(sl.Git(self.src[repo])).values()), None)
 
     def stopped(self):
         self.answer = "no"
@@ -1312,11 +1312,11 @@ class LocksFreedOnStop(Fixture):
 
     def test_resume_refuses_a_foreign_lock_and_leaves_only_that_one(self):
         run = self.stopped()
-        sl.lock_take(sl.Git(self.src["svc"]), "other", "bob", 12)
+        sl.lock_take(sl.Git(self.src["svc"]), "main", "other", "bob", 12)
         merges = list(self.gh.merges)
         self.out.clear()
         self.assertEqual(self.ship("resume", run), 1)
-        self.assertIn("svc is locked by run other (bob on", self.stop())
+        self.assertIn("svc/main is locked by run other (bob on", self.stop())
         self.assertEqual(self.gh.merges, merges)
         self.assertEqual((self.holder("gw"), self.holder("svc")), (None, "other"))  # gw was taken first, then freed
 
@@ -1333,7 +1333,7 @@ class LocksFreedOnStop(Fixture):
         held = []
 
         def die(slug, base, n):
-            held.append(self.holder("svc"))
+            held.append(self.holder(slug.split("/")[1]))
             os.kill(os.getpid(), signal.SIGTERM)
         self.gh.on_merge = die
         with self.assertRaises(SystemExit) as cm:
@@ -1345,14 +1345,17 @@ class LocksFreedOnStop(Fixture):
     def test_a_signal_during_the_stop_release_still_frees_the_rest(self):
         real, hits = sl.lock_release, []
 
-        def release(g, oid):
+        def release(g, lv, oid):
+            if lv != "main":  # the staging locks went before the main leg
+                return real(g, lv, oid)
             hits.append(oid)
             if len(hits) == 1:
                 raise SystemExit(143)
-            return real(g, oid)
+            return real(g, lv, oid)
         self.answer = "no"
         with mock.patch.object(sl, "lock_release", release), self.assertRaises(SystemExit):
             self.run_to("main", "s1")
+        self.assertTrue(hits)
         self.assertEqual((self.holder("svc"), self.holder("gw")), (None, None))
 
     def test_a_lock_that_will_not_release_is_named_beside_the_stop_reason(self):
@@ -1360,7 +1363,167 @@ class LocksFreedOnStop(Fixture):
             self.answer = "no"
             self.assertEqual(self.run_to("main", "s1"), 1)
         self.assertIn("prod merge declined", self.stop())
-        self.assertIn(f"ship.py unlock --config {self.cfg} --force gw svc", self.stop())
+        self.assertIn(f"ship.py unlock --config {self.cfg} --force gw/main gw/staging svc/staging", self.stop())
+
+
+class PerLevelLocks(Fixture):
+    """11.2-locks item 1: a run holds `<repo>/<level>` only while it writes that level, so two runs
+    on one repo pipeline: one on its main leg while the other does develop -> staging."""
+
+    def setUp(self):
+        super().setUp()
+        self.w = self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.feature("svc", 2, [("c.txt", "", "pr2\n")])
+        self.scope("s1", [("svc", 1)])
+        self.scope("s2", [("svc", 2)])
+        self.g = sl.Git(self.w)
+
+    def held(self):
+        """{level: run} on the remote; None is an older engine's whole-repo lock."""
+        return {lv: info["run"] for lv, (_, info) in sl.lock_list(self.g).items()}
+
+    def old_lock(self, run="old-run", host="elsewhere", expires=4102444800):
+        bare = self.gh.remotes["org/svc"]
+        msg = json.dumps({"run": run, "owner": "bob", "host": host, "expires": expires})
+        oid = git(bare, "commit-tree", git(bare, "hash-object", "-t", "tree", "-w", "--stdin", inp=""), "-m", msg)
+        git(bare, "update-ref", "refs/ship/lock", oid)
+        return oid
+
+    def at_merge(self, level, act):
+        """Run act() once, inside the first merge into `level`."""
+        def hook(slug, base, n):
+            if base == level:
+                self.gh.on_merge = None
+                act()
+        self.gh.on_merge = hook
+
+    def second(self, *argv):
+        out = []
+        rc = ship.main(list(argv), gh=self.gh, host=self.host, ask=lambda p: "yes", out=out.append)
+        return rc, out
+
+    def test_staging_leg_runs_while_another_run_holds_main(self):
+        got = []
+
+        def other():
+            got.append(set(self.held()))
+            got.append(self.second("run", "--config", self.cfg, "--to", "staging", "s2"))
+            got.append(set(self.held()))
+        self.at_merge("main", other)
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        before, (rc, out), after = got
+        self.assertEqual((before, after), ({"main"}, {"main"}))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.read("svc", "staging", "c.txt"), "pr2")
+        self.assertEqual(self.read("svc", "main", "b.txt"), "pr1")
+        self.assertNotIn("c.txt", git(self.gh.remotes["org/svc"], "ls-tree", "--name-only", "main").split())
+        self.assertEqual(self.held(), {})
+
+    def test_each_merge_happens_under_its_own_levels_lock_only(self):
+        seen = []
+        self.gh.on_merge = lambda slug, base, n: seen.append((base, set(self.held())))
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        self.assertEqual({b for b, _ in seen}, {"develop", "staging", "main"})
+        self.assertEqual([(b, h) for b, h in seen if h != {b}], [])
+
+    def test_the_lock_covers_the_deploy_proof(self):
+        self.config({"svc": 'cd_workflow = ".github/workflows/cd.yml"'})
+        real, seen = self.host.serving, []
+        cd = "on:\n  push:\n    branches: [develop, staging, main]\n"
+        self.feature("svc", 3, [(".github/workflows/cd.yml", "", cd)])
+        self.scope("s1", [("svc", 3), ("svc", 1)])
+
+        def serving(env, rc):
+            seen.append((env, set(self.held())))
+            return real(env, rc)
+        self.host.serving = serving
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertIn(("staging", {"staging"}), seen)
+        self.assertEqual([x for x in seen if x[1] != {x[0]}], [])
+
+    def test_an_old_repo_lock_blocks_every_level_until_released(self):
+        self.old_lock()
+        for lv in ("develop", "staging", "main"):
+            with self.assertRaises(Stop) as cm:
+                sl.lock_take(self.g, lv, "new", "alex", 12)
+            self.assertIn("old-run", str(cm.exception))
+            self.assertIn("whole repo", str(cm.exception))
+        self.assertEqual(self.held(), {None: "old-run"})
+        self.assertEqual(self.ship("unlock", "--config", self.cfg, "--force"), 0)
+        self.assertEqual(self.out[-1], "unlock svc (whole repo): released run old-run (elsewhere)")
+        sl.lock_take(self.g, "staging", "new", "alex", 12)
+
+    def test_an_old_repo_lock_taken_mid_run_stops_the_next_mutation(self):
+        real = self.gh.pr_create
+        self.gh.pr_create = lambda *a: (self.old_lock(), real(*a))[1]
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn("old-run", self.stop())
+        self.assertEqual(self.gh.merges, [])
+        self.assertEqual(self.held(), {None: "old-run"})
+
+    def test_resume_adopts_and_frees_what_a_killed_process_left(self):
+        self.answer = "no"
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        run = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+        sl.lock_take(self.g, "staging", run, "alex", 12)  # SIGKILLed: nothing released it
+        self.old_lock(run=run, host=ship.socket.gethostname())
+        self.answer = "yes"
+        self.assertEqual(self.ship("resume", run), 0, self.out)
+        self.assertEqual(self.held(), {})
+
+    def test_unlock_takes_a_repo_or_one_of_its_levels(self):
+        for lv in ("staging", "main"):
+            sl.lock_take(self.g, lv, f"r-{lv}", "alex", 12)
+        self.assertEqual(self.ship("unlock", "--config", self.cfg, "--force", "svc/main"), 0)
+        self.assertIn("unlock svc/main: released run r-main", self.out[-1])
+        self.assertEqual(self.held(), {"staging": "r-staging"})
+        self.assertEqual(self.ship("unlock", "--config", self.cfg, "--force", "svc/nope"), 1)
+        self.assertIn("svc/nope not in", self.out[-1])
+        sl.lock_take(self.g, "main", "r-main", "alex", 12)
+        self.assertEqual(self.ship("unlock", "--config", self.cfg, "--force", "svc"), 0)
+        self.assertEqual(self.held(), {})
+        self.old_lock()  # freeing one level cannot free it from a whole-repo lock: say so, not exit 0
+        self.assertEqual(self.ship("unlock", "--config", self.cfg, "--force", "svc/main"), 1)
+        self.assertIn("whole repo", self.out[-1])
+        self.assertEqual(self.held(), {None: "old-run"})
+
+    def test_whole_tip_reads_the_lower_level_only_when_no_run_is_writing_it(self):
+        """A main leg that merges staging's tip must not carry another run's unproven staging merge."""
+        self.assertEqual(self.ship("run", "--config", self.cfg, "--to", "staging", "--whole-tip", "s1"), 0, self.out)
+        sl.lock_take(self.g, "staging", "other", "bob", 12)
+        eng = ship.Engine(ship.load_config(self.cfg), {"run": "r", "whole_tip": True, "owner": "a", "scopes": ["s1"]},
+                          self.gh, self.host, out=self.out.append)
+        with self.assertRaises(Stop) as cm:
+            eng.unit("main", "svc")
+        self.assertIn("locked by run other", str(cm.exception))
+        self.assertEqual(self.held(), {"staging": "other"})
+
+    def test_a_heal_judges_the_higher_tip_it_merged(self):
+        """Another run's fetch moves the shared origin/main ref while a heal is being built."""
+        self.hotfix("svc", "main", "a.txt", "line 3\n", "line 3 hot\n")
+        moved = []
+
+        def contain(g, *a, _real=ship.contain):
+            if not moved:
+                moved.append(self.hotfix("svc", "main", "a.txt", "line 9\n", "line 9 later\n"))
+                git(self.w, "fetch", "-q", "origin")
+            return _real(g, *a)
+        with mock.patch.object(ship, "contain", contain):
+            self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertNotIn(" downpick ", "\n".join(self.out))
+        self.assertIn("line 3 hot", self.read("svc", "staging", "a.txt"))
+
+    def test_fetch_survives_another_runs_ref_lock(self):
+        self.g.fetch()
+        self.hotfix("svc", "main", "a.txt", "line 3\n", "line 3 hot\n")
+        git(self.w, "update-ref", "refs/remotes/origin/main", "origin/develop")
+        lk = os.path.join(self.w, ".git", "refs", "remotes", "origin", "main.lock")
+        open(lk, "w").close()
+        with mock.patch.object(sl.time, "sleep", lambda s: os.path.exists(lk) and os.unlink(lk)):
+            self.g.fetch()
+        self.assertEqual(self.g.tip("origin/main"), git(self.gh.remotes["org/svc"], "rev-parse", "main"))
 
 
 class Clocked(Fixture):
@@ -1958,9 +2121,9 @@ class Robust(Clocked):
         def pc(*a):  # another run force-takes the lock while this one builds its PR
             w = self.src["svc"]
             git(w, "fetch", "-q", "origin")
-            held, _ = sl.lock_read(sl.Git(w))
-            self.assertTrue(held and sl.lock_release(sl.Git(w), held))
-            self.assertTrue(sl.lock_take(sl.Git(w), "other", "bob", 1)[0])
+            held, _ = sl.lock_read(sl.Git(w), "staging")
+            self.assertTrue(held and sl.lock_release(sl.Git(w), "staging", held))
+            self.assertTrue(sl.lock_take(sl.Git(w), "staging", "other", "bob", 1)[0])
             return made(*a)
         self.gh.pr_create = pc
         self.assertEqual(self.run_to("staging", "s1"), 1)
@@ -1985,7 +2148,7 @@ class Robust(Clocked):
         self.assertEqual(self.out[-1], "unlock svc: no lock")
         self.assertEqual(self.ship("unlock", "--config", self.cfg, "--force", "nope"), 1)
         self.assertIn("nope not in", self.out[-1])
-        sl.lock_take(sl.Git(w), "r", "alex", 1)
+        sl.lock_take(sl.Git(w), "staging", "r", "alex", 1)
         with mock.patch.object(sl, "lock_release", return_value=False):
             self.assertEqual(self.ship("unlock", "--config", self.cfg, "--force"), 1)
 
@@ -2183,7 +2346,7 @@ class Round3(Clocked):
 
     def steal(self):
         bare = self.gh.remotes["org/svc"]
-        git(bare, "update-ref", "refs/ship/lock", git(bare, "rev-parse", "develop"))
+        git(bare, "update-ref", "refs/ship/locks/staging", git(bare, "rev-parse", "develop"))
 
     def stolen_after_take(self):
         real = sl.lock_take
@@ -2216,17 +2379,7 @@ class Round3(Clocked):
         self.assertEqual([c for c in self.gh.calls if c[0] == "merge"], [])
 
     def test_build_push_after_lock_takeover_stops(self):
-        real = ship.make_plan
-
-        calls = []
-
-        def plan(*a, **k):  # taken over after the engine's re-plan read the lock as this run's
-            p = real(*a, **k)
-            calls.append(1)
-            if len(calls) == 2:  # main() plans once before the engine, the engine once after locking
-                self.steal()
-            return p
-        with mock.patch.object(ship, "make_plan", plan):
+        with self.stolen_after_take():
             self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
         self.assertIn("no longer this run's", self.stop())
         bare = self.gh.remotes["org/svc"]
@@ -3513,7 +3666,7 @@ class TransportRetryEngine(Fixture):
 
         def steal(seconds):
             if seconds:
-                git(bare, "update-ref", "refs/ship/lock", git(bare, "rev-parse", "develop"))
+                git(bare, "update-ref", "refs/ship/locks/staging", git(bare, "rev-parse", "develop"))
         with self.engine_sleep(steal):
             self.assertEqual(self.run_to("staging", "s1"), 1)
         self.assertIn("no longer this run's", self.stop())

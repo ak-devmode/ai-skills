@@ -33,7 +33,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import rules_lib  # noqa: E402 — the shared sanitizer (11.1-r3-01)
 import app_lib  # noqa: E402 — the promote App, shared with driver-merge (Alex 74 A)
 
-LOCK_REF = "refs/ship/lock"
+LOCK_REF = "refs/ship/lock"  # an older engine's whole-repo lock: read and honoured, never taken
+LEVEL_LOCKS = "refs/ship/locks/"  # + the level a run is writing
 PICKED = re.compile(r"\(cherry picked from commit ([0-9a-f]{40})\)")
 PR_MERGE = re.compile(r"Merge pull request #(\d+)")
 MIGRATION = re.compile(r"(^|/)migrations?/|\.sql$")
@@ -323,7 +324,12 @@ class Git:
         return p.returncode == 0, (p.stderr or p.stdout).strip()
 
     def fetch(self):
-        self.run("fetch", "-q", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*", timeout=300)
+        """Another run (or Alex) may be fetching into the same clone: a ref it has locked is retried."""
+        args = ("fetch", "-q", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*")
+        p = retrying(lambda: self.run(*args, check=False),
+                     lambda p: p.returncode and re.search(r"cannot lock ref|unable to (create|update)", p.stderr, re.I))
+        if p.returncode:
+            raise Stop(f"git fetch failed in {self.path}: {clip(p.stderr or p.stdout, 300)}")
 
     def tip(self, ref):
         p = self.run("rev-parse", "-q", "--verify", f"{ref}^{{commit}}", check=False)
@@ -333,43 +339,82 @@ class Git:
 # ---------------------------------------------------------------- lock (D59)
 
 
-def lock_read(g):
-    """(oid, {run, owner, host, expires}) of the remote lock, or (None, None) when free."""
-    out = g.run("ls-remote", "origin", LOCK_REF, timeout=120)
-    if not out:
-        return None, None
-    oid = out.split()[0]
-    g.run("fetch", "-q", "origin", f"+{LOCK_REF}:refs/ship/remote-lock", timeout=120)
-    try:
-        return oid, json.loads(g.run("log", "-1", "--format=%B", oid))
-    except ValueError:
-        return oid, {"run": "?", "owner": "?", "host": "?", "expires": 0}
+def lock_ref(lv):
+    return LEVEL_LOCKS + lv if lv else LOCK_REF
 
 
-def lock_take(g, run, owner, hours, now=None):
-    """Take the repo's lock for `run`, or adopt it when this run on this host holds it.
-    Raises Stop naming the holder otherwise. Returns the lock's oid."""
-    now = now or time.time()
+def lock_name(repo, lv):
+    """How a lock is written for people and for `ship.py unlock`: `repo/level`."""
+    return f"{repo}/{lv}" if lv else f"{repo} (whole repo)"
+
+
+def lock_list(g, *levels):
+    """{level: (oid, {run, owner, host, expires})} of the remote locks held; level None is an older
+    engine's whole-repo lock. With `levels`, only those are read."""
+    out = g.run("ls-remote", "origin", *([lock_ref(lv) for lv in levels] or [LOCK_REF, LEVEL_LOCKS + "*"]), timeout=120)
+    refs = {ref: oid for oid, ref in (ln.split() for ln in out.splitlines())}
+    got = {}
+    for ref, oid in refs.items():
+        if ref != LOCK_REF and not ref.startswith(LEVEL_LOCKS):
+            continue
+        if not g.ok("cat-file", "-e", oid):  # no local ref: two runs share this clone's refs
+            if g.run("fetch", "-q", "origin", ref, check=False, timeout=120).returncode:
+                now = g.run("ls-remote", "origin", ref, timeout=120).split()
+                if not now:
+                    continue  # released between the two reads
+                g.run("fetch", "-q", "origin", ref, timeout=120)
+                oid = now[0]
+        try:
+            info = json.loads(g.run("log", "-1", "--format=%B", oid))
+        except ValueError:
+            info = {"run": "?", "owner": "?", "host": "?", "expires": 0}
+        got[None if ref == LOCK_REF else ref[len(LEVEL_LOCKS):]] = (oid, info)
+    return got
+
+
+def lock_read(g, lv):
+    """(oid, info) of one level's lock (None: the whole-repo one), or (None, None) when free."""
+    return lock_list(g, lv).get(lv, (None, None))
+
+
+def lock_held(repo, lv, info, now=None):
+    """The Stop that names who holds `lv` of `repo`."""
+    exp = info.get("expires", 0)
+    age = ("expired" if exp < (now or time.time())
+           else f"expires {time.strftime('%Y-%m-%d %H:%M', time.localtime(exp))}")
+    return Stop(f"{lock_name(repo, lv)} is locked by run {info.get('run')} ({info.get('owner')} on {info.get('host')}, "
+                f"{age}) — wait, resume it on {info.get('host')}, or break it with "
+                f"ship.py unlock --force {repo}{'/' + lv if lv else ''}")
+
+
+def lock_mine(info, run):
+    return (info.get("run"), info.get("host")) == (run, socket.gethostname())
+
+
+def lock_take(g, lv, run, owner, hours, now=None):
+    """Take one level's lock for `run`, or adopt it when this run on this host holds it. A
+    whole-repo lock of another run blocks every level. Raises Stop naming the holder, or returns
+    the lock's oid."""
+    now, repo = now or time.time(), os.path.basename(g.path)
     me = {"run": run, "owner": owner, "host": socket.gethostname(), "expires": int(now + hours * 3600)}
-    empty = g.run("hash-object", "-t", "tree", "-w", "--stdin", inp="")
-    oid = g.run("commit-tree", empty, "-m", json.dumps(me, sort_keys=True))
-    ok, _ = g.push(f"{oid}:{LOCK_REF}")
-    if ok:
-        return oid
-    held, info = lock_read(g)
-    if held and info.get("run") == run and info.get("host") == me["host"]:
-        return held
-    if held is None:
-        raise Stop(f"lock push to {os.path.basename(g.path)} refused and no lock is held — retry")
-    age = "expired" if info.get("expires", 0) < now else f"expires {time.strftime('%Y-%m-%d %H:%M', time.localtime(info.get('expires', 0)))}"
-    raise Stop(f"{os.path.basename(g.path)} is locked by run {info.get('run')} ({info.get('owner')} on "
-               f"{info.get('host')}, {age}) — wait, resume it on {info.get('host')}, or break it with "
-               f"ship.py unlock --force")
+    for _ in range(2):  # a holder can release between the refused push and the read
+        held = lock_list(g, None, lv)
+        for k, (oid, info) in sorted(held.items(), key=lambda x: x[0] is not None):
+            if not lock_mine(info, run):
+                raise lock_held(repo, k, info, now)
+        if lv in held:
+            return held[lv][0]
+        empty = g.run("hash-object", "-t", "tree", "-w", "--stdin", inp="")
+        oid = g.run("commit-tree", empty, "-m", json.dumps(me, sort_keys=True))
+        if g.push(f"{oid}:{lock_ref(lv)}")[0]:
+            return oid
+    raise Stop(f"lock push to {lock_name(repo, lv)} refused and no lock is held — retry")
 
 
-def lock_release(g, oid):
+def lock_release(g, lv, oid):
     """Delete the lock only if it is still `oid` (expected-OID release)."""
-    ok, _ = retrying(lambda: g.push(f"--force-with-lease={LOCK_REF}:{oid}", f":{LOCK_REF}"),
+    ref = lock_ref(lv)
+    ok, _ = retrying(lambda: g.push(f"--force-with-lease={ref}:{oid}", f":{ref}"),
                      lambda r: not r[0] and transport(1, r[1]))  # the lease makes a repeat harmless
     return ok
 

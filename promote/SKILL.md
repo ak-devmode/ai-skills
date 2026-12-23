@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.5.0
+version: 0.6.0
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -74,7 +74,8 @@ python3 ~/Projects/ai-skills/scripts/ship.py plan --config <docs>/ship.toml --to
 
 Relay the `plan …` lines: picks and already-landed PRs per level and repo, tiers, the intent
 hash, migrations. A plan STOP (prerequisite closure, partial landing, tier/go.mod mismatch,
-locked branch, held lock) is diagnosed per §4 before anything runs.
+locked branch, expired lock) is diagnosed per §4 before anything runs. `plan <level> <repo> held
+by run …` is not a STOP: another run is writing that level, and this one will wait its turn (§3.5).
 
 3.2 Merge the source PRs into develop with the driver-merge CLI, from THIS pane, as `/plan`
 does for each unit (D43, Alex 67/68). The engine never merges a source PR: it STOPs on a
@@ -167,19 +168,33 @@ herdr pane wait-output "$PANE" --regex '^(DONE|STOP)[ :]|^Traceback' --timeout 7
 herdr pane read "$PANE" --lines 60
 ```
 
+If `wait-output` times out while the pane's last line is a `wait` (§3.4), run it again: the queue
+may last longer than one call.
+
 Flags: `--fast` drops the per-tier deploy waits; `--whole-tip` promotes the lower branch's
 whole tip instead of picks. Pass them only when Alex asks.
 
 3.4 Relay the engine's event lines as they are, one per step:
 `<env> <repo> #<pr> <step> ok|fail|n/a` (steps: pick, pick-own, ci, rerun, update, approve, merge, cd, deploy,
 backmerge, downpick, script). `pick-own` = a source PR picked as its own commits after its `-m 1`
-pick conflicted; `downpick` = a hotfix the heal would drop, cherry-picked down in its own PR first. Do not summarise them into prose. When the prod prompt appears, tell Alex
+pick conflicted; `downpick` = a hotfix the heal would drop, cherry-picked down in its own PR first.
+One line has no PR: `<env> <repo> wait <run>` = that run holds the level, printed once when the wait starts. Do not summarise them into prose. When the prod prompt appears, tell Alex
 to answer it in pane `$PANE`, then wait again.
 
 3.5 Resume is the same command shape: `ship.py resume <run>` in the same pane. The engine
-re-observes the world, so a resume after a crash or a STOP never repeats a done action. A
-stopped run holds no repo lock: other runs may use its repos, and resume takes the locks again
-or STOPs naming the new holder. A `--to main` run is resumed the same way it was launched: hand Alex the `resume` line.
+re-observes the world, so a resume after a crash or a STOP never repeats a done action. A `--to main` run is resumed the same way it was launched: hand Alex the `resume` line.
+
+3.6 **Two runs may share a repo.** The lock is per repo and level, held only while a run writes that
+level: its merge there, that merge's deploy proof, or a heal into it. So one run's staging leg goes
+on while another is on main; they take turns when both need staging (the other's main→staging heal
+included). `--whole-tip` also holds the level below until its PR is open, and a repo with its own
+`script` holds every level up to the target while the script runs.
+
+- A level held by a live run is waited for; the run's other repos go on. It STOPs after
+  `lock_wait_minutes` (ship.toml, default 180), or at once when the holder's lock has expired.
+- A stopped run holds no lock and leaves the queue; resume takes the locks again, or queues again.
+- `<repo> (whole repo)` is a lock from an engine older than this one: it blocks every level of the
+  repo until that run ends or it is unlocked.
 
 ## 4. Diagnose a STOP
 
@@ -200,7 +215,8 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 | `… still pending after N min` | Check what is pending (CI, CD, mergeability, host); resume once it moves |
 | `deploy not proven within N min` | The host never showed the merge serving; check CD and the host, then resume |
 | `lock state unreadable` / `rulesets unreadable` / `required checks not fully readable` | gh access or an unmodelled ruleset; fix access or the ruleset model — never pass a guess |
-| `the lock on <repo> did not release` | Run the printed `ship.py unlock … --force <repo>` (this run's own lock) |
+| `the work there is done but the lock would not release` | Resume; if the line also says `did not release`, the next row first |
+| `the lock on <repo>/<level> did not release` | Run the printed `ship.py unlock … --force <repo>/<level>` (this run's own lock) |
 | `another ship.py process is driving this run` | Let the other process finish, or stop it first |
 | `CD workflow push trigger unreadable` / `cd_workflow … not readable` | Fix the workflow shape or `cd_workflow` in ship.toml |
 | `merge-tree … failed` | Install git >= 2.38 on this machine, then resume |
@@ -210,7 +226,9 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 | `down-pick PR #N was closed by hand` | Reopen it or land the hotfix by hand, then resume |
 | `gating check(s) failed` | Read the failed run's log; fix on develop, re-plan |
 | `lacks ruleset-required …` | Re-run `ship.py init` and approve the grown gating list |
-| `locked by run …` | Wait, resume it on its host, or `ship.py unlock --config … --force` (Alex's call) |
+| `waited N min for its turn: … locked by run …` | The holder is live but slow: see what it waits on, then resume this run (it queues again) |
+| `locked by run … expired` | The holder died or stalled: resume it on its host, or `ship.py unlock --config … --force <repo>/<level>` (`<repo>` for all its levels) — breaking it is Alex's call |
+| `lock on <repo>/<level> is no longer this run's` | Someone broke or took it mid-run; find out who before resuming |
 | `push … hung` | Unlock the 1Password SSH agent, then resume |
 | `gh is logged in as …` | `gh auth switch -u <account>`, then resume |
 | `deploy not proven: … rollback` | The host did not take the merge; check CD and the host before resuming |

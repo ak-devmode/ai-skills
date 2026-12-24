@@ -15,9 +15,12 @@ serving colour (D45/D58), then converge every downward edge top-down with `merge
 heals whose hotfix edits must survive on the result tree (D37/D54/D55); a hotfix `-X ours`
 would drop is first cherry-picked down in its own PR (`downpick`). A main merge needs
 Alex's `yes` on this process's TTY for the plan's intent hash (D42). A lock commit at
-refs/ship/lock in every touched repo (alphabetical) holds the run (D59) while its process drives
-it: a STOP or any other exit releases them, and `resume` takes them again or refuses naming the
-new holder.
+refs/ship/locks/<level> in a repo (D59) is held only while the run writes that level there: its
+picks' merge, that merge's deploy proof, or a heal into it. So two runs on one repo pipeline. A
+STOP or any other exit releases what is held, and `resume` takes it again. A level another live
+run holds is queued for: the unit waits its turn (up to `lock_wait_minutes`) while the run's
+other repos go on; an expired holder is a STOP. An older engine's whole-repo lock
+(refs/ship/lock) blocks every level until it is released.
 
 Usage:
   ship.py init --docs DIR --project NAME [--org ORG] [--gh-account LOGIN] REPO_PATH... [--check]
@@ -25,9 +28,10 @@ Usage:
   ship.py run   --config FILE --to LEVEL [--fast] [--whole-tip] SCOPE...
   ship.py resume RUN
   ship.py prblock add|set|show PROGRESS.md [--repo R --pr N --unit U --title T | --level L --value V]
-  ship.py unlock --config FILE --force [REPO...]
+  ship.py unlock --config FILE --force [REPO | REPO/LEVEL ...]
 Output: run prints one line per step: `<env> <repo> #<pr> <step> ok|fail|n/a` (step: pick, ci,
-  rerun, update, merge, cd, deploy, backmerge, downpick, script), then `DONE <run>` or
+  rerun, update, merge, cd, deploy, backmerge, downpick, script), or `<env> <repo> wait <run>` once
+  when a level's lock is held by that run, then `DONE <run>` or
   `STOP <run>: <reason> — then: ship.py resume <run>`.
 Exit:   0 done / plan ok · 1 STOP · 2 usage
 State:  $SHIP_HOME (default ~/.cache/ship): runs/<run>/{run.json,journal.jsonl,prod-token}, wt/<run>/<repo>.
@@ -65,8 +69,8 @@ MERGE_OK = {"CLEAN", "HAS_HOOKS", "UNSTABLE"}
 GREEN = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 PENDING = {"PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING", "REQUESTED", ""}
 DEFAULTS = {"ladder": ["develop", "staging", "main"], "flake_signatures": [], "report_checks": [], "tiers": [],
-            "plans": "plans", "lock_hours": 12, "poll_seconds": 30, "max_wait_minutes": 90, "push_timeout": 120,
-            "envs": {}, "go_module_prefix": "", "repos": {}, "deploy": {}, "reviewer": {}}
+            "plans": "plans", "lock_hours": 12, "lock_wait_minutes": 180, "poll_seconds": 30, "max_wait_minutes": 90,
+            "push_timeout": 120, "envs": {}, "go_module_prefix": "", "repos": {}, "deploy": {}, "reviewer": {}}
 HEADER = ("# ship.toml — /ship config (scope 11). Written by `ship.py init`; hand edits survive:\n"
           "# init adds what the live repos show and never removes a gate or a tier (D43).\n")
 
@@ -202,7 +206,8 @@ class Engine:
         self.seen = set()
         self.approved = set()  # (level, repo, pr, head) the reviewer identity approved this run (D64)
         self.lost = {}  # (unit, operation, its steps so far) -> answers lost to transport (tick)
-        self.locks = {}  # repo -> lock oid; None while the take is in flight
+        self.locks = {}  # (repo, level) -> lock oid; None while the take is in flight. Level None: an older whole-repo lock
+        self.queue = {}  # repo -> (next try, gap, the Busy last seen) while another run holds its level
         self.dpath = os.path.join(self.dir, "deadlines.json")
         try:  # a resume keeps the first deadline of every wait (11.1-r2-13)
             with open(self.dpath) as fh:
@@ -245,21 +250,24 @@ class Engine:
         wt = os.path.join(home(), "wt", self.run_id, repo)
         if not os.path.isdir(wt):
             base = sl.Git(self.rc(repo)["path"])
-            base.run("fetch", "-q", "origin")
+            base.fetch()
             os.makedirs(os.path.dirname(wt), exist_ok=True)
             base.run("worktree", "add", "-q", "--detach", wt, f"origin/{self.cfg['ladder'][0]}")
         return sl.Git(wt, self.cfg["push_timeout"])
 
     clock = staticmethod(time.time)  # wall clock: deadlines outlive the process (and a reboot)
 
+    def save_deadlines(self):
+        tmp = self.dpath + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(self.deadline, fh)
+        os.replace(tmp, self.dpath)
+
     def wait(self, key, what):
         k = "|".join(map(str, key))
         if k not in self.deadline:
             self.deadline[k] = self.clock() + 60 * self.cfg["max_wait_minutes"]
-            tmp = self.dpath + ".tmp"
-            with open(tmp, "w") as fh:
-                json.dump(self.deadline, fh)
-            os.replace(tmp, self.dpath)
+            self.save_deadlines()
         dl = self.deadline[k]
         if self.clock() > dl:
             raise Stop(f"{what} still pending after {self.cfg['max_wait_minutes']} min")
@@ -283,8 +291,9 @@ class Engine:
             self.rows = scope_rows(self.cfg, self.gh, self.spec["scopes"])
             for r in sorted({row["repo"] for _, _, row in self.rows}):
                 self.preflight(r)
-                self.locks[r] = None
-                self.locks[r] = sl.lock_take(self.git(r), self.run_id, self.spec["owner"], self.cfg["lock_hours"])
+                for lv, (oid, info) in sl.lock_list(self.git(r)).items():
+                    if sl.lock_mine(info, self.run_id):  # a SIGKILL left it: adopt, so it is freed
+                        self.locks[(r, lv)] = oid
             self.deploy_configured()
             self.develop_merges()
             self.plan = make_plan(self.cfg, self.gh, self.spec, self.rows, self.git)
@@ -295,11 +304,10 @@ class Engine:
                 self.level(lv)
                 self.publish(lv)
             self.converge()
-            done = sorted(self.locks)
             self.release()
             if self.locks:  # 11.1-r1-14
                 raise Stop("promotion complete")  # the handler names the locks still held
-            for r in done:
+            for r in self.repos():
                 self.git(r)  # 11.1-r1-31: the run's worktrees go with it
                 sl.Git(self.rc(r)["path"]).run("worktree", "remove", "--force",
                                                 os.path.join(home(), "wt", self.run_id, r), check=False)
@@ -321,25 +329,78 @@ class Engine:
         finally:
             self.release()  # a signal can land inside either handler's release: free what is left
 
-    def release(self):
-        """Release every lock this run holds; self.locks keeps only those still held after it. A
-        lock another run took over is not ours to touch and drops out. One repo's failure never skips the next."""
-        for r, oid in sorted(self.locks.items()):
+    def claim(self, repo, *levels):
+        """Hold the lock of each level this unit is about to write. False when one was just taken:
+        the world may have moved before it was, so the caller observes again. Raises Busy (tick
+        turns it into a wait) while another live run holds one; a waiting unit keeps none of the
+        locks it asked for, so two runs never wait on each other."""
+        levels = sorted(levels, key=self.cfg["ladder"].index)
+        need = [lv for lv in levels if self.locks.get((repo, lv)) is None]
+        if not need:
+            return True
+        k = f"lock|{repo}|{levels[-1]}"
+        due, _, busy = self.queue.get(repo, (0, 0, None))
+        if busy and self.clock() < min(due, self.deadline.get(k, 0)):
+            raise busy
+        try:
+            for lv in need:
+                self.locks[(repo, lv)] = None
+                self.locks[(repo, lv)] = sl.lock_take(self.git(repo), lv, self.run_id, self.spec["owner"],
+                                                      self.cfg["lock_hours"])
+        except sl.Busy as e:
+            self.release(repo, need)
+            self.queued(k, levels[-1], repo, e)
+            raise
+        self.queue.pop(repo, None)
+        if self.deadline.pop(k, None) is not None:
+            self.save_deadlines()
+            self.journal(event="lock-taken", level=levels[-1], repo=repo)
+        return False
+
+    def queued(self, k, lv, repo, busy):
+        """Record one refused take: the wait's clock (kept over a kill), its line (once per wait and
+        holder) and when to try again. STOPs once the wait has lasted lock_wait_minutes."""
+        cap, now = self.cfg["lock_wait_minutes"], self.clock()
+        if k not in self.deadline:
+            self.deadline[k] = now + 60 * cap
+            self.save_deadlines()
+        if now >= self.deadline[k]:
+            raise Stop(f"waited {cap} min for its turn: {busy}")
+        gap = min(2 * self.queue[repo][1], 4 * self.cfg["poll_seconds"]) if repo in self.queue else self.cfg["poll_seconds"]
+        self.queue[repo] = (now + gap, gap, busy)
+        line = f"{self.cfg['envs'].get(lv, lv)} {repo} wait {busy.run}"
+        key = f"{line}@{self.deadline[k]}"
+        if key not in self.seen:
+            self.seen.add(key)
+            self.journal(event="lock-wait", key=key, line=line, level=lv, repo=repo, holder=busy.run)
+            self.out(line)
+
+    def release(self, repo=None, levels=None):
+        """Release every lock this run holds (or only `repo`'s, or its `levels`); self.locks keeps
+        only those still held after it. A lock another run took over is not ours to touch and drops
+        out. One lock's failure never skips the next."""
+        for k, oid in sorted(self.locks.items(), key=lambda x: (x[0][0], x[0][1] or "")):
+            if repo and k[0] != repo or levels and k[1] not in levels:
+                continue
             try:
+                r, lv = k
                 g = self.git(r)
                 if oid is None:  # the take was refused or cut off: ours only if the remote says so
-                    held, info = sl.lock_read(g)
-                    if held and (info.get("run"), info.get("host")) == (self.run_id, socket.gethostname()):
-                        oid = held
-                if oid is None or sl.lock_release(g, oid) or sl.lock_read(g)[0] != oid:
-                    del self.locks[r]
-            except Exception:  # unreadable or hung: still listed as held; the next repo must be freed
+                    held, info = sl.lock_read(g, lv)
+                    oid = held if held and sl.lock_mine(info, self.run_id) else None
+                if oid is None or sl.lock_release(g, lv, oid) or sl.lock_read(g, lv)[0] != oid:
+                    del self.locks[k]
+            except Exception:  # unreadable or hung: still listed as held; the next one must be freed
                 continue
+        if not repo and any(k.startswith("lock|") for k in self.deadline):  # a stopped run leaves the queue
+            self.deadline = {k: v for k, v in self.deadline.items() if not k.startswith("lock|")}
+            with contextlib.suppress(OSError):
+                self.save_deadlines()
 
     def unreleased(self):
-        rs = sorted(self.locks)
-        return (f"; the lock on {', '.join(rs)} did not release — ship.py unlock --config {self.cfg['_path']} "
-                f"--force {' '.join(rs)}") if rs else ""
+        ks = sorted(f"{r}/{lv}" if lv else r for r, lv in self.locks)
+        return (f"; the lock on {', '.join(ks)} did not release — ship.py unlock --config {self.cfg['_path']} "
+                f"--force {' '.join(ks)}") if ks else ""
 
     def preflight(self, repo):
         want = self.rc(repo).get("gh_account") or self.cfg.get("gh_account")
@@ -360,11 +421,16 @@ class Engine:
                     sl.deploy_target(self.cfg, r, lv)
 
     def check_locks(self):
-        """Tip re-check before a mutation: every lock is still this run's."""
-        for r, oid in self.locks.items():
-            held, info = sl.lock_read(self.git(r))
-            if held != oid:
-                raise Stop(f"lock on {r} is no longer this run's (now {info and info.get('run')}) — another run took over")
+        """Tip re-check before a mutation: every lock held is still this run's, and no older engine
+        has taken the whole repo since."""
+        for r in sorted({r for r, _ in self.locks}):
+            want = {lv: oid for (x, lv), oid in self.locks.items() if x == r}
+            now = sl.lock_list(self.git(r), None, *[lv for lv in want if lv])
+            for lv in {None, *want}:
+                oid, info = now.get(lv, (None, {}))
+                if oid != want.get(lv):
+                    raise Stop(f"lock on {sl.lock_name(r, lv)} is no longer this run's (now {info.get('run')}) — "
+                               "another run took over")
 
     def develop_merges(self):
         """The engine never merges a source PR (D43): /promote's driver runs the driver-merge CLI
@@ -396,7 +462,15 @@ class Engine:
         """One step of a unit. A mutation whose answer was lost waits, then the next tick observes
         GitHub and re-checks the locks before it acts again: landed is seen, not repeated."""
         try:
-            return act(*unit)
+            st = act(*unit)
+            if st == "done":  # merged, proven, or nothing to write: the next run may write this level
+                self.release(unit[-1])
+                held = [sl.lock_name(*k) for k in self.locks if k[0] == unit[-1]]
+                if held:  # never move up still holding this level
+                    raise Stop(f"{', '.join(held)}: the work there is done but the lock would not release")
+            return st
+        except sl.Busy:
+            return "wait"
         except sl.Lost as e:
             own = tuple(f"{self.cfg['envs'].get(lv, lv)} {unit[-1]} #" for lv in unit[:-1])
             k = (unit, e.op, sum(x.startswith(own) for x in self.seen))  # its own new step line restarts the budget
@@ -445,6 +519,8 @@ class Engine:
             raise Stop(f"{repo} promotion PR #{pr['number']} was closed by hand")
         if pr and pr["state"] == "MERGED":  # merged before a crash recorded it: observe, don't redo
             self.emit(lv, repo, pr["number"], "merge", "ok", ref=pr["mergeCommit"])
+            if not self.proven(lv, repo, pr["mergeCommit"]) and not self.claim(repo, lv):
+                return self.unit(lv, repo)
             return self.after_merge(lv, repo, pr, "promote")
         g = self.git(repo)
         g.fetch()
@@ -453,13 +529,21 @@ class Engine:
             todo = self.todo(repo, lv)
             if todo is None:
                 return "done"
+            below = self.cfg["ladder"][self.cfg["ladder"].index(lv) - 1]
+            tip = [below] if self.spec.get("whole_tip") and below != self.cfg["ladder"][0] else []
+            if not self.claim(repo, lv, *tip):  # a whole tip is read while no other run is part-way through it
+                return self.unit(lv, repo)
             self.build(repo, lv, head, todo)
             if g.run("rev-list", "--count", f"origin/{lv}..HEAD").strip() == "0":
                 return "done"  # every pick was net-empty: no PR GitHub would refuse (11.1-r2-10)
             self.check_locks()  # every remote mutation re-checks ownership first (11.1-r3-06)
             n = self.gh.pr_create(rc["slug"], lv, head, f"ship: {', '.join(self.spec['scopes'])} -> {lv} ({run})",
                                   self.pr_body(repo, lv))
+            if tip:
+                self.release(repo, tip)
             pr = self.gh.pr_view(rc["slug"], n)
+        elif not self.claim(repo, lv):
+            return self.unit(lv, repo)
         return self.drive(lv, repo, pr, "merge", "promote")
 
     def todo(self, repo, lv):
@@ -483,10 +567,10 @@ class Engine:
         g = self.git(repo)
         self.clean(g)
         if g.tip(f"origin/{head}"):
-            g.run("checkout", "-q", "-B", head, f"origin/{head}")
+            g.run("checkout", "-q", "--no-track", "-B", head, f"origin/{head}")
             todo = [u for u in todo if landed_state(g, u, "HEAD") == "absent"]
         else:
-            g.run("checkout", "-q", "-B", head, f"origin/{lv}")
+            g.run("checkout", "-q", "--no-track", "-B", head, f"origin/{lv}")
         if self.spec.get("whole_tip"):
             prev = self.cfg["ladder"][self.cfg["ladder"].index(lv) - 1]
             g.run("merge", "-q", "--no-ff", "-m", f"ship: {prev} -> {lv} whole tip ({self.run_id})", f"origin/{prev}")
@@ -736,26 +820,31 @@ class Engine:
             raise Stop(f"{repo} heal PR #{pr['number']} was closed by hand")
         if pr and pr["state"] == "MERGED":
             self.emit(lo, repo, pr["number"], "backmerge", "ok", ref=pr["mergeCommit"])
+            if not self.proven(lo, repo, pr["mergeCommit"]) and not self.claim(repo, lo):
+                return self.heal(hi, lo, repo)
             return self.after_merge(lo, repo, pr, "heal")
         g = self.git(repo)
         g.fetch()
         ll.reset()
         if not pr:
-            self.clean(g)
-            if g.ok("merge-base", "--is-ancestor", f"origin/{hi}", f"origin/{lo}"):
+            top = g.tip(f"origin/{hi}")  # pinned: another run may move the shared ref while this one judges
+            if g.ok("merge-base", "--is-ancestor", top, f"origin/{lo}"):
                 return "done"
+            if not self.claim(repo, lo):
+                return self.heal(hi, lo, repo)
+            self.clean(g)
             down = self.gh.pr_find(rc["slug"], f"ship/{self.run_id}/down-{hi}-{lo}")
             if down:  # an earlier tick or run opened it: carry it before the heal is judged again
                 st = self.downpick(hi, lo, repo, down)
                 if st != "done":
                     return st
-            g.run("checkout", "-q", "-B", head, f"origin/{head}" if g.tip(f"origin/{head}") else f"origin/{lo}")
-            lost = self.heal_merge(g, hi, lo, repo)
+            g.run("checkout", "-q", "--no-track", "-B", head, f"origin/{head}" if g.tip(f"origin/{head}") else f"origin/{lo}")
+            lost = self.heal_merge(g, hi, top, lo, repo)
             if lost and down:
                 raise Stop(f"{repo}: {lost_reason(g, lost)} even after down-pick #{down['number']} — merge that "
                            "edge by hand, then resume")
             if lost:
-                return self.downpick(hi, lo, repo, self.open_downpick(g, hi, lo, repo, lost))
+                return self.downpick(hi, lo, repo, self.open_downpick(g, hi, top, lo, repo, lost))
             self.check_locks()
             ok, err = g.push(f"HEAD:refs/heads/{head}")
             if not ok:
@@ -765,36 +854,38 @@ class Engine:
                                   f"/ship run {self.run_id}: `merge -X ours {hi}` into {lo}; hotfix edits checked "
                                   "on the result tree.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")
             pr = self.gh.pr_view(rc["slug"], n)
+        elif not self.claim(repo, lo):
+            return self.heal(hi, lo, repo)
         st = self.drive(lo, repo, pr, "backmerge", "heal")
         return st
 
-    def heal_merge(self, g, hi, lo, repo):
-        """Merge `hi` into HEAD with -X ours; the hotfixes that merge would drop (contain)."""
-        if not g.ok("merge-base", "--is-ancestor", f"origin/{hi}", "HEAD"):
+    def heal_merge(self, g, hi, top, lo, repo):
+        """Merge `hi` at `top` into HEAD with -X ours; the hotfixes that merge would drop (contain)."""
+        if not g.ok("merge-base", "--is-ancestor", top, "HEAD"):
             p = g.run("merge", "-q", "--no-ff", "-X", "ours", "-m", f"ship: heal {hi} into {lo} ({self.run_id})",
-                      f"origin/{hi}", check=False)
+                      top, check=False)
             if p.returncode:
                 g.run("merge", "--abort", check=False)
                 raise Stop(f"{repo} heal {hi} -> {lo} does not merge even with -X ours: "
                            f"{sl.clip(p.stdout + p.stderr, 200)}")
-        return contain(g, f"origin/{lo}", f"origin/{hi}", g.tip("HEAD"), f"origin/{self.cfg['ladder'][0]}")
+        return contain(g, f"origin/{lo}", top, g.tip("HEAD"), f"origin/{self.cfg['ladder'][0]}")
 
-    def open_downpick(self, g, hi, lo, repo, lost):
+    def open_downpick(self, g, hi, high, lo, repo, lost):
         """The PR that cherry-picks the hotfixes the heal would drop onto `lo` (11.2-fix2 item 1).
         First the lost commits alone, then with the other hotfixes on their files (a hotfix amended
         or partly reverted later needs its neighbours). A set is taken only when it picks cleanly,
         brings back nothing `hi` has since dropped, and makes the heal lossless; else STOP. A branch
         already pushed (killed before its PR existed) is built on, so a later hotfix joins it."""
         rc, head = self.rc(repo), f"ship/{self.run_id}/down-{hi}-{lo}"
-        low, high, first = f"origin/{lo}", f"origin/{hi}", f"origin/{self.cfg['ladder'][0]}"
+        low, first = f"origin/{lo}", f"origin/{self.cfg['ladder'][0]}"
         base, why = f"origin/{head}" if g.tip(f"origin/{head}") else low, []
         for shas in down_sets(g, low, high, first, [c for c, _ in lost]):
-            g.run("checkout", "-q", "-B", head, base)
+            g.run("checkout", "-q", "--no-track", "-B", head, base)
             bad = down_pick(g, shas, low, high)
             if not bad:
                 tip = g.tip("HEAD")
                 g.run("checkout", "-q", "--detach", "HEAD")
-                left = self.heal_merge(g, hi, lo, repo)
+                left = self.heal_merge(g, hi, high, lo, repo)
                 if not left:
                     break
                 bad = f"still leaves {left[0][0][:10]} dropped"
@@ -839,7 +930,9 @@ class Engine:
             return "done"
         if lv not in ("staging", "main"):  # the script has no develop leg: source PRs reach develop by driver-merge
             return "done"
-        if lv == self.cfg["ladder"][-1]:  # a script's prod promotion is a prod merge (11.1-r1-02)
+        lad = self.cfg["ladder"]  # what the script writes on its way to `lv` is its own business: hold it all
+        self.claim(repo, *[x for x in lad[:lad.index(lv) + 1] if x in self.rc(repo)["levels"]])
+        if lv == lad[-1]:  # a script's prod promotion is a prod merge (11.1-r1-02)
             self.prod_gate()  # rechecks after the yes, right before the script runs
         self.check_locks()
         rc, out, err = sl.sh([os.path.expanduser(self.rc(repo)["script"]), "--to", lv], timeout=7200)
@@ -1194,9 +1287,13 @@ def make_plan(cfg, gh, spec, rows, gitf, out=None):
                 raise Stop(f"{r} {lv}: lock state unreadable ({why}) — fix gh access, then re-plan")
             if locked:
                 raise Stop(f"{r}: branch {lv} is locked — unlock it on GitHub first")
-        held, info = sl.lock_read(gitf(r))
-        if held and info.get("run") != spec.get("run"):
-            raise Stop(f"{r} is locked by run {info.get('run')} ({info.get('owner')} on {info.get('host')})")
+        writes = [None, *cfg["ladder"][:cfg["ladder"].index(spec["to"]) + 1]]
+        for lv, (_, info) in sl.lock_list(gitf(r)).items():
+            if lv in writes and info.get("run") != spec.get("run"):
+                if not sl.lock_live(info):
+                    raise sl.lock_held(r, lv, info)
+                say(f"{lv or 'every level'} {r} held by run {info['run']} ({info.get('owner')} on {info.get('host')})"
+                    " — the run waits its turn")
     for lv in levels:
         for r in repos:
             if lv not in cfg["repos"][r]["levels"] or cfg["repos"][r].get("script") or spec.get("whole_tip"):
@@ -1584,19 +1681,30 @@ def main(argv=None, gh=None, host=None, ask=None, out=say):
         else:
             cfg = load_config(a.config)
         if a.cmd == "unlock":  # 11.1-r1-15: a failed or unknown unlock is never exit 0
-            bad = [x for x in a.repos if x not in cfg["repos"]]
+            want, bad = [], []
+            for x in a.repos or sorted(cfg["repos"]):
+                name, _, lv = (x, "", "") if x in cfg["repos"] else x.partition("/")
+                ok = name in cfg["repos"] and (not lv or lv in cfg["ladder"])
+                (want if ok else bad).append((name, lv) if ok else x)
             if bad:
-                raise Stop(f"unlock: {', '.join(bad)} not in {cfg['_path']} ({', '.join(sorted(cfg['repos']))})")
+                raise Stop(f"unlock: {', '.join(bad)} not in {cfg['_path']} ({', '.join(sorted(cfg['repos']))}; "
+                           f"levels {', '.join(cfg['ladder'])})")
             rc = 0
-            for name in a.repos or sorted(cfg["repos"]):
+            for name, only in want:
                 g = sl.Git(cfg["repos"][name]["path"])
-                oid, info = sl.lock_read(g)
-                if not oid:
-                    out(f"unlock {name}: no lock")
-                    continue
-                ok = sl.lock_release(g, oid)
-                rc |= 0 if ok else 1
-                out(f"unlock {name}: {'released' if ok else 'FAILED'} run {info.get('run')} ({info.get('host')})")
+                locks = sl.lock_list(g)
+                mine = {lv: x for lv, x in locks.items() if not only or lv == only}
+                if not mine:
+                    out(f"unlock {name}{'/' + only if only else ''}: no lock")
+                for lv, (oid, info) in sorted(mine.items(), key=lambda x: x[0] or ""):
+                    ok = sl.lock_release(g, lv, oid)
+                    rc |= 0 if ok else 1
+                    out(f"unlock {sl.lock_name(name, lv)}: {'released' if ok else 'FAILED'} run {info.get('run')} "
+                        f"({info.get('host')})")
+                if only and None in locks:  # every level stays blocked: never exit 0 on that
+                    rc = 1
+                    out(f"unlock {name}/{only}: still blocked by {sl.lock_name(name, None)} of run "
+                        f"{locks[None][1].get('run')} — unlock --force {name}")
             return rc
         host = host or sl.Host(cfg["deploy"])
         if a.cmd in ("plan", "run"):

@@ -329,13 +329,16 @@ ship.py plan    --config ship.toml --to LEVEL [--fast] [--whole-tip] SCOPE...
 ship.py run     --config ship.toml --to LEVEL [--fast] [--whole-tip] SCOPE...
 ship.py resume  RUN
 ship.py prblock add|set|show PROGRESS.md --repo R --pr N [--unit U --title T | --level L --value V]
-ship.py unlock  --config ship.toml --force [REPO...]
+ship.py unlock  --config ship.toml --force [REPO | REPO/LEVEL ...]
 ```
 
 Output is one line per step — `<env> <repo> #<pr> <step> ok|fail|n/a` — then `DONE <run>`
 or `STOP <run>: <reason> — then: ship.py resume <run>`. `plan` prefixes its lines `plan `.
-A run holds its repo locks only while its process drives it: a STOP, a crash or SIGTERM/SIGHUP releases them (a
-SIGKILL cannot — `unlock`); `resume` takes them again, or STOPs naming the new holder.
+A run locks per repo and level (`refs/ship/locks/<level>`), only while it writes that level: its merge there, the
+deploy proof, a heal into it. A level another live run holds is queued for: `<env> <repo> wait <run>` prints once, the take is retried
+with backoff while the run's other repos go on, and it STOPs after `lock_wait_minutes` or when the holder's lock is expired. A STOP, a
+crash or SIGTERM/SIGHUP releases the locks (a SIGKILL cannot — `resume` adopts them, or `unlock`); `resume` takes them again, or queues.
+`unlock` frees every level of a REPO, or one REPO/LEVEL. An older engine's `refs/ship/lock` blocks every level until released.
 A gh/aws call lost to transport (timeout, reset, refused, EOF, 5xx) is retried after 2, 5 and 15 s before it STOPs;
 a mutation is repeated only after re-observing GitHub shows it did not land. A 4xx is never retried.
 An SSM error that is not throttling, transport or "invocation not registered yet" (AccessDenied, an expired token) STOPs at
@@ -364,6 +367,8 @@ Exit: 0 done · 1 STOP (or drift under `init --check`) · 2 usage. Runs journal 
 | `flake_signatures` | Regexes on a failed log that allow a rerun (max 2) |
 | `report_checks` | Check names that never gate |
 | `envs` | Level → host env name for deploy proof |
+| `lock_wait_minutes` | How long a run queues for a level another live run holds before it STOPs (default 180; 0 = never wait) |
+| `lock_hours` | How long a taken lock counts as live (default 12); past it a waiting run STOPs naming the holder |
 | `deploy` | `hosts.<env>` (host role -> instance id, e.g. `app = "i-..."`), `roles.<role>` (`flock` — the nginx-edit lock — and `nginx_pid`), `region` (SSM region for the host's completion-record read) for the SSM proof. No default host, lock or pidfile: a deploying repo/level missing one STOPs before anything moves, naming the key |
 | `repos.<name>` | `slug`, `path`, `module`, `cd_workflow`, `migrates`, `gh_account`, `script`, `proof` (`"workflow"`: no deploy host, see above), `host` (the role this repo deploys to), `flock` (this repo's nginx-edit lock when it differs from its role's — gateway-go vs wellmed-fe on one fe host), `upstream_conf` (glob of the nginx files holding this repo's upstreams), `health` (`"/path"`, `"grpc"`, or a table `{upstream = "/path" or "grpc"}` — a table selects which upstreams are this repo's and probes each its own way), `serve_port` (a fixed port with no nginx in front — wellmed-hq: replaces `upstream_conf`; no worker-start check, no lock unless this repo sets `flock`), `version_from` (`"image"`, the default: the `sha-<hex>` tag of the container behind each port; or `"health"`: the commit is the `version_field` (dotted path) of the JSON each port's HTTP health returns — wellmed-fe, wellmed-hq). Either way the served value proves the merge only as ≥ 7 hex that prefix the merge sha. `upstreams` (the upstream names to inventory — gateway-go: `["gateway_http", "gateway_grpc"]`; only these are read, and an `include` outside any upstream is then allowed; without it any include refuses; a `health` table must name exactly these). `migrates` (`"sync"` — or `true` — for a service whose tenants backbone's fan-out migrates: proves only with the D65 record's `sync = converged`; `"self"` for backbone, which migrates in a gating deploy step: proves with the record present, its `tag` the served image, and `sync = none`; any other sync value — deferred, timeout, failed, backbone_unreachable, skipped_override — waits to the deadline, then STOPs naming it). `deploy_state` (production-deploy.sh's SSM prefix, `{env}` filled; required with `migrates`). A migrating service needs `<prefix>_COMPLETE` = `{"tag","sync","epoch"}`, the deploy's one atomic completion record (D65): `sync` `converged` and `tag` the served image, read on the host in one call. Absent or malformed STOPs at once |
 | `reviewer` | Optional `app_dir` (default `~/.config/promote`): the review-only GitHub App (D64). `app.json` holds `app_id`, `slug`, `owner`; the key is the macOS keychain item `promote-github-app`/`promote` or `<app_dir>/app.pem` mode 600. A one-repo `pull_requests:write` installation token is minted per run in memory; nothing here ever merges with `--admin` |

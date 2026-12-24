@@ -111,10 +111,11 @@ under `~/Projects/`. No `--projects` symlink directory is needed.
 
 3.2.2 **Verification reads git from the checkout it runs in.** `verify-run.py`, `judge.py` and
 `verdict-gate.py` read a scope's records from `--scope` and read each repo from, in order: `--at
-<checkout>` (gate only) or `$VERIFY_AT` (all three), the scope's linked worktree (§3.2.1), the
+<checkout>` (gate only), `$VERIFY_AT` (all three), the scope's linked worktree (§3.2.1), the
 checkout the command runs in, the main checkout — each only when it is a checkout of that repo.
 An explicit checkout that does not exist, or is not a git checkout, is an error, never a
-fallback. Runner, judge and gate run from the same place, so they read the same checkout: a
+fallback. `$VERIFY_AT` may name several, `:` between them, one per repo: a unit whose PRs are open
+in several repos has no single checkout that shows them all, and none could merge first. Runner, judge and gate run from the same place, so they read the same checkout: a
 runner on main and a gate on the lane would pass main's evidence for the lane's code.
 
 A lane whose reviews are recorded in the driver's scope folder, in the main checkout, runs the

@@ -815,7 +815,8 @@ class TestActiveCheckout(TestLandedThroughSquash):
                 self.assertEqual(code, 1 if blocked else 0, ids)
                 reads = [r for r in doc["report"] if r.startswith("read   svc: ")]
                 self.assertEqual(len(reads), 1, doc["report"])
-                self.assertIn(os.path.realpath(where), reads[0])
+                path = reads[0].split(": ", 1)[1].rsplit(" (", 1)[0]
+                self.assertEqual(os.path.realpath(path), os.path.realpath(where))
                 self.assertIn("(lane)" if where == self.lane else "(main)", reads[0])
 
     def test_all_mode_names_the_checkouts_it_read(self):
@@ -826,6 +827,33 @@ class TestActiveCheckout(TestLandedThroughSquash):
         self.assertIn(os.path.realpath(self.lane), reads[0])
         text = run("verdict-gate.py", "--scope", self.scope, "--all", cwd=self.lane, env=self.env).stdout
         self.assertIn("read   svc: ", text)
+
+    def test_verify_at_names_a_checkout_per_repo(self):
+        # a unit with open PRs in two repos: --at shows one of them, $VERIFY_AT the other
+        self.build_lane()
+        web = os.path.join(self.projects, "web")
+        os.makedirs(web)
+        git(web, "init", "-q", "-b", "main")
+        git(web, "commit", "-q", "--allow-empty", "-m", "web")
+        web_lane = os.path.join(self.projects, "web.lane")
+        git(web, "worktree", "add", "-q", "-b", "lane", web_lane)
+        with open(os.path.join(self.scope, "closeout-prep.md"), "a") as fh:
+            fh.write(f"\n- base: 5.1 web {git(web, 'rev-parse', 'HEAD')}\n")
+        for name, at, env in (("--at one, VERIFY_AT the other", web_lane, self.lane),
+                              ("VERIFY_AT both", None, os.pathsep.join((web_lane, self.lane)))):
+            with self.subTest(name):
+                p = run("verdict-gate.py", "--scope", self.scope, "--unit", "5.1", "--json", "--blocking",
+                        *(("--at", at) if at else ()), cwd=self.tmp.name, env=dict(self.env, VERIFY_AT=env))
+                doc = json.loads(p.stdout)
+                reads = "\n".join(r for r in doc["report"] if r.startswith("read "))
+                self.assertIn(os.path.realpath(self.lane) + " (lane)", reads)
+                self.assertIn(os.path.realpath(web_lane) + " (lane)", reads)
+                self.assertNotIn("unmerged:5.1-r1-01", [b["id"] for b in doc["blocks"]])
+        # one bad path among good ones is still an error, never skipped
+        p = run("verdict-gate.py", "--scope", self.scope, "--unit", "5.1", "--at", web_lane, cwd=self.tmp.name,
+                env=dict(self.env, VERIFY_AT=os.pathsep.join((self.lane, os.path.join(self.lane, "gone")))))
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        self.assertIn("not a git checkout", p.stderr)
 
     def test_a_missing_explicit_checkout_is_an_error_not_a_fallback(self):
         # review adhoc-r2-01: a typo or a removed worktree must not verify main instead

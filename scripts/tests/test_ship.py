@@ -518,6 +518,18 @@ class Picks(Fixture):
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
         self.assertIn("partly on origin/staging: 1 of 2", self.stop())
 
+    def test_partial_landing_on_an_unlisted_prerequisite_names_it(self):
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("a.txt", "line 3\n", "line 3 one\n")])
+        self.feature("svc", 2, [("a.txt", "line 3 one\n", "line 3 two\n"), ("a.txt", "line 20\n", "line 20 two\n")])
+        self.hotfix("svc", "staging", "a.txt", "line 20\n", "line 20 two\n", "half of #2 by hand")
+        self.scope("s0", [("svc", 1)])
+        self.scope("s1", [("svc", 2)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
+        self.assertIn("needs #1", self.stop())
+        self.assertIn("add scope s0 to the run (only 1 of 2 edits of it are on origin/staging)", self.stop())
+
     def test_prerequisite_closure_stop_names_the_unlisted_pr_and_scope(self):
         self.repo("svc")
         self.config({"svc": ""})
@@ -3901,3 +3913,19 @@ class TtyAskOnARealTerminal(unittest.TestCase):
         os.write(fd, b"yes\n")
         _, status = os.waitpid(pid, 0)
         self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+
+
+class StayAwake(unittest.TestCase):
+    """A run on a Mac holds caffeinate tied to its own pid; elsewhere nothing is spawned."""
+
+    def test_mac_spawns_caffeinate_bound_to_this_process(self):
+        with mock.patch.object(ship.sys, "platform", "darwin"), \
+                mock.patch.object(ship.shutil, "which", return_value="/usr/bin/caffeinate"), \
+                mock.patch.object(ship.subprocess, "Popen") as po:
+            ship.stay_awake()
+        self.assertEqual(po.call_args[0][0], ["caffeinate", "-is", "-w", str(os.getpid())])
+
+    def test_linux_spawns_nothing(self):
+        with mock.patch.object(ship.sys, "platform", "linux"), mock.patch.object(ship.subprocess, "Popen") as po:
+            ship.stay_awake()
+        po.assert_not_called()

@@ -1,13 +1,15 @@
 # Factorio
 
-**Version:** 0.1
+**Version:** 0.2
 **Date:** 24 December 2026
-**Previous Version:** none
+**Previous Version:** 0.1 (24 December 2026) — initial version
 **Maintained by:** Alex
-**Status:** Draft. A brainstorm with a few pins. No scope or plan has been cut from it yet.
+**Status:** Draft. The framework is agreed. No scope or plan has been cut from it yet.
 
-### Key Changes v0.1
-- Initial version, from the 23–24 December 2026 discussion.
+### Key Changes v0.1 → v0.2
+- The principle is rewritten with the accepted amendments: levers, budgets and measurable goals.
+- A purpose with tie-breakers is added above the principle.
+- Heuristics, classes and domains are all accepted, so the pinned and working split is gone.
 
 Factorio is the framework for the fleet of tools, skills, agents and periodic healers that
 sits around the base suite (`/scope`, `/plan`, `/review`, `/verify`, `/closeout`,
@@ -21,45 +23,55 @@ names out of this document.
 
 # 1. Orienting Principle
 
-## 1.1 The principle (Alex, 24 December 2026)
+## 1.1 Purpose
 
-1.1.1 Harnessing intelligence greater than my own requires scaffolding, more for me than for the model, to orient work in a productive way.
+1.1.1 Factorio exists so that one person can direct a large amount of capable work and still stand behind what reaches production. At the far end of most of that work are clinics, their staff and their patients.
 
-1.1.2 Factorio is an intelligence factory. It controls context, guidance, effort, cost and security.
+1.1.2 When goals collide, three tie-breakers apply in order. Protect live data and money before speed. Prove before claiming. Spend tokens before spending Alex's attention.
 
-1.1.3 The goal is both productivity and creativity.
+1.1.3 An agent that is unsure stops and says so through the door (9.1). A clear stop that reports what was found is a good outcome. A confident guess is not.
 
-1.1.4 Eventually one class of skills or agents manages each of those lanes, looks for ways to advance the overall goals, and makes recommendations that weigh the tradeoffs between them.
+## 1.2 The principle (Alex)
 
-## 1.2 Proposed amendments (open, not ruled)
+1.2.1 I am directing intelligence greater than my own, so I cannot check its work by redoing it. I direct by goals and judge by evidence.
 
-1.2.1 Say which scaffolding is permanent. Scaffolding that lets Alex direct, trust and understand the work is the product and stays. Scaffolding that props up the model is a crutch and is deleted as models improve (2.1.2).
+1.2.2 The scaffolding that lets me do that is the product and stays. The scaffolding that props up the model is a crutch, and each model release should delete some of it.
 
-1.2.2 Name Alex's job: direction, taste and the irreversible. Factorio owns the path. Work that cannot be checked by redoing it is judged by evidence.
+1.2.3 For every job factorio sets five levers inside three budgets (1.3).
 
-1.2.3 Split the five lanes into levers and budgets. **Levers** are what factorio sets per job: context, guidance, capability (model and effort), authority (what a job may read, change and decide alone; security sits here) and evidence required. **Budgets** are what it spends: money, time and Alex's attention. The current five omit evidence, time and attention, which are the three pains that started this work.
+1.2.4 It serves two goals: more proven work in the world per hour of my attention, and reserved room to explore.
 
-1.2.4 Make the two goals measurable. Productivity is proven work in production per hour of Alex's attention. Creativity is a reserved share of tokens and attention for Explore work (3.1), because a factory converges by default and throughput will take whatever is not reserved.
+1.2.5 My job is direction, taste and the irreversible. Factorio owns the path.
 
-1.2.5 Measure by lever, change by class. An agent per lever optimizes its own lane and adds a pitch stream. Lever agents can audit and report. A change is proposed as an edit to one class's row in the routing table (5.1), where every lever is visible together, and one factory-domain Watch owns those proposals.
+## 1.3 Levers and budgets
 
-1.2.6 Factorio should get smaller with each model release. A release that needs more scaffolding is a warning sign.
+1.3.1 Levers are what factorio sets for each job.
 
-1.2.7 Draft rewording, if 1.2.1 to 1.2.4 are accepted:
+| Lever | What it sets |
+|---|---|
+| Context | What a job sees, and whether it starts fresh |
+| Guidance | How much how-to prose it is given |
+| Capability | Model and effort |
+| Authority | What it may read, change and decide alone; security sits here |
+| Evidence | What proof it must produce before its work counts |
 
-> I am directing intelligence greater than my own, so I cannot check its work by redoing
-> it. I direct by goals and judge by evidence. The scaffolding that lets me do that is the
-> product and stays. The scaffolding that props up the model is a crutch, and each model
-> release should delete some of it. For every job factorio sets five levers (context,
-> guidance, capability, authority, evidence) inside three budgets (money, time, my
-> attention). It serves two goals: more proven work in the world per hour of my attention,
-> and reserved room to explore.
+1.3.2 Budgets are what it spends: money (tokens and infrastructure), time to production, and Alex's attention. Attention is the scarcest.
+
+## 1.4 How the levers are managed
+
+1.4.1 Measure by lever, change by class. An agent per lever can audit its lane and report. A change is proposed as an edit to one class's row in the routing table (5.1), where every lever is visible together.
+
+1.4.2 One Watch in the factory domain owns those proposals (4.1.2).
+
+1.4.3 Creativity is budgeted. A factory converges by default, so a share of tokens and attention is reserved for Explore work (3.1).
+
+1.4.4 Factorio should get smaller with each model release. A release that needs more scaffolding is a warning sign.
 
 ---
 
 # 2. Heuristics
 
-## 2.1 Pinned
+## 2.1 The heuristics
 
 2.1.1 **The toll follows risk.** Every unit of work pays a toll: review rounds, verify, closeout, promotion. Production data, tenant isolation and money pay the full toll. A low-risk unit, such as a healing or deletion PR, reaches production on a lighter one (for example one review and a green suite).
 
@@ -67,21 +79,19 @@ names out of this document.
 
 2.1.3 **One set of PRs per scope.** Review and verify at every phase produce too many PRs to babysit. The target is one set of PRs per scope, promoted once.
 
-## 2.2 Working (accepted in discussion, not individually ruled)
+2.1.4 **Unit count sets the toll.** Time to production is roughly units times toll, not plan length. Prefer fewer, bigger units bounded by finish conditions.
 
-2.2.1 **Unit count sets the toll.** Time to production is roughly units times toll, not plan length. Prefer fewer, bigger units bounded by finish conditions.
+2.1.5 **Code for what is known, a model for what is judged.** Anything with a known procedure becomes a script. Anything babysat twice becomes an engine with one human gate.
 
-2.2.2 **Code for what is known, a model for what is judged.** Anything with a known procedure becomes a script. Anything babysat twice becomes an engine with one human gate.
+2.1.6 **Scripts look, agents act.** A periodic agent is a cheap detector script that runs often, plus an agent that wakes only when the detector fires. This keeps periodic work inside the token budget.
 
-2.2.3 **Scripts look, agents act.** A periodic agent is a cheap detector script that runs often, plus an agent that wakes only when the detector fires. This keeps periodic work inside the token budget.
+2.1.7 **New context only for independence.** Judging, reframing and auditing get a fresh context, ideally another vendor. Everything else stays in one context, because every handoff loses detail.
 
-2.2.4 **New context only for independence.** Judging, reframing and auditing get a fresh context, ideally another vendor. Everything else stays in one context, because every handoff loses detail.
+2.1.8 **Expensive thinking on small outputs that steer. Cheap work on large outputs that get verified.** This is the rule for model and effort per class (5.1).
 
-2.2.5 **Expensive thinking on small outputs that steer. Cheap work on large outputs that get verified.** This is the rule for model and effort per class (5.1).
+2.1.9 **Persistence test.** Something deserves a persistent agent only if its input changes on its own: the outside world, metrics, or Alex's own activity. If the input changes only when code changes, it is a check or a one-off project.
 
-2.2.6 **Persistence test.** Something deserves a persistent agent only if its input changes on its own: the outside world, metrics, or Alex's own activity. If the input changes only when code changes, it is a check or a one-off project.
-
-2.2.7 **Plans cannot discover what running code discovers.** Spend planning on what is irreversible and on what done means. Get a thin running slice early.
+2.1.10 **Plans cannot discover what running code discovers.** Spend planning on what is irreversible and on what done means. Get a thin running slice early.
 
 ---
 
@@ -90,8 +100,6 @@ names out of this document.
 ## 3.1 The classes
 
 A class says how a skill or agent is run: model, effort, context, toll and schedule.
-Classifying by role in the loop is pinned. Explore, Operate and Brief were added on
-24 December 2026 (see 10.2.1).
 
 | Class | Job | Treatment | Today |
 |---|---|---|---|
@@ -139,20 +147,21 @@ Classifying by role in the loop is pinned. Explore, Operate and Brief were added
 A domain says which tools and documents a skill loads. A class says how it is run. A
 security skill can be a Judge or a Watch.
 
-| Domain | Covers | Status |
-|---|---|---|
-| Product code | Services and front ends | In remit |
-| Infrastructure and CI | Cloud, pipelines, deploys | In remit |
-| Implementation | Tenant onboarding, go-lives, tenant configuration | Pinned in remit (24 Dec 2026) |
-| Data and compliance | Migrations, masking, finance feeds, health-system integrations | Proposed |
-| Security | Access, isolation, testing ideas | Proposed |
-| Business tie-back | Backlog, sales and support signal | Proposed |
-| The factory itself | Skills, routing, run ledger; proposes guidance deletions | Proposed |
-| Beyond development | Other businesses; a personal overseer | Open |
+| Domain | Covers |
+|---|---|
+| Product code | Services and front ends |
+| Infrastructure and CI | Cloud, pipelines, deploys |
+| Implementation | Tenant onboarding, go-lives, tenant configuration |
+| Data and compliance | Migrations, masking, finance feeds, health-system integrations |
+| Security | Access, isolation, testing ideas |
+| Business tie-back | Backlog, sales and support signal |
+| The factory itself | Skills, routing, run ledger; proposes guidance deletions |
 
 4.1.1 Classes are domain-free, so the same shape extends beyond development. Each domain gets its own Watch and Brief feeding one door (9.1).
 
 4.1.2 The factory-domain Watch is what makes guidance delete itself. It reads the run ledger and proposes guidance deletions and routing changes, proven on replay fixtures (6.1).
+
+4.1.3 Work beyond development (other businesses, a personal overseer) is outside factorio and meets it only at the door (9.2.3).
 
 ---
 
@@ -246,11 +255,11 @@ security skill can be a Judge or a Watch.
 
 ## 8.1 Charter
 
-8.1.1 Every standing agent fills the same fields: objective, the input that changes on its own, metric, budget, cadence, authority, output format and retirement rule. An agent that cannot name its input or metric is not an agent (2.2.6).
+8.1.1 Every standing agent fills the same fields: objective, the input that changes on its own, metric, budget, cadence, authority, output format and retirement rule. An agent that cannot name its input or metric is not an agent (2.1.9).
 
 8.1.2 A pitch arrives as a measured branch or prototype where that is cheap, and as the difference against what is approved (9.1.3). All scouts feed one ranked list with a weekly cap.
 
-## 8.2 Candidates (none pinned)
+## 8.2 Candidates (none committed)
 
 | Candidate | Class | Note |
 |---|---|---|
@@ -305,27 +314,22 @@ security skill can be a Judge or a Watch.
 | Date | Pin |
 |---|---|
 | 24 Dec 2026 | The name is factorio; this document is its central place |
-| 24 Dec 2026 | Classes by role in the loop, with domain as a tag (3.1, 4.1) |
-| 24 Dec 2026 | Explore, Operate and Brief are classes (3.1) |
-| 24 Dec 2026 | Implementation is inside factorio's remit (4.1) |
-| 24 Dec 2026 | The toll follows risk (2.1.1) |
-| 24 Dec 2026 | Contract, engine, guidance (2.1.2) |
-| 24 Dec 2026 | One set of PRs per scope (2.1.3) |
+| 24 Dec 2026 | The principle, levers and budgets (1.2 to 1.4) |
+| 24 Dec 2026 | The heuristics (2.1) |
+| 24 Dec 2026 | Nine classes by role in the loop, with domain as a tag (3.1) |
+| 24 Dec 2026 | The domains, implementation included (4.1) |
+| 24 Dec 2026 | Build on the base suite after two changes (7.1) |
 | 24 Dec 2026 | The work cockpit moves to the herdr app (9.2.1) |
 
 ## 10.2 Open questions
 
-10.2.1 Open question: "pins for all 3" was read as the three classes. Are the proposed domains in 4.1 pinned as well?
+10.2.1 Open question: the purpose and tie-breakers in 1.1 are a first draft for Alex to edit.
 
-10.2.2 Open question: rulings on the amendments in 1.2.
+10.2.2 Open question: the substrate for the door (9.1.6), and whether the business backlog tool's decision record is a candidate.
 
-10.2.3 Open question: the substrate for the door (9.1.6), and whether the business backlog tool's decision record is a candidate.
+10.2.3 Open question: the first trial for Projects. The test suite is Alex's candidate; the outside-world digest is the cheaper one.
 
-10.2.4 Open question: the first trial for Projects. The test suite is Alex's candidate; the outside-world digest is the cheaper one.
-
-10.2.5 Open question: which heuristics in 2.2 move to pinned.
-
-10.2.6 Open question: what a personal overseer can connect to, which decides how the door is exposed.
+10.2.4 Open question: what a personal overseer can connect to, which decides how the door is exposed.
 
 ---
 
@@ -334,3 +338,4 @@ security skill can be a Judge or a Watch.
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | 0.1 | 24 Dec 2026 | Alex, with Claude | Initial version: orienting principle, heuristics, classes and domains, routing, tools list, base-suite direction, candidates, pins and open questions. |
+| 0.2 | 24 Dec 2026 | Alex, with Claude | Principle rewritten with levers, budgets and measurable goals; purpose and tie-breakers added; heuristics, classes and domains accepted. |

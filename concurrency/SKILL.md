@@ -1,6 +1,6 @@
 ---
 name: concurrency
-version: 0.11.0
+version: 0.12.0
 description: |
   ONE responsibility: map what can run in parallel and what cannot, against a
   clear set of rules — re-derived from repo ground truth on every run, never
@@ -192,7 +192,7 @@ is itself the authorization to dispatch (per CLAUDE.md, a skill with `Agent` in
 allowed-tools *is* a dispatch request); the prompt is the last look, not a second
 opt-in. On anything but an explicit `y`, stop without dispatching.
 
-## 6. Dispatch — on `y` from §5.2 (3x2 panes per lanes tab, ~6 lanes total — §9.3)
+## 6. Dispatch — on `y` from §5.2 (3x2 panes per lanes tab, 4-6 working agents — §9.3)
 
 Per partition, in this order (syntax authority: `herdr --skill`):
 1. **Claim the lane's fixed slot** (Alex, 2026-11-16): `~/Projects/ai-skills/scripts/lane-slot.py
@@ -206,8 +206,10 @@ Per partition, in this order (syntax authority: `herdr --skill`):
    `--env` for any seat (the glm override is inline in its launch command; `herdr` skill §6). Workspace label = run name only (`<scope> run`); seat identity
    goes on the PANE per the `herdr` skill §2 (naming).
 1b. **Layout + naming: `herdr` §5 and §2.** Agents go in a new `<scope> lanes` tab in the
-   driver's workspace (3x2 max, built in one call by `herdr-pane.sh grid "<scope> lanes"
-   [--machine homelab2026]`, which prints the six pane ids a1..a6), never in Alex's main tab and never left
+   driver's workspace (3x2 max). Get each lane's pane from `~/Projects/ai-skills/scripts/herdr-slot.py
+   claim --scope <scope> --name <task> --cwd <slot folder> [--machine homelab2026 --workspace ID]`,
+   which prints `<pane> <a1..a6> <tab>` and builds the tab when needed; exit 4 = past the limit,
+   ask Alex, then `--over`. Never in Alex's main tab and never left
    in the worktree's own workspace: move the created root pane into its slot. Pane identity in one call
    (rename + sidebar metadata, read back): `~/Projects/ai-skills/scripts/herdr-pane.sh name <pane> <task>`
    (`--machine <host>` for a box pane).
@@ -238,9 +240,9 @@ Per partition, in this order (syntax authority: `herdr --skill`):
    Every seat additionally gets the §7.2 in-pane reporting instruction
    (`GATE-PASSED` / `GATE-BLOCKED` / `FIX-DONE` printed in its own pane, **never
    SendMessage**), and every brief includes: "If you need a helper terminal or sub-agent pane,
-   run `~/Projects/ai-skills/scripts/herdr-pane.sh helper` (splits your OWN pane right at half
-   size, prints its id) — never a new workspace, never split down (down is
-   reserved for primaries)."
+   run `~/Projects/ai-skills/scripts/herdr-pane.sh helper` (prints the
+   id of the next free pane in the lanes grid) — never `herdr pane split`, a new tab or a new
+   workspace, and never close a pane."
    Every brief also carries the decision-packet rule (§7.2.1) with the lane's range
    filled in: "At a one-way door or a decision this brief does not settle, run
    `~/Projects/ai-skills/scripts/packet.py new --door one-way … --range <base>..HEAD`,
@@ -450,7 +452,7 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   fix round 2 ran 14 fix and review cycles, each waiting on the driver to read, brief and relaunch.
   So a fix round dispatches ONE lane per repo that loops by itself:
   1. fix the findings named in its brief (red-then-green each, as above), commit;
-  2. spawn the review as a fresh, visible pane next to it (`herdr-pane.sh helper`, running `claude`
+  2. spawn the review in the next grid slot (`herdr-pane.sh helper --name "<task> review"`, running `claude`
      with `/review --scope … --unit … --range <its first fix>^..HEAD`), wait for `REVIEW-DONE`;
   3. SHIP → write the hand-back and signal `done`; findings → fix them and go to 2.
   Cap: 3 review rounds. At the cap it signals `done` with the open findings listed, and the driver
@@ -503,15 +505,16 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   the wave teardown. A fallback `herdr worktree create` lane is removed with `herdr worktree remove`
   (`herdr --machine <host> …` for a box lane) on the same condition — worktrees with unmerged
   commits are never removed automatically.
-- Teardown boundary (who tidies): an atomic-unit agent may close its OWN pane
-  when done, but NEVER removes its worktree — a worktree with unmerged commits
+- Teardown boundary (who tidies): an atomic-unit agent leaves its OWN pane
+  open when done, and NEVER removes its worktree — a worktree with unmerged commits
   is the ORCHESTRATOR's to remove, and only after land/abandon (above). Losing
   an unlanded worktree loses work. Default: agents report and go idle; the
   orchestrator tidies panes and worktrees once it has verified and landed.
 - **Teardown is triggered by moving on, not by a separate ask** (`herdr` §3, Alex
   2026-10-05). Lane, review and fix panes stay open after their markers. When Alex accepts
   the phase's verification or review, approves the merge, or closes the wave or scope, the
-  driver closes those panes from its own pane and runs (or, if auto mode refuses, hands
+  driver frees those panes from its own pane (`herdr-slot.py free <pane>`, never `herdr pane
+  close`: a closed pane breaks the grid; close the tab when all six are free) and runs (or, if auto mode refuses, hands
   over in that same reply) the teardown script below. Live and unmerged lanes stay.
 - **Wave teardown = one script for Alex**, from `templates/teardown.sh.template` (`/closeout`
   §13.6a): slot releases and fallback worktrees, merged lane branches (local + origin), lane
@@ -526,7 +529,8 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
 
 1. Evaluate first — bail to `/plan` if parallelism isn't worth it; else present the plan and dispatch on one inline `[y/N]`. No `--dispatch` flag.
 2. Refuse-to-parallelize default; uncertainty serializes.
-3. Panes: 3x2 per lanes tab, and **~6 concurrent lanes total** on the MacBook Air. More
+3. Panes: 3x2 per lanes tab, and **4-6 working agents** on the MacBook Air across all
+   workspaces (Alex, 2026-12-24). 7-8 is a stopgap that warns; past 8, ask Alex. More
    partitions queue for the next frontier. Two independent limits bind (WellMed
    149.2, 13 Opus lanes at once, 2026-09-29): **CPU**, where Go lint/test baselines
    drove load to ~100 on 10 cores (renice worker trees `+10`, `herdr` §7), and the

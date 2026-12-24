@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.5.0
+version: 0.5.1
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -144,7 +144,7 @@ only from a line a person types, so never send `/ship` into a pane yourself (`pa
       --pane <id> --worktree <dir> --pr <n> --scope <scope folder> --unit <unit>`. Its last line is
       `result: …`: `merge` → retry §3.2's call with `--repo <dir>`; `review` → as `next: review`,
       then retry; `alex`, `gave-up` or `timeout` → STOP, quoting the line.
-- [ ] **After the merge**, close the pane (`herdr pane close <id>`), then remove `<tmp>` if you made
+- [ ] **After the merge**, free the pane (`~/Projects/ai-skills/scripts/herdr-slot.py free <id>`), then remove `<tmp>` if you made
       it, without `--force`: a refusal means unpushed work, so tell Alex. A merge ends the watch.
 
 3.3 Launch the run in a visible pane. **`--to staging`** runs as below. **`--to main`** runs

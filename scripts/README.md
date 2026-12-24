@@ -22,7 +22,9 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `repo-graph-check.py` | a four-way SHA/branch classification written as steps | /plan §5.6.1 |
 | `ledger-init.sh` | "copy the template, append a phase header" prose; `--repo` records the unit's base SHA for the gate | /plan §5.13 |
 | `dispatch-log.py` | hand-written JSONL lines | /concurrency §6, §7.1 |
-| `herdr-pane.sh` | the two-call pane naming rule (the second call was the recurring miss) + helper split | /concurrency §6, herdr §2/§5 |
+| `herdr-slot.py` | the 3x2 lanes grid: `claim` the next free pane (refills holes, opens the next tab of six, warns past 6 working agents, asks past 8), `free` one without closing it, `status` | herdr §5, /concurrency §6 |
+| `herdr-grid-gate.py` | PreToolUse hook: refuses a raw `herdr pane split` / `tab create` / `workspace create` and names the slot command. Wired in dev-workbench settings.json | herdr §5 |
+| `herdr-pane.sh` | the two-call pane naming rule (the second call was the recurring miss) + the grid builder | /concurrency §6, herdr §2/§5 |
 | `repo-survey.sh` | default-branch + survey cascade + MERGED/LIVE shell — **its `\|\| echo main` never fell back** | /cross-repo-init §2.1–2.2 |
 | `lint-skill.py` | eyeballing SKILL.md quality — CLAUDE.md §6 said "no linter currently" while the skills accreted past obey-able size | any skill edit; `/scope`, `/plan`, `/closeout` bodies |
 | `resolve-identifiers.py` | grepping for a name and calling it declared — comment, fixture and sibling-service hits read as real; shell `$NAME` reads fail closed | `/verify` + `/review` local-maxima lens (scope 5 Phase 2) |
@@ -214,7 +216,9 @@ by `test_entrypoint.py`'s compile check.
       pane whose latest record is an open lane (dispatched/blocked), and also refuses with no session
       id or an unreadable log. The registration records the session id; packet.py --driver requires
       the current session to match, so a stale registration on a reused pane id is harmless
-    herdr-pane.sh name <pane> <name> [--source SKILL]  |  herdr-pane.sh helper [--cwd DIR]
+    herdr-slot.py claim [--scope --name --cwd --workspace --machine --over]  |  helper  |  free <pane> [--force]  |  status
+      exit: 0 ok · 1 herdr failed or refused · 2 usage · 3 no server · 4 past 8 working agents on the MBA (--over)
+    herdr-pane.sh name <pane> <name> [--source SKILL]  |  herdr-pane.sh helper [--cwd DIR]  (= herdr-slot.py helper)
       exit: 0 ok · 1 herdr call failed / label not visible · 2 usage · 3 not in herdr / no server
     repo-survey.sh [repo-dir] [--no-fetch]
       exit: 0 ok · 1 not a git repo. Read-only; never checks out.

@@ -4,8 +4,8 @@
 # Approach: the naming rule needs TWO herdr calls to take effect (pane rename AND
 # report-metadata --display-agent), and forgetting the second is the recurring
 # miss. The name is the task only (`herdr` §2): the sidebar's row 2 already shows
-# the model + account, so a seat suffix only costs row-1 width. `name` does both and reads the pane back. `helper` is the one sanctioned
-# helper-pane geometry: split your OWN pane right at half size, no focus steal. `grid` builds
+# the model + account, so a seat suffix only costs row-1 width. `name` does both and reads the pane back. `helper` hands
+# out the next free pane of the lanes grid (herdr-slot.py; it no longer splits the caller's pane). `grid` builds
 # the `herdr` §5 lanes tab: a new tab of six equal panes, columns first then rows (splitting a1
 # down before cutting the columns gives a2 the full width — hit 2026-11-15), and prints the six
 # pane ids in slot order a1..a6 (a1/a2 left, a3/a4 middle, a5/a6 right).
@@ -15,7 +15,7 @@
 #                      (a legacy third <seat> argument is accepted and ignored)
 #                      (default source: concurrency; --machine: a pane on a saved herdr
 #                       machine, e.g. homelab2026 — pane ids are per server)
-#   herdr-pane.sh helper [--cwd DIR]                               (prints the new pane id)
+#   herdr-pane.sh helper [--cwd DIR] [--name TASK]                 (prints the pane id)
 #   herdr-pane.sh grid <tab-label> [--workspace ID] [--cwd DIR] [--machine HOST]
 #                      (prints "a1 a2 a3 a4 a5 a6"; --workspace defaults to $HERDR_WORKSPACE_ID)
 # Exit: 0 ok · 1 herdr call failed or label did not land · 2 usage · 3 not inside herdr / no server
@@ -49,14 +49,7 @@ case "$cmd" in
     echo "named $pane: $label (source $source${H[2]:+, machine ${H[2]}})"
     ;;
   helper)
-    herdr workspace list >/dev/null 2>&1 || { echo "herdr-pane: herdr server not answering — report and stop (never start it mid-skill)" >&2; exit 3; }
-    [ "${HERDR_ENV:-}" = 1 ] || { echo "herdr-pane: helper must run inside a herdr pane" >&2; exit 3; }
-    cwd="$PWD"; [ "${1:-}" = "--cwd" ] && cwd="${2:?--cwd needs a dir}"
-    out="$(herdr pane split --current --direction right --ratio 0.5 --cwd "$cwd" --no-focus 2>&1)" \
-      || { echo "herdr-pane: split failed: $out" >&2; exit 1; }
-    id="$(printf '%s' "$out" | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("result",d); p=r.get("pane",r); print(p.get("pane_id") or p.get("id") or "")' 2>/dev/null)"
-    [ -n "$id" ] || { echo "herdr-pane: split returned no pane id: $out" >&2; exit 1; }
-    echo "$id"
+    exec "$(dirname "$0")/herdr-slot.py" helper "$@"
     ;;
   grid)
     [ $# -ge 1 ] || usage

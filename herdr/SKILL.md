@@ -1,6 +1,6 @@
 ---
 name: herdr
-version: 0.5.2
+version: 0.6.0
 description: |
   Alex's herdr WORKFLOW layer — the single source of truth for how we drive
   herdr (terminal workspace manager for AI agents) for agent work: naming, the
@@ -105,15 +105,15 @@ isolation) and opt-in for a solo `/plan`. herdr manages the checkout path under
   a workspace bound to the checkout; move its root pane into the lanes tab right away
   (`pane move <pane> --tab <lanes tab> --target-pane <p> --split right|down`, §5). The
   emptied workspace closes by itself and the worktree stays. Alternatively skip the
-  workspace: `git worktree add` plus `pane split --cwd <checkout>` in the lanes tab
+  workspace: `git worktree add` plus a `herdr-slot.py claim --cwd <checkout>` pane (§5)
   (pre-trust that path, §4). Either way a later `herdr worktree remove --workspace`
   has no workspace to name: tear the checkout down with `git -C <repo> worktree remove`.
 - **When teardown happens (Alex, 2026-10-05).** Panes stay open after `PARTITION-DONE`,
   a review, or a fix round, so Alex can read them. When Alex and the driver **move on
   together** (he accepts a phase's verification or review, approves a merge, or closes a
   scope or wave), take that as the signal and tear that work down without pinging him
-  again: he has looked at what he wanted to. Close the finished lane and review panes from
-  the driver's pane (`herdr pane close <pane>`, never from inside the pane or a script),
+  again: he has looked at what he wanted to. Free the finished lane and review panes from
+  the driver's pane (`herdr-slot.py free <pane>`, §5; never from inside the pane or a script),
   and run the scope's teardown script for merged worktrees and branches (`/concurrency`
   §8). If auto mode refuses a step, hand him the single `bash ~/cc/<scope>-teardown.sh`
   line in the same reply, not as a new question. Live or unmerged lanes are never
@@ -176,10 +176,19 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
                             3x2 max; a7 opens "<scope> lanes 2"
 ```
 
-- **Create the tab** in the driver's workspace: `herdr tab create --workspace
-  $HERDR_WORKSPACE_ID --cwd <first lane's checkout> --label "<scope> lanes"`. Its root
-  pane is slot a1.
-- **Build it with `~/Projects/ai-skills/scripts/herdr-pane.sh grid "<label>" [--workspace ID]
+- **Get every agent pane from `~/Projects/ai-skills/scripts/herdr-slot.py claim --scope <scope>
+  --name "<task>" --cwd <checkout> [--machine HOST --workspace ID]`** (Alex, 2026-12-24) — lanes,
+  reviews, fix writers and helpers alike. It prints `<pane> <a1..a6> <tab label>`: the next empty
+  pane, else a hole it refills, else a new tab of six. Never run `herdr pane split`, `tab create`
+  or `workspace create` for an agent.
+- **Finished pane: `herdr-slot.py free <pane>`, never `herdr pane close`.** `free` ends the idle
+  agent and keeps the pane. Closing one lets its neighbours grow into the hole, which is how a
+  tab ends up with three uneven panes. Close the whole tab once every slot in it is free.
+- `herdr-slot.py status [--machine HOST]` lists each slot and how many agents are working.
+- **How many (Alex, 2026-12-24):** 4-6 working agents on the MBA is normal, across all
+  workspaces. 7-8 is a stopgap and prints a warning. Past 8 `claim` exits 4: ask Alex, then pass
+  `--over`, or place the lane on homelab2026, which has no limit here.
+- `claim` builds new tabs with `~/Projects/ai-skills/scripts/herdr-pane.sh grid "<label>" [--workspace ID]
   [--cwd DIR] [--machine HOST]`** — it applies the order below and prints the six pane ids.
 - **Columns first, then rows.** A split divides only the pane it is given, so splitting
   a1 down before cutting the columns gives a2 the full width (hit live 2026-11-15: a
@@ -194,13 +203,11 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
 - **Never reuse a loop variable across helpers in a launch script.** A `for i` inside a
   start-with-retry helper clobbered the caller's slot counter, and five lanes were sent
   to one pane (2026-11-15). Use `local` or distinct names.
-- **Reviews and fix writers** take the next free slot in the lanes tab, or the next lanes
-  tab. They do not split the lane they serve.
 - **Names:** each pane carries its task name (§2). The tab label names the run, so
   Alex can find a lane from its pane name without hunting through workspaces.
-- A helper pane a worker opens splits its OWN pane **right** at half size
-  (`~/Projects/ai-skills/scripts/herdr-pane.sh helper`). Never the main tab, never a
-  new workspace.
+- A helper pane a worker opens takes the next slot too
+  (`~/Projects/ai-skills/scripts/herdr-pane.sh helper`, which prints the pane id). Never the
+  main tab, never a new workspace, never a split of its own pane.
 
 ## 6. Model routing table
 

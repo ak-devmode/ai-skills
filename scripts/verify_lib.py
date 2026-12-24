@@ -88,26 +88,30 @@ def checkout_of(path, main):
 _CURRENT = object()  # repo_root's cwd default: the directory the command runs in
 
 
+def explicit_checkouts(at=None):
+    """`at`, then every path in $VERIFY_AT (os.pathsep between them): a unit whose PRs are open
+    in several repos names one checkout per repo. The first that is of a repo is its checkout."""
+    return ([at] if at else []) + [p for p in os.environ.get("VERIFY_AT", "").split(os.pathsep) if p]
+
+
 def require_at_matches(projects, repos, at=None):
-    """An explicit checkout (`at`, else $VERIFY_AT) must be a checkout of one of the run's
+    """Every explicit checkout (`at` and $VERIFY_AT) must be a checkout of one of the run's
     repos: one that matches none would quietly verify every repo from its main checkout
-    (review adhoc-r3-02). In a multi-repo run it applies to its own repo and the rest fall
+    (review adhoc-r3-02). In a multi-repo run each applies to its own repo and the rest fall
     through. Raises ContractError; no explicit checkout is no check."""
-    at = at or os.environ.get("VERIFY_AT") or None
-    if not at:
-        return
     repos = sorted({r for r in repos if r})
-    if not any(checkout_of(at, os.path.join(projects, r)) for r in repos):
-        raise ContractError(message("ERROR", "the checkout to verify from is not one of this run's repos",
-                                    f"a checkout of {', '.join(repos) or 'a repo the run reads'}", str(at),
-                                    "--at / VERIFY_AT", "environment",
-                                    "point --at or VERIFY_AT at a checkout of the unit's repo, or unset it",
-                                    f"{CONTRACT} §3.2.2"))
+    for path in explicit_checkouts(at):
+        if not any(checkout_of(path, os.path.join(projects, r)) for r in repos):
+            raise ContractError(message("ERROR", "the checkout to verify from is not one of this run's repos",
+                                        f"a checkout of {', '.join(repos) or 'a repo the run reads'}", str(path),
+                                        "--at / VERIFY_AT", "environment",
+                                        "point --at or VERIFY_AT at a checkout of the unit's repo, or unset it",
+                                        f"{CONTRACT} §3.2.2"))
 
 
 def repo_root(projects, repo, scope=None, at=None, cwd=_CURRENT):
     """Where a `repo` is read from (§3.2.1) — the first of these that applies:
-    1. `at`, an explicit checkout (the gate's --at), when it is a checkout of that repo;
+    1. an explicit checkout (the gate's --at, then $VERIFY_AT's), when it is one of that repo;
     2. the linked git worktree the scope folder sits in, when it is one of that repo — a herdr
        scope lives under ~/.herdr/worktrees/, and its main checkout is usually on another
        branch (kalpa-iris scope 1: an empty range and 45 phantom blocks);
@@ -118,24 +122,25 @@ def repo_root(projects, repo, scope=None, at=None, cwd=_CURRENT):
     4. `<projects>/<repo>`, the main checkout.
     Every match is by git identity (the common dir), never by name. An `at` or `cwd` that is
     not a checkout of the repo falls through: the caller asked about a different repo.
-    `at` defaults to $VERIFY_AT and `cwd` to the current directory, so verify-run.py, judge.py
+    $VERIFY_AT is always read and `cwd` defaults to the current directory, so verify-run.py, judge.py
     and verdict-gate.py pick the same checkout from the same place (review adhoc-01: a runner
     reading main while the gate read the lane passed main's evidence for the lane's code).
     `cwd=None` turns rule 3 off."""
     main = os.path.join(projects, repo)
-    at = at or os.environ.get("VERIFY_AT") or None
     if cwd is _CURRENT:
         cwd = os.getcwd()
-    if at:
+    named = explicit_checkouts(at)
+    for path in named:
         # an explicit checkout is never guessed at: a typo or a removed worktree must not
         # quietly verify another checkout (review adhoc-r2-01)
-        if not os.path.isdir(at) or len(_git_lines(at, "rev-parse", "--show-toplevel")) != 1:
+        if not os.path.isdir(path) or len(_git_lines(path, "rev-parse", "--show-toplevel")) != 1:
             raise ContractError(message("ERROR", "the checkout to verify from is not a git checkout",
-                                        "an existing git checkout (--at or $VERIFY_AT)", str(at),
+                                        "an existing git checkout (--at or $VERIFY_AT)", str(path),
                                         "--at / VERIFY_AT", "environment",
                                         "point --at or VERIFY_AT at the lane's worktree, or unset it",
                                         f"{CONTRACT} §3.2.2"))
-        hit = checkout_of(at, main)
+    for path in named:
+        hit = checkout_of(path, main)
         if hit:
             return hit[0]
     if scope:

@@ -702,7 +702,7 @@ def main(argv):
     ap.add_argument("--skip-verify", metavar="REASON")
     ap.add_argument("--projects", default=vl.PROJECTS)
     ap.add_argument("--at", metavar="CHECKOUT", help="read git from this checkout of the unit's repo "
-                    "(default: $VERIFY_AT, which verify-run.py and judge.py read too; else the scope's linked "
+                    "(before $VERIFY_AT, which verify-run.py and judge.py read too; else the scope's linked "
                     "worktree, else the current checkout, else the main one)")
     ap.add_argument("--json", action="store_true")
     try:

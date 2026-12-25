@@ -666,6 +666,9 @@ archived, so nothing dangles:
   report it in the summary and never force it. Exit 4 (fetch failed) or 2 (origin/HEAD
   unset — pass the trunk): report it.
   Otherwise the disk Alex works from silently lacks the merged work.
+- then stop the scope's own test containers by literal name (`docker stop <name>`; one started
+  without `--rm` goes with `docker rm -fv <name>`, which takes its unnamed volume too). Leave
+  containers other scopes or lanes started;
 - then `docker volume prune -f` — removes unnamed volumes only (named ones are kept) and
   skips any still attached to a container, so it is safe while other lanes run. Killed test
   runs leak one per Postgres container; 244 (28 GB) had piled up by 2026-12-17. If auto mode

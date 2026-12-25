@@ -4,8 +4,8 @@
 # Finish conditions — 12-heavy-work-queue
 
 **Schema version:** verify/1
-**Revision:** 2
-**Approved:** rev 2 — Alex, 2026-12-25
+**Revision:** 3
+**Approved:** rev 3 — Alex, 2026-12-25
 **Scope:** /Users/alexknecht/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 
 One row per check. `check` is a shell command or the literal `judge`. A literal `|` in a
@@ -40,9 +40,11 @@ Alex's reason.
 | database-trial | the backbone and consultation database tests pass through heavy, two runs at once | 12.2 | B | judge | ai-skills | . | - | - | 2 | no | artifacts/database-trial.md |
 | verify-through-heavy | verify-run.py sends rows through the queue on a clean copy of the reviewed commit, records the machine, and records a queue failure as inconclusive | 12.4 | B | `python3 -m unittest discover -s scripts/tests -p test_verify_run.py` | ai-skills | . | - | 600 | 4 | no | test output |
 | verify-same-verdicts | three past units give the same verdicts through the queue as locally | 12.4 | B | judge | ai-skills | . | - | - | 2 | no | comparison in progress.md |
-| vm-tests | heavy_vm.py refuses at the cap, when the hour record cannot be read, without config, without a recorded yes, and for the second of two simultaneous starts; idle and maximum age end the machine | 12.3 | B | `python3 -m unittest discover -s scripts/tests -p test_heavy_vm.py` | ai-skills | . | - | 300 | 4 | no | test output |
-| vm-live-run | one real expansion returned its result, a frozen machine was removed by the AWS timer, and nothing was left in the account | 12.3 | B | judge | ai-skills | . | - | - | 2 | no | artifacts/aws-live-run.md |
+| vm-tests | heavy_vm.py starts nothing without config, a one-use approval, a readable hour record, room under the cap and a confirmed end already arranged in AWS; a crash at any step leaves no machine without an end; idle ends it | 12.3 | B | `python3 -m unittest discover -s scripts/tests -p test_heavy_vm.py` | ai-skills | . | - | 300 | 4 | no | test output |
+| vm-live-run | one real expansion returned its result, a frozen machine was removed on time by AWS, results were readable after the machine was gone, and nothing was left that costs money beyond stored results | 12.3 | B | judge | ai-skills | . | - | - | 2 | no | artifacts/aws-live-run.md |
 | slots-measured | the slot count comes from real suites run together at three and four slots | 12.2 | B | judge | ai-skills | . | - | - | 2 | no | artifacts/slot-test.md |
+| p2-failures-tested | every non-AWS failure in design.md section 8 has a test that forces it | 12.2 | B | judge | ai-skills | . | - | - | 2 | no | artifacts/design.md section 8 against the tests |
+| p3-failures-tested | every AWS failure in design.md section 8 has a test or a live-run result | 12.3 | B | judge | ai-skills | . | - | - | 2 | no | artifacts/design.md section 8 against the tests |
 
 ## Changelog
 
@@ -50,3 +52,4 @@ Alex's reason.
 |---|---|---|---|
 | 1 | 2026-12-25 | Created | Alex |
 | 2 | 2026-12-25 | CEO review: own database per run, AWS moved to phase 3, /verify to phase 4, queue safeguards | Alex |
+| 3 | 2026-12-25 | Engineering review: AWS end arranged before start, results outlive the machine, every design failure tested | Alex |

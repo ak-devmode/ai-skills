@@ -46,8 +46,10 @@ import shlex
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -553,7 +555,7 @@ class Engine:
             prev = self.cfg["ladder"][self.cfg["ladder"].index(lv) - 1]
             return None if g.ok("merge-base", "--is-ancestor", f"origin/{prev}", f"origin/{lv}") else []
         rows = [u for u in self.plan["units"].get(repo, [])]
-        left = [u for u in rows if landed_state(self.git(repo), u, f"origin/{lv}") == "absent"]
+        left = [u for u in rows if landed_state(self.git(repo), u, f"origin/{lv}", self.cfg, self.plan) == "absent"]
         return left or None
 
     @staticmethod
@@ -568,7 +570,7 @@ class Engine:
         self.clean(g)
         if g.tip(f"origin/{head}"):
             g.run("checkout", "-q", "--no-track", "-B", head, f"origin/{head}")
-            todo = [u for u in todo if landed_state(g, u, "HEAD") == "absent"]
+            todo = [u for u in todo if landed_state(g, u, "HEAD", self.cfg, self.plan) == "absent"]
         else:
             g.run("checkout", "-q", "--no-track", "-B", head, f"origin/{lv}")
         if self.spec.get("whole_tip"):
@@ -946,10 +948,12 @@ class Engine:
 # ---------------------------------------------------------------- git decisions
 
 
-def landed_state(g, u, target):
+def landed_state(g, u, target, cfg=None, plan=None):
     """D53: 'landed' when M is an ancestor of target, or a `-x` pick of it is on target, or
     every significant edit of M^1..M is in target's tree; 'absent' when none is; a partial
-    match STOPs. Never arrival()'s majority rule."""
+    match STOPs. Never arrival()'s majority rule. A partial match whose files an unlisted
+    develop PR touched first names that PR (2026-12-23: satu-sehat #124 read "partly on staging"
+    when it needed scope 246's unpromoted commits)."""
     m = u["merge"]
     if g.ok("merge-base", "--is-ancestor", m, target):
         return "landed"
@@ -970,8 +974,11 @@ def landed_state(g, u, target):
         raise Stop(f"#{u['pr']} ({m[:10]}): its edits could not be read against {mb[:10]} (git failed)")
     if not ke[0] - before[0]:
         return "absent"
-    raise Stop(f"#{u['pr']} ({m[:10]}) is partly on {target}: {len(ke[0])} of {len(ke[0]) + len(ke[1])} "
-               "edits — a partial or reverted landing; resolve by hand")
+    part = f"{len(ke[0])} of {len(ke[0]) + len(ke[1])} edits"
+    need = prereq_of(g, u, target, files_of(g, m), cfg, plan) if cfg else None
+    if need:
+        raise Stop(f"#{u['pr']} ({m[:10]}) {need} (only {part} of it are on {target})")
+    raise Stop(f"#{u['pr']} ({m[:10]}) is partly on {target}: {part} — a partial or reverted landing; resolve by hand")
 
 
 def pick(g, u, cfg, plan):
@@ -1093,21 +1100,30 @@ def merge_extras(g, mc, source):
     return out
 
 
-def prereq_reason(g, u, files, cfg, plan):
-    """Name the unlisted develop PR the failed pick most likely needs (prerequisite closure)."""
-    m = u["merge"]
+def prereq_of(g, u, base, files, cfg, plan):
+    """`needs #N (<subject>) from develop, not in this run — add scope S to the run` for the
+    latest unlisted develop PR in base..M^1 touching `files`, or None (prerequisite closure)."""
+    files = {f for f in files if f}
+    if not files:
+        return None
     listed = {x["merge"] for xs in plan["units"].values() for x in xs}
-    first = cfg["ladder"][0]
-    log = g.run("log", "--first-parent", "--format=%H %s", f"HEAD..{m}^1", "--", *files).splitlines() if files else []
-    for ln in log:
+    # no pathspec: `log -- <files>` hides a PR merge that is TREESAME to its feature side
+    for ln in g.run("log", "--first-parent", "--format=%H %s", f"{base}..{u['merge']}^1").splitlines()[:500]:
         sha, subj = ln.split(" ", 1)
-        if sha in listed:
+        if sha in listed or not files & set(g.run("diff", "--name-only", f"{sha}^1", sha).split()):
             continue
         num = sl.PR_MERGE.search(subj)
         scope = find_scope(cfg, num.group(1)) if num else None
-        return (f"#{u['pr']} does not pick cleanly onto the target ({', '.join(files[:4])}): it needs "
-                f"{'#' + num.group(1) if num else sha[:10]} ({subj[:60]}) from {first}, not in this run — "
-                f"add {('scope ' + scope) if scope else 'its scope'} to the run")
+        return (f"needs {'#' + num.group(1) if num else sha[:10]} ({subj[:60]}) from {cfg['ladder'][0]}, not in "
+                f"this run — add {('scope ' + scope) if scope else 'its scope'} to the run")
+    return None
+
+
+def prereq_reason(g, u, files, cfg, plan):
+    """Name the unlisted develop PR the failed pick most likely needs (prerequisite closure)."""
+    need = prereq_of(g, u, "HEAD", files, cfg, plan)
+    if need:
+        return f"#{u['pr']} does not pick cleanly onto the target ({', '.join(files[:4])}): it {need}"
     return f"#{u['pr']} does not pick cleanly onto the target ({', '.join(files[:4]) or 'no file named'}) — resolve by hand"
 
 
@@ -1307,7 +1323,7 @@ def make_plan(cfg, gh, spec, rows, gitf, out=None):
             if lv not in cfg["repos"][r]["levels"] or cfg["repos"][r].get("script") or spec.get("whole_tip"):
                 continue
             g = gitf(r)
-            todo = [u for u in units.get(r, []) if landed_state(g, u, f"origin/{lv}") == "absent"]
+            todo = [u for u in units.get(r, []) if landed_state(g, u, f"origin/{lv}", cfg, plan) == "absent"]
             say(f"{lv} {r} pick {' '.join('#' + str(u['pr']) for u in todo) or '-'}"
                 f"  landed {' '.join('#' + str(u['pr']) for u in units.get(r, []) if u not in todo) or '-'}")
             with scratch(g, f"origin/{lv}") as s:
@@ -1657,6 +1673,17 @@ def exit_on_signals():
         signal.signal(s, leave)
 
 
+def stay_awake():
+    """Keep a Mac from idle-sleeping while a run or resume drives (2026-12-23: scope 179's
+    backmerge merged on GitHub at 21:48, but the MBA idle-slept on battery and the engine's gh
+    call came back at 22:50 — subprocess timeouts run on a clock that stops during sleep).
+    caffeinate -w exits with this process; a lid close still sleeps. No-op off macOS."""
+    if sys.platform == "darwin" and shutil.which("caffeinate"):
+        with contextlib.suppress(OSError):
+            subprocess.Popen(["caffeinate", "-is", "-w", str(os.getpid())],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def main(argv=None, gh=None, host=None, ask=None, out=say):
     ap = argparse.ArgumentParser(prog="ship.py", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1753,6 +1780,7 @@ def main(argv=None, gh=None, host=None, ask=None, out=say):
             with open(os.path.join(home(), "runs", spec["run"], "run.json"), "w") as fh:
                 json.dump(spec, fh, indent=1)
             out(f"run {spec['run']}")
+        stay_awake()
         return Engine(cfg, spec, gh, host, ask=ask, out=out).run()
     except Stop as e:
         out(f"STOP: {e}")

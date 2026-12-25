@@ -99,12 +99,12 @@ the laptop is or whether homelab is up.
   recorded yes, which covers that machine until it has been idle for 30 minutes. A no means wait, or
   the MBA one at a time if homelab is down.
 - **Up and down:** `heavy vm up | status | down`. It runs only tests and builds: no agents, no logins.
-- **Deletes itself twice over:** the machine ends itself when idle and at a maximum age, and a timer
-  inside AWS, set before it takes any work, ends it at that age even if the machine or the laptop is
-  dead.
-- **Spending cap:** one machine at a time. Hours are recorded in the AWS account, not on a laptop, so
-  two sessions cannot both spend the last of the budget. A start reserves the machine's maximum age
-  first and is refused if that passes the cap, or if the record cannot be read.
+- **Its end is arranged before it starts.** AWS itself is told when to remove the machine, before launch, so no
+  crash, frozen machine or closed laptop can leave it running. It also ends when idle.
+- **Spending cap:** one machine at a time, enforced by AWS. Hours are recorded in the AWS account, not on a
+  laptop. A start reserves the machine's maximum age first and is refused if that passes the cap, or if
+  the record cannot be read.
+- **Results outlive the machine:** kept in the account for 7 days.
 - **Private config:** account profile, region, machine type, cap, idle time and maximum age are read
   from dev-workbench. None of them appears in this repo, and no config means no AWS.
 
@@ -132,6 +132,8 @@ the laptop is or whether homelab is up.
           |                |
           +---- each job --+---> own folder, memory limit, own Postgres / RabbitMQ
 ```
+
+How each part works, and what was tested: `artifacts/design.md`.
 
 ## 6. What Already Exists
 
@@ -170,7 +172,7 @@ No product table write or DDL — Step 4.5 N/A.
 | # | Skill | Apply? | When | Notes |
 |---|---|---|---|---|
 | 1 | /plan-ceo-review | DONE | 1st | `artifacts/ceo-review.md` |
-| 2 | /plan-eng-review | YES | 2nd | Queue, detached runs, AWS teardown and spending cap |
+| 2 | /plan-eng-review | DONE | 2nd | `artifacts/design.md`. Queue, detached runs, AWS teardown and spending cap |
 | 4 | /plan-devex-review | OPTIONAL | 2nd | It is a command agents and people type |
 | 5 | /investigate | YES | Phase 1 | Root cause of the memory growth |
 | 9 | /review | YES | Each phase | |

@@ -315,6 +315,12 @@ def kept_edits(path, a, b, x):
     lost = _undone(path, b, x, change, files, ANY) if files else set()
     if every is None or lost is None:
         return None
+    # A file the change edits but x does not hold at all holds none of its edits. Without this a
+    # removed line reads as kept there (x lacks it because x lacks the file): radiology #43 on
+    # staging, whose file an earlier PR of the same scope adds (WellMed 246, 2026-12-25).
+    for f in files:
+        if _git(path, "rev-parse", "-q", "--verify", f"{a}:{f}")[0] == 0                 and _git(path, "rev-parse", "-q", "--verify", f"{x}:{f}")[0] != 0:
+            lost |= {k for k in every if k[0] == f}
     for f, mode in modes.items():
         have = _mode_at(path, x, f)
         if have is None:

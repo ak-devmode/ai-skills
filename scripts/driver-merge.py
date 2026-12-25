@@ -539,8 +539,12 @@ def run_gate(scope, unit, repo, pr_head):
     return True, "gate pass", doc.get("marker") or ""
 
 
-def cond_verdict(repo, scope, unit, pr_base, pr_head):
-    """(ok, detail, degraded label or '', gate marker)."""
+def cond_verdict(repo, scope, unit, pr_base, pr_head, quick=False):
+    """(ok, detail, degraded label or '', gate marker). `quick` (--quick-fix): a PR with no scope
+    has no finish table, so the verify gate has nothing to read and is skipped; the review half
+    (SHIP, saw the head, covers every commit) is unchanged. Refused where a table exists."""
+    if quick and os.path.exists(os.path.join(scope, "finish-conditions.md")):
+        return False, "--quick-fix refused: this scope has a finish-conditions.md, so its verify gate applies", "", ""
     rv = _load("review_py", REVIEW_PY)
     log = os.path.join(scope, "artifacts", f"review-{unit}.jsonl")
     if not os.path.exists(log):
@@ -578,7 +582,8 @@ def cond_verdict(repo, scope, unit, pr_base, pr_head):
                           f"{key} in unit {unit}: {', '.join(c[:12] for c in uncovered[:6])}"
                           + (f" (+{len(uncovered) - 6})" if len(uncovered) > 6 else ""), "review"), "", ""
     degraded = "" if reviewer.startswith("codex ") else reviewer.split()[0]
-    gok, gdetail, marker = run_gate(scope, unit, repo, pr_head)
+    gok, gdetail, marker = (True, "quick fix: no finish table, verify gate n/a", "") if quick else \
+        run_gate(scope, unit, repo, pr_head)
     if not gok:
         return False, gdetail, "", ""
     detail = f"{last.get('review_id')} {how}{cover}; {gdetail}" + (f" · degraded review: {degraded}" if degraded else "")
@@ -799,7 +804,7 @@ def evaluate(a):
     rows.append(("base",) + cond_base(name, base))
     rows.append(("checks",) + cond_checks(doc.get("statusCheckRollup")))
     ensure_commits(a.repo, a.pr, base, (base_oid, head_oid))
-    vok, vdetail, degraded, marker = cond_verdict(a.repo, a.scope, a.unit, base_oid, head_oid)
+    vok, vdetail, degraded, marker = cond_verdict(a.repo, a.scope, a.unit, base_oid, head_oid, a.quick_fix)
     rows.append(("verdict", vok, vdetail))
     fok, fdetail, hits, rng = cond_floor(a.repo, base_oid, head_oid)
     rows.append(("floor", fok, fdetail))
@@ -984,6 +989,8 @@ def arg_parser():
     ap.add_argument("--scope", required=True)
     ap.add_argument("--unit", required=True)
     ap.add_argument("--driver", action="store_true")
+    ap.add_argument("--quick-fix", action="store_true",
+                    help="a PR with no scope: review still required, the verify gate is skipped")
     ap.add_argument("--handoff", action="store_true",
                     help="merge: write a packet only when the route is `alex`; the caller acts on ship/wait/review")
     ap.add_argument("--method", choices=["squash", "merge", "rebase"])  # no default (11.1-gfix item 2)

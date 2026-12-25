@@ -3196,10 +3196,6 @@ class OuterInclude(unittest.TestCase):
         self.assertEqual(sl.deploy_missing(fleet(), "gateway-go", "main"), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ReviewerApp(unittest.TestCase):
     """D64 reviewer identity contract: app.json metadata, a PEM key (keychain on darwin, app.pem
     mode 600 elsewhere), the installation looked up per org with the App JWT, an in-memory
@@ -3899,5 +3895,21 @@ class TtyAskOnARealTerminal(unittest.TestCase):
             self.assertTrue(r, "no prompt on the pty")
             buf += os.read(fd, 1024)
         os.write(fd, b"yes\n")
-        _, status = os.waitpid(pid, 0)
+        # Read what is left before waiting: on macOS the child cannot exit until its pty output is read.
+        done, deadline = 0, time.monotonic() + 10
+        while not done and time.monotonic() < deadline:
+            if select.select([fd], [], [], 0.05)[0]:
+                try:
+                    os.read(fd, 1024)
+                except OSError:  # Linux: the child has closed its end
+                    pass
+            done, status = os.waitpid(pid, os.WNOHANG)
+        os.close(fd)
+        if not done:
+            os.waitpid(pid, 0)
+        self.assertTrue(done, "the child did not exit after the answer")
         self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

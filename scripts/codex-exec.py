@@ -49,6 +49,7 @@ import verify_lib as vl  # noqa: E402
 DOCS = f"{vl.CONTRACT} §4.6"
 QUOTA = re.compile(r"(?i)out of credits|insufficient[_ ]quota|quota exceeded|usage limit|billing")
 AUTH = re.compile(r"(?i)not logged in|login|unauthori[sz]ed|401|api key|authenticat")
+CAPACITY = re.compile(r"(?i)at capacity|try a different model|overloaded")
 MODEL_ERR = re.compile(r"(?i)model .*(not (found|supported|available)|does not exist|unsupported)|"
                        r"unknown model|invalid model|upgrade")
 
@@ -114,18 +115,34 @@ def fail(reason, found, nxt, cause="environment"):
     return vl.EXIT_FAIL
 
 
+ERROR_LINE = re.compile(r"^\s*(?:ERROR|Error|error)\b\s*:")
+
+
+def last_error_line(text):
+    """codex's own failure line: the LAST `ERROR:` / `Error:` line of a stream, "" when none."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ERROR_LINE.match(ln)]
+    return lines[-1] if lines else ""
+
+
 def classify(rc, stderr, stdout=""):
-    """Reason for a non-zero codex exit. codex prints some errors on stdout, so both are read;
-    quota is checked first — an out-of-credits workspace once read as `not authed`."""
+    """Reason for a non-zero codex exit, read ONLY from codex's own last error line on each
+    stream (codex prints some errors on stdout). Never the whole output: it carries the
+    session transcript — the files codex read — and a repo whose text says "billing" or
+    "usage limit" (wellmed-finance's CLAUDE.md, 2026-12-17) turned every failure there into
+    `out of credits`. Quota is checked first — an out-of-credits workspace once read as
+    `not authed`."""
     both = f"{stdout}\n{stderr}"
     tail = " ".join(both.strip().splitlines()[-3:])[:300] or f"exit {rc}"
-    if QUOTA.search(both):
-        return "codex out of credits", tail, "add credits or wait for the usage reset, then codex-exec.py probe"
-    if AUTH.search(stderr):
-        return "codex not authed", tail, "codex login"
-    if MODEL_ERR.search(stderr):
-        return "codex model unusable", tail, "npm i -g @openai/codex@latest, then codex-exec.py probe"
-    return f"codex exited {rc}", tail, "run the same codex exec by hand and read ~/.codex/logs/"
+    errs = "\n".join(e for e in (last_error_line(stdout), last_error_line(stderr)) if e)
+    if QUOTA.search(errs):
+        return "codex out of credits", errs[:300], "add credits or wait for the usage reset, then codex-exec.py probe"
+    if CAPACITY.search(errs):  # OpenAI-side, per model: the account is fine, another model may answer
+        return "codex model at capacity", errs[:300], "retry later, or set VERIFY_CODEX_MODEL to another family"
+    if AUTH.search(errs):
+        return "codex not authed", errs[:300], "codex login"
+    if MODEL_ERR.search(errs):
+        return "codex model unusable", errs[:300], "npm i -g @openai/codex@latest, then codex-exec.py probe"
+    return f"codex exited {rc}", errs[:300] or tail, "run the same codex exec by hand and read ~/.codex/logs/"
 
 
 def run_codex(args, timeout):

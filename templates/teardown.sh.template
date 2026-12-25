@@ -57,7 +57,7 @@ for r in $REPOS; do
 done
 
 echo "== 4. docker + databases"
-for c in <container names>; do docker rm -f $c >/dev/null 2>&1 && echo "  removed container $c"; done
+for c in <container names>; do docker rm -fv $c >/dev/null 2>&1 && echo "  removed container $c"; done
 # always keep this line, even when the scope named no containers: killed test runs leak unnamed
 # volumes. Named volumes are kept; volumes still attached to a container are skipped.
 docker volume prune -f | tail -1 | sed 's/^/  /'

@@ -254,6 +254,10 @@ Per partition, in this order (syntax authority: `herdr --skill`):
    quiet or failures-only flags and pipe through `| tail -40`; grep logs instead of
    printing them; read files by line range; never dump a full suite, diff or lint
    report."
+   Every brief whose lane may start a container also carries: "Start test containers with
+   `docker run -d --rm --name <scope>-<task>-<what> …` and `docker stop <name>` them before you
+   signal done. Remove one started without `--rm` with `docker rm -fv <name>`. Name each
+   container literally, no `$(…)` or variables."
    A brief never contains the driver registration (`dispatch-log.py --status driver`) or
    `--driver`: a lane neither registers, merges nor posts (Alex 97).
 

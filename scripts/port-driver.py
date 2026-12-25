@@ -14,7 +14,7 @@ file is piped over ssh), so `--from` a remote machine is the same code as `--to`
 panes differs between the Herdr terminal program (`herdr`) and the Herdr app (`herdr-app` + `hc`).
 
 What never moves: .env and other secret-looking untracked files (listed), ignored files, scratch
-folders, background jobs. A folder Claude has not been trusted in on the target is listed with the
+folders, project memory, background jobs. A folder Claude has not been trusted in on the target is listed with the
 command Alex runs: an agent never answers or edits trust itself (herdr skill §4).
 
 Usage:
@@ -206,6 +206,17 @@ def op_session(sid):
             "status": proc.get("status"), "pid": proc.get("pid"), "args": args, "repos": out, "home": HOME}
 
 
+def op_pids():
+    out = {}
+    for f in glob.glob(HOME + "/.claude*/sessions/*.json"):
+        try:
+            d = json.load(open(f))
+            out[d["pid"]] = d["sessionId"]
+        except (OSError, ValueError, KeyError):
+            continue
+    return out
+
+
 def op_status(ids):
     out = {}
     for f in glob.glob(HOME + "/.claude*/sessions/*.json"):
@@ -337,26 +348,8 @@ def op_host():
     return {"home": HOME, "host": socket.gethostname().split(".")[0].lower()}
 
 
-def slurp(path):
-    if not os.path.exists(path):
-        return ""
-    with open(path) as fh:
-        return fh.read()
-
-
-def op_conversation_in(folder, sid, memory_lines):
-    """After the tar: check the file arrived, fold the source's memory index into the one here."""
+def op_conversation_in(folder, sid):
     d = f"{HOME}/.claude/projects/{encode(folder)}"
-    index = f"{d}/memory/MEMORY.md"
-    if memory_lines:
-        old = slurp(index)
-        have = old.splitlines()
-        links = {m for x in have for m in re.findall(r"\]\(([^)]+)\)", x)}
-        add = [x for x in memory_lines if x not in have and not set(re.findall(r"\]\(([^)]+)\)", x)) & links]
-        if add:
-            os.makedirs(os.path.dirname(index), exist_ok=True)
-            with open(index, "a") as fh:
-                fh.write(("\n" if old and old[-1:] != "\n" else "") + "\n".join(add) + "\n")
     return {"bytes": os.path.getsize(f"{d}/{sid}.jsonl"), "dir": d}
 
 
@@ -526,20 +519,22 @@ class App:
     def __init__(self, machine):
         self.m = machine
 
+    @staticmethod
+    def label(g):
+        """The app shows a pane's name but never reports it, so this tool keeps its own; else the title."""
+        title = g.get("title") or ""
+        return (g.get("labels") or {}).get("port.name") or g.get("name") or ("" if title == "Claude Code" else title)
+
     def at(self, t):
         return f"{self.m}/{t}" if self.m and "/" not in t else t
 
     def find(self, sid):
         spaces = run_json(["herdr-app", "ls"])["spaces"]
         me, others = None, []
-        pids = {}
-        for f in glob.glob(HOME + "/.claude*/sessions/*.json"):
-            try:
-                d = json.load(open(f))
-                pids[d["pid"]] = d["sessionId"]
-            except (OSError, ValueError, KeyError):
-                continue
+        pids = {int(k): v for k, v in Host(self.m).op("op_pids").items()}
         for s in spaces:
+            if (s.get("machine") or None) != self.m:
+                continue
             rows = []
             for t in s["tabs"]:
                 for i, x in enumerate(t["terminals"]):
@@ -547,7 +542,7 @@ class App:
                         continue
                     g = run_json(["hc", "get", x["terminal"]])
                     rows.append({"pane": x["terminal"], "agent": "claude" if x["app"] == "claude-code" else x["app"], "status": x["status"],
-                                 "sid": pids.get((g.get("foreground") or {}).get("pid")), "label": x.get("name") or "", "tab": t["name"] or "",
+                                 "sid": pids.get((g.get("foreground") or {}).get("pid")), "label": self.label(g), "tab": t["name"] or "",
                                  "space": s["name"] or os.path.basename(s["folder"]), "ws": s["id"]})
             hit = next((r for r in rows if r["sid"] == sid), None)
             if hit:
@@ -588,9 +583,13 @@ class App:
         d["ws"] = new[0]
         _, term, pane = self._terminals(d["ws"])[0]
         run_json(["herdr-app", "do", "pane.split", "--direction", "down", "--pane", pane])
-        if d["label"]:
-            run_json(["herdr-app", "do", "pane.rename", "--pane", pane, "--name", d["label"]])
+        self.call_it(term, pane, d["label"])
         return self.at(term)
+
+    def call_it(self, term, pane, label):
+        if label:
+            run_json(["herdr-app", "do", "pane.rename", "--pane", pane, "--name", label])
+            run_json(["hc", "label", "--json", self.at(term), f"port.name={label}"])
 
     def open_lane(self, d, lane, folder):
         """Tabs of six, filled three columns wide then a second row, like the terminal grid."""
@@ -611,12 +610,8 @@ class App:
             run_json(["herdr-app", "do", "pane.split", "--direction", way, "--pane", at])
             _, term, pane = self._new(before, d["ws"])
             g.append(pane)
-        run_json(["herdr-app", "do", "pane.rename", "--pane", pane, "--name", lane["label"] or "lane"])
-        lane["cd"] = folder
+        self.call_it(term, pane, lane["label"] or "lane")
         return self.at(term)
-
-    def name(self, pane, label):
-        pass
 
     def start(self, pane, label, argv, folder=None):
         p = subprocess.run(["hc", "send", "--json", pane, (f"cd {shlex.quote(folder)} && " if folder else "") + shlex.join(["claude", *argv])],
@@ -848,10 +843,9 @@ def copy_conversation(src, dst, m):
     q = shlex.quote
     to = f"$HOME/.claude/projects/{encode(m['to'])}"
     pipe(src, f"cd {q(d)} && tar cf - {q(sid + '.jsonl')} $(ls -d {q(sid)} 2>/dev/null)", dst, f"mkdir -p {to} && tar xf - -C {to}")
-    has = subprocess.run(src.argv(f"cat {q(d)}/memory/MEMORY.md 2>/dev/null"), capture_output=True, text=True).stdout.splitlines()
-    if has:            # notes missing there are added; a note that exists on both sides is left alone
-        pipe(src, f"cd {q(d)} && tar cf - --exclude MEMORY.md memory", dst, f"tar xkf - -C {to} 2>/dev/null; true")
-    got = dst.op("op_conversation_in", folder=m["to"], sid=sid, memory_lines=has)
+    # Project memory stays where it is. Merging two folders once brought back 102 notes Alex had deleted
+    # and pushed both indexes past the size Claude loads (2026-12-25): a missing note may be a deleted one.
+    got = dst.op("op_conversation_in", folder=m["to"], sid=sid)
     size = subprocess.run(src.argv(f"wc -c < {q(s['transcript'])}"), capture_output=True, text=True).stdout.strip()
     if str(got["bytes"]) != size:
         raise Stop(f"conversation {sid}: {got['bytes']} bytes arrived of {size}")
@@ -878,7 +872,7 @@ def note(st, m, paths, panes):
     lines = [f"You ({who}) have been moved from {st['src_host']} to {st['dst_host']}. This conversation continues here.",
              "Paths changed: " + "; ".join(f"{a} is now {b}" for a, b in paths) + ".",
              "Every repo listed in the move has its branch, commits, staged and uncommitted files here. Secret files, ignored files (such as node_modules), "
-             "scratch folders and background jobs did not move, and local ports and containers belong to the old machine."]
+             "scratch folders, project memory notes and background jobs did not move, and local ports and containers belong to the old machine."]
     if m is st["driver"] and st["lanes"]:
         lines.append("Your lanes moved too; their pane ids changed: " + "; ".join(f"{x['label'] or 'lane'}: {x['pane']} is now {panes[x['pane']]}" for x in st["lanes"]) + ".")
     lines.append("Do no work and use no tools yet. Reply with exactly: MOVED")
@@ -939,7 +933,11 @@ def cmd_go(a):
             err = ui.start(pane, m["label"], argv, m["to"]) if ui.kind == "app" else ui.start(pane, m["label"], argv)
         if not err:
             err = ui.ask(pane, f"Check that this terminal reaches you. Use no tools. Reply with exactly: {nonce}", 240)
-        m["new_sid"] = dst.op("op_answered", folder=m["to"], nonce=nonce)["id"]
+        for _ in range(1 if err else 15):            # the answer is on screen before it is in the log
+            m["new_sid"] = dst.op("op_answered", folder=m["to"], nonce=nonce)["id"]
+            if m["new_sid"]:
+                break
+            time.sleep(1)
         if m["new_sid"]:
             print(f"ok    {m['label'] or 'driver'} answered in {pane} (conversation {m['new_sid'][:8]})", flush=True)
             return None

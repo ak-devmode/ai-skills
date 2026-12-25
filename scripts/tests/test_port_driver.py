@@ -202,16 +202,20 @@ class Small(unittest.TestCase):
             os.makedirs(t + "/wellmed/x")
             self.assertEqual(pd.on_disk(t + "/WellMed/x/new"), t + "/wellmed/x/new")
 
-    def test_memory_index_is_added_to_not_replaced(self):
+    def test_project_memory_is_never_copied(self):
         with tempfile.TemporaryDirectory() as t:
-            old, pd.HOME = pd.HOME, t
-            try:
-                d = f"{t}/.claude/projects/-x"
-                put(d, "s.jsonl", "{}"), put(d, "memory/MEMORY.md", "- [A](a.md) — mine")
-                pd.op_conversation_in("/x", "s", ["- [A](a.md) — other wording", "- [B](b.md) — new"])
-                self.assertEqual(open(d + "/memory/MEMORY.md").read(), "- [A](a.md) — mine\n- [B](b.md) — new\n")
-            finally:
-                pd.HOME = old
+            src, to = f"{t}/.claude/projects/-src", f"{t}/.claude/projects/-dst"
+            put(src, "s.jsonl", "{}"), put(src, "memory/deleted-there.md", "x"), put(to, "memory/MEMORY.md", "theirs")
+
+            class Fake(pd.Host):
+                def op(self, fn, **kw):
+                    return {"bytes": os.path.getsize(f"{to}/{kw['sid']}.jsonl")}
+
+                def argv(self, cmd):
+                    return ["env", f"HOME={t}", "bash", "-c", cmd]
+            pd.copy_conversation(Fake(None), Fake(None), {"sid": "s", "to": "/dst", "s": {"transcript": src + "/s.jsonl"}})
+            self.assertEqual(os.listdir(to + "/memory"), ["MEMORY.md"])
+            self.assertEqual(sorted(os.listdir(to)), ["memory", "s.jsonl"])
 
     def test_paths_in(self):
         with tempfile.TemporaryDirectory() as t:

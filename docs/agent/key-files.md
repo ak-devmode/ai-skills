@@ -46,6 +46,7 @@ scripts/dispatch-log.py         — /concurrency JSONL dispatch log, read-back v
 scripts/placement.py            — /concurrency §5.1 facts: headroom per machine × account × seat, box base check, fetch-back
 scripts/herdr-pane.sh           — herdr pane identity (rename + metadata) + grid builder
 scripts/herdr-slot.py           — claim / free / status for the panes of the 3x2 lanes grid
+scripts/port-driver.py          — move a driver, its lanes and unsaved work between machines (/port-to-homelab)
 scripts/ship-handoff.py         — /promote §3.2.1: steward file from ship.toml, pane for the built-in /ship, wait on the PR
 scripts/repo-survey.sh          — /cross-repo-init default/survey branch + MERGED/SQUASHED/LIVE
 scripts/lint-skill.py           — accretion linter for SKILL.md (dup-number/frontmatter/stale-name fail; growth/duplicate/size advise)

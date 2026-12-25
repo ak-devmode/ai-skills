@@ -28,9 +28,9 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
-**Last action:** Scope created (2026-12-25)
-**Next action:** Alex approves `finish-conditions.md`, then `/plan-ceo-review` on `scope.md`
-**Open blockers:** Finish-table approval
+**Last action:** Alex approved the finish table, revision 1 (2026-12-25)
+**Next action:** `/plan-ceo-review` on `scope.md`
+**Open blockers:** None
 **Key files changed:** None yet
 
 ---
@@ -48,6 +48,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | Date | Skill/Action | Status | Notes |
 |------|--------------|--------|-------|
 | 2026-12-25 | /scope | Done | Scope created — four phases, homelab queue then databases then AWS |
+| 2026-12-25 | Finish table | Approved | Revision 1, by Alex |
 
 ---
 
@@ -55,7 +56,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 | Step | Status | Notes |
 |------|--------|-------|
-| Approve the finish table | [ ] Pending | Before any phase can close |
+| Approve the finish table | [x] Done | Alex, 2026-12-25, revision 1 |
 | Create the AWS role and limits for the queue machine | [ ] Pending | Phase 4 start; command handed over then |
 
 ---

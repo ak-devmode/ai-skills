@@ -23,6 +23,7 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `ledger-init.sh` | "copy the template, append a phase header" prose; `--repo` records the unit's base SHA for the gate | /plan §5.13 |
 | `dispatch-log.py` | hand-written JSONL lines | /concurrency §6, §7.1 |
 | `herdr-slot.py` | the 3x2 lanes grid: `claim` the next free pane (refills holes, opens the next tab of six, warns past 6 working agents, asks past 8), `free` one without closing it, `status` | herdr §5, /concurrency §6 |
+| `port-driver.py` | move a Claude driver, its lanes and their unsaved work to another machine and back: `plan`, `stop-lanes`, `go`; both Herdrs; never copies project memory or secret-looking files | /port-to-homelab |
 | `herdr-grid-gate.py` | PreToolUse hook: refuses a raw `herdr pane split` / `tab create` / `workspace create` and names the slot command. Wired in dev-workbench settings.json | herdr §5 |
 | `herdr-pane.sh` | the two-call pane naming rule (the second call was the recurring miss) + the grid builder | /concurrency §6, herdr §2/§5 |
 | `repo-survey.sh` | default-branch + survey cascade + MERGED/LIVE shell — **its `\|\| echo main` never fell back** | /cross-repo-init §2.1–2.2 |
@@ -217,6 +218,7 @@ by `test_entrypoint.py`'s compile check.
       id or an unreadable log. The registration records the session id; packet.py --driver requires
       the current session to match, so a stale registration on a reused pane id is harmless
     herdr-slot.py claim [--scope --name --cwd --workspace --machine --over]  |  helper  |  free <pane> [--force]  |  status
+    port-driver.py plan [--to HOST | --from HOST] [--session ID] [--repo PATH] [--skip PATH] [--with PANE] [--without PANE] [--ui tui|app]  |  stop-lanes <id>  |  go <id>
       exit: 0 ok · 1 herdr failed or refused · 2 usage · 3 no server · 4 past 8 working agents on the MBA (--over)
     herdr-pane.sh name <pane> <name> [--source SKILL]  |  herdr-pane.sh helper [--cwd DIR]  (= herdr-slot.py helper)
       exit: 0 ok · 1 herdr call failed / label not visible · 2 usage · 3 not in herdr / no server

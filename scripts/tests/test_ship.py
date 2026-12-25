@@ -563,9 +563,9 @@ class Picks(Fixture):
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
         self.assertIn("requires example.com/kh/lib", self.stop())
 
-    def sub_module(self, on_main):
-        """A library in lib's sdk/ folder, tagged sdk/v0.2.0, in a repo that has no staging level."""
-        w = self.repo("lib", {"sdk/go.mod": "module example.com/kh/lib/sdk\n\ngo 1.22\n", "sdk/l.go": "package sdk\n"})
+    def sub_module(self, push_tag):
+        """lib's sdk/ module, tagged sdk/v0.2.0 on develop only, in a repo that has no staging level."""
+        self.repo("lib", {"sdk/go.mod": "module example.com/kh/lib/sdk\n\ngo 1.22\n", "sdk/l.go": "package sdk\n"})
         self.repo("svc", {"go.mod": "module example.com/kh/svc\n\ngo 1.22\n\nrequire example.com/kh/lib/sdk v0.1.0\n"})
         self.config({"lib": 'modules = ["example.com/kh/lib/sdk"]', "svc": 'module = "example.com/kh/svc"'},
                     tiers=[["lib"], ["svc"]])
@@ -573,28 +573,18 @@ class Picks(Fixture):
         with open(self.cfg, "w") as fh:
             fh.write(text)
         lm = self.feature("lib", 1, [("sdk/l.go", "", "// new api\n")])
-        git(w, "fetch", "-q", "origin")
-        git(w, "tag", "sdk/v0.2.0", lm)
-        git(w, "push", "-q", "origin", "sdk/v0.2.0", ":refs/heads/staging")
-        if on_main:
-            git(w, "push", "-q", "origin", f"{lm}:refs/heads/main")
+        if push_tag:
+            git(self.gh.remotes["org/lib"], "tag", "sdk/v0.2.0", lm)
         self.feature("svc", 2, [("go.mod", "sdk v0.1.0", "sdk v0.2.0")])
-
-    def test_go_mod_closure_reads_a_subfolder_modules_tag_from_the_run(self):
-        self.sub_module(on_main=False)
-        self.scope("s1", [("lib", 1), ("svc", 2)])
-        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 0, self.out)
-
-    def test_go_mod_closure_reads_the_next_level_when_the_producer_lacks_this_one(self):
-        self.sub_module(on_main=True)
         self.scope("s1", [("svc", 2)])
-        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 0, self.out)
+        return self.ship("plan", "--config", self.cfg, "--to", "staging", "s1")
 
-    def test_go_mod_closure_still_stops_when_the_tag_is_on_no_higher_level(self):
-        self.sub_module(on_main=False)
-        self.scope("s1", [("svc", 2)])
-        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
-        self.assertIn("requires example.com/kh/lib/sdk v0.2.0", self.stop())
+    def test_go_mod_closure_accepts_a_pushed_subfolder_tag_on_develop_only(self):
+        self.assertEqual(self.sub_module(push_tag=True), 0, self.out)
+
+    def test_go_mod_closure_stops_on_a_tag_never_pushed(self):
+        self.assertEqual(self.sub_module(push_tag=False), 1)
+        self.assertIn("tag sdk/v0.2.0 is not pushed to lib", self.stop())
 
     def test_tiers_disagreeing_with_go_mod_fail_the_plan(self):
         self.repo("lib", {"go.mod": "module example.com/kh/lib\n"})

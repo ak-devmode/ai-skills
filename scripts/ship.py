@@ -1400,11 +1400,18 @@ def go_closure(cfg, repo, lv, todo, units, gitf):
             dg = gitf(dep)
             dg.fetch()
             m = re.search(r"-([0-9a-f]{12})$", ver)
-            c = dg.tip(m.group(1)) if m else dg.tip(f"refs/tags/{module_dir(dg, cfg, mod)}{ver}")
-            # a repo without this level (wellmed-infrastructure has no staging) is read at the next one up
-            up = cfg["ladder"][cfg["ladder"].index(lv):]
-            at = next((x for x in up if x in cfg["repos"][dep]["levels"]), lv)
-            if c and (dg.ok("merge-base", "--is-ancestor", c, f"origin/{at}") or
+            if not m:
+                # A released tag: Go fetches it from the module proxy whatever the producer's branches
+                # hold, so a pushed tag is enough (Alex, 2026-12-25). Only a pseudo-version is read by level.
+                tag = f"{module_dir(dg, cfg, mod)}{ver}"
+                ls = dg.run("ls-remote", "--tags", "origin", f"refs/tags/{tag}", check=False)
+                if ls.returncode:
+                    raise Stop(f"{repo} #{u['pr']} requires {mod} {ver}: the tags of {dep} could not be read from origin")
+                if ls.stdout.strip():
+                    continue
+                raise Stop(f"{repo} #{u['pr']} requires {mod} {ver}, but tag {tag} is not pushed to {dep}")
+            c = dg.tip(m.group(1))
+            if c and (dg.ok("merge-base", "--is-ancestor", c, f"origin/{lv}") or
                       any(dg.ok("merge-base", "--is-ancestor", c, x["merge"]) for x in units.get(dep, []))):
                 continue
             raise Stop(f"{repo} #{u['pr']} requires {mod} {ver}, not on {dep} {lv} and not in this run — "

@@ -187,6 +187,30 @@ class TestReview(unittest.TestCase):
                 else:
                     self.assertNotIn("rules/domain.md", prompt)
 
+    def test_prepare_says_what_has_deployed(self):
+        """A fix round's base is the last round's head. Only a base on a deploying trunk is
+        owed compatibility; an unpushed base is said to be unshipped, and an unknown is
+        reported as running (WellMed 246.2-r17)."""
+        repo = self.mkrepo("wellmed/ship")
+        first = git(repo, "rev-list", "--max-parents=0", "HEAD")
+        mid = git(repo, "rev-parse", "HEAD")
+        git(repo, "commit", "-q", "--allow-empty", "-m", "fix")
+
+        def prompt(rng):
+            p = run(REVIEW, "prepare", "--repo", repo, "--range", rng, "--no-checks", env=self.env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return read(p.stdout.split("prompt: ")[1].split()[0])
+
+        self.assertIn("cannot be told", prompt(f"{mid}..HEAD"))                 # no remote trunk
+        git(repo, "update-ref", "refs/remotes/origin/develop", first)
+        unshipped = prompt(f"{mid}..HEAD")
+        self.assertIn("never deployed", unshipped)
+        self.assertIn(f"after `{first[:12]}`", unshipped)
+        self.assertIn("2 commit(s)", unshipped)
+        self.assertIn("may be running", prompt(f"{first}..HEAD"))  # base on the trunk
+        git(repo, "update-ref", "refs/remotes/origin/develop", mid)
+        self.assertIn("is owed", prompt(f"{mid}..HEAD"))
+
     def test_prepare_runs_the_repos_declared_checks_as_evidence(self):
         """The reviewer cannot build or test in its sandbox, so the runner does and hands
         over each check's command, exit status and output — only at the range's own head."""

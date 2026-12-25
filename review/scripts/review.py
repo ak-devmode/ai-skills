@@ -249,7 +249,8 @@ def prepare_lean(a, n, proj, out_dir):
     fill = {"REPO": os.path.realpath(a.repo), "PROJECT": proj, "RANGE": a.range, "COMMITS": str(n), "LOG": log,
             "SECTIONS": "\n\n".join(sections),
             "NOT_COVERED": "\n".join(f"- {u}" for u in uncovered) or "- (nothing — the whole range is inlined)",
-            "ROUND": a.round_text, "PREVIOUS": a.previous, "DIFF": diff}
+            "ROUND": a.round_text, "PREVIOUS": a.previous, "DIFF": diff,
+            "SHIPPED": shipped_text(a.repo, a.range)}
     text = fill_template(text, fill).rstrip() + "\n\n## Output" + output_spec
     bundle = os.path.join(out_dir, "review-lean-bundle.md")
     with open(bundle, "w", encoding="utf-8") as fh:
@@ -400,6 +401,37 @@ def round_context(a, key):
     return (rnd, ROUND_FIX.format(n=rnd), "\n".join(lines) or "- (the previous round had no findings)", rules), None
 
 
+# Branches that deploy. A commit on none of them has never run anywhere.
+TRUNKS = ("develop", "main", "master")
+
+
+def shipped_text(repo, rng):
+    """What of the range has deployed, for the prompt. A fix round's base is the previous
+    round's head, and the reviewer read it as a running version: WellMed 246.2-r17 raised
+    mixed-deploy and old-queued-message findings against a branch never pushed. Unknown is
+    reported as deployed — the cautious reading — never as unshipped."""
+    base, head = rng.split("..")
+    _, refs, _ = git(repo, "for-each-ref", "--format=%(refname:short)", "refs/remotes")
+    trunks = [r for r in refs.split() if r.split("/", 1)[-1] in TRUNKS]
+    if not trunks:
+        return ("No remote `develop`, `main` or `master` branch is known here, so what has deployed "
+                "cannot be told. Treat the range's base as a running version.")
+    on = [t for t in trunks if git(repo, "merge-base", "--is-ancestor", base, t)[0] == 0]
+    if on:
+        return (f"The range's base is on {', '.join(f'`{t}`' for t in on)}: it may be running. "
+                "Compatibility with it — queued messages, stored rows, a mixed-version deploy — is owed.")
+    rc, out, _ = git(repo, "rev-list", "--reverse", "--first-parent", head, "--not", *trunks)
+    unshipped = out.split()
+    rc2, fork, _ = git(repo, "rev-parse", "--verify", "--quiet", f"{unshipped[0]}^") if unshipped else (1, "", "")
+    if rc != 0 or rc2 != 0 or not fork:
+        return "What has deployed could not be told. Treat the range's base as a running version."
+    return (f"The range's base is on no deploying branch ({', '.join(f'`{t}`' for t in trunks)}). "
+            f"The {len(unshipped)} commit(s) after `{fork[:12]}` up to the range's head, the base among "
+            "them, have never deployed, so nothing they wrote can exist: no queued message, no stored "
+            "row, no running process. Compatibility with the range's base, or anything between it and "
+            f"`{fork[:12]}`, is not a finding. Compatibility with `{fork[:12]}` and the trunk is.")
+
+
 def fill_template(text, fill):
     """Substitute `{{KEY}}` placeholders in ONE pass: a value (a diff, a check's output, a
     finding's text) may itself contain `{{…}}`, and must never be substituted again."""
@@ -449,7 +481,8 @@ def cmd_prepare(a):
     passes.append("lenses ✓")
     checks, checks_line = run_checks(a.repo, a.range, skip=a.no_checks)
     fill = {"REPO": os.path.realpath(a.repo), "PROJECT": proj, "RANGE": a.range, "COMMITS": str(n),
-            "RULES": "\n".join(rules), "CHECKS": checks, "ROUND": a.round_text, "PREVIOUS": a.previous}
+            "RULES": "\n".join(rules), "CHECKS": checks, "ROUND": a.round_text, "PREVIOUS": a.previous,
+            "SHIPPED": shipped_text(a.repo, a.range)}
     with open(PROMPT, encoding="utf-8") as fh:
         text = fill_template(fh.read(), fill)
     out_dir = a.out_dir or tempfile.mkdtemp(prefix="review-")

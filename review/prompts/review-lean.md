@@ -18,6 +18,10 @@ finding about that rule, and must say which.
 
 {{SECTIONS}}
 
+## What has deployed
+
+{{SHIPPED}}
+
 ## This round
 
 {{ROUND}}

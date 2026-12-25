@@ -10,6 +10,7 @@ repo is built with `git fast-import`, which keeps it under a second.
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -25,9 +26,11 @@ SECONDS = 60    # current code: a few seconds, so a loaded machine still passes
 
 
 def measured(cmd, env, seconds):
-    """(exit code, stdout, peak MB) of cmd and the children it waited for; killed at `seconds`."""
-    p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    timer = threading.Timer(seconds, p.kill)
+    """(exit code, stdout, peak MB) of cmd and the children it waited for. At `seconds` its
+    whole process group is killed, so no git child outlives a test that fails."""
+    p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         start_new_session=True)
+    timer = threading.Timer(seconds, os.killpg, (p.pid, signal.SIGKILL))
     timer.start()
     try:
         out = p.stdout.read()
@@ -44,8 +47,8 @@ class TestLimits(tvg.TestLandedThroughSquash):
 
     def large_scope(self):
         """Trunk: TRUNK commits, each replacing all LINES lines. Lane: FIXES fixes, never merged.
-        Every fix adds two lines the trunk also adds, one in even commits and one in odd, so the
-        search cannot skip any trunk commit; its other lines never reach the trunk."""
+        Every fix adds two lines of its own that the trunk also adds, one in even commits and one
+        in odd, so its search cannot skip any trunk commit; its other lines never reach the trunk."""
         out, mark = [], [0]
 
         def commit(ref, parent, text):
@@ -58,13 +61,13 @@ class TestLimits(tvg.TestLandedThroughSquash):
         base = "".join(f"\tbase value {i} ".ljust(WIDTH, "x") + "\n" for i in range(LINES))
         fork = tip = commit("big", None, base)
         for t in range(TRUNK):
-            tip = commit("big", tip, f"\tshared line {t % 2}\n" + "".join(
+            tip = commit("big", tip, "".join(
+                f"\tshared line {f} {t % 2}\n" for f in range(FIXES)) + "".join(
                 f"\ttrunk commit {t} value {i} ".ljust(WIDTH, "x") + "\n" for i in range(LINES)))
         lane, fixes = commit("lane", fork, base + "\tlane start\n"), []
         text = base + "\tlane start\n"
         for f in range(FIXES):
-            shared = "\tshared line 0\n\tshared line 1\n"
-            text = text.replace(shared, "") + "".join(f"\tfix {f} guard {i}\n" for i in range(8)) + shared
+            text += "".join(f"\tfix {f} guard {i}\n" for i in range(8)) + f"\tshared line {f} 0\n\tshared line {f} 1\n"
             lane = commit("lane", lane, text)
             fixes.append(lane)
         marks = os.path.join(self.tmp.name, "marks")

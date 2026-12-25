@@ -442,6 +442,11 @@ For child plans, "the progress file" specifically means the `## Plan {N}.{P}: ..
 3. If the Pattern-First Rule (§7) fired during this task: append to §3 (Patterns Followed) or §4 (Patterns Created) as appropriate.
 Then proceed to the next task — keep going until you hit a HUMAN task, a CHECKPOINT, or the end of the current phase. Do not advance past a task without completing the progress write and the ledger append.
 
+6.3.1 **Test containers start with `--rm`**: `docker run -d --rm --name <scope>-<what> …`, then
+`docker stop <name>` in the task that started it. A container that must survive a stop goes
+without `--rm` and is removed with `docker rm -fv <name>`. Plain `docker rm` leaves its unnamed
+volume behind. Name containers literally: `docker-local-gate.py` refuses `$(…)` and variables.
+
 6.4 If the next task is type `AI+HUMAN_REVIEW`, execute it fully, log the result, then STOP and ask the human to review before continuing.
 
 6.5 When you hit a `🔲 CHECKPOINT`, stop and tell the user what to review. Do not proceed past a checkpoint without explicit human instruction.

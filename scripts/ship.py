@@ -966,6 +966,14 @@ def landed_state(g, u, target, cfg=None, plan=None):
         return "absent"  # none kept, or no edit to prove: picking it is the safe side
     if not ke[1]:
         return "landed"
+    # An edit the target's side already held where the two lines parted cannot be this PR landing
+    # (2026-12-25: satu-sehat #124 removes lines of #123, which staging never had: 19 of 5021).
+    mb = g.run("merge-base", f"{m}^1", target)
+    before = ll.kept_edits(g.path, f"{m}^1", m, mb)
+    if before is None:
+        raise Stop(f"#{u['pr']} ({m[:10]}): its edits could not be read against {mb[:10]} (git failed)")
+    if not ke[0] - before[0]:
+        return "absent"
     part = f"{len(ke[0])} of {len(ke[0]) + len(ke[1])} edits"
     need = prereq_of(g, u, target, files_of(g, m), cfg, plan) if cfg else None
     if need:
@@ -1368,6 +1376,14 @@ def check_tiers(cfg, repos, gitf):
                 raise Stop(f"tiers in ship.toml disagree with go.mod: {r} requires {dep} but is not in a later tier")
 
 
+def module_dir(g, cfg, mod):
+    """`go-sdk/` for a module in a subfolder, whose version tags Go names `go-sdk/v1.2.3`; '' at the root."""
+    for path, text in gomods(g, f"origin/{cfg['ladder'][0]}").items():
+        if re.search(rf"^module\s+{re.escape(mod)}\s*$", text, re.M):
+            return path[:-len("go.mod")]
+    return ""
+
+
 def go_closure(cfg, repo, lv, todo, units, gitf):
     """Cross-repo prerequisite: a pick that raises a kalpa module require needs that module's
     commit on `lv` already, or shipped earlier in this run."""
@@ -1384,7 +1400,17 @@ def go_closure(cfg, repo, lv, todo, units, gitf):
             dg = gitf(dep)
             dg.fetch()
             m = re.search(r"-([0-9a-f]{12})$", ver)
-            c = dg.tip(m.group(1)) if m else dg.tip(f"refs/tags/{ver}")
+            if not m:
+                # A released tag: Go fetches it from the module proxy whatever the producer's branches
+                # hold, so a pushed tag is enough (Alex, 2026-12-25). Only a pseudo-version is read by level.
+                tag = f"{module_dir(dg, cfg, mod)}{ver}"
+                ls = dg.run("ls-remote", "--tags", "origin", f"refs/tags/{tag}", check=False)
+                if ls.returncode:
+                    raise Stop(f"{repo} #{u['pr']} requires {mod} {ver}: the tags of {dep} could not be read from origin")
+                if ls.stdout.strip():
+                    continue
+                raise Stop(f"{repo} #{u['pr']} requires {mod} {ver}, but tag {tag} is not pushed to {dep}")
+            c = dg.tip(m.group(1))
             if c and (dg.ok("merge-base", "--is-ancestor", c, f"origin/{lv}") or
                       any(dg.ok("merge-base", "--is-ancestor", c, x["merge"]) for x in units.get(dep, []))):
                 continue

@@ -962,6 +962,14 @@ def landed_state(g, u, target):
         return "absent"  # none kept, or no edit to prove: picking it is the safe side
     if not ke[1]:
         return "landed"
+    # An edit the target's side already held where the two lines parted cannot be this PR landing
+    # (2026-12-25: satu-sehat #124 removes lines of #123, which staging never had: 19 of 5021).
+    mb = g.run("merge-base", f"{m}^1", target)
+    before = ll.kept_edits(g.path, f"{m}^1", m, mb)
+    if before is None:
+        raise Stop(f"#{u['pr']} ({m[:10]}): its edits could not be read against {mb[:10]} (git failed)")
+    if not ke[0] - before[0]:
+        return "absent"
     raise Stop(f"#{u['pr']} ({m[:10]}) is partly on {target}: {len(ke[0])} of {len(ke[0]) + len(ke[1])} "
                "edits — a partial or reverted landing; resolve by hand")
 

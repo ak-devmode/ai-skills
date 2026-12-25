@@ -518,6 +518,16 @@ class Picks(Fixture):
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
         self.assertIn("partly on origin/staging: 1 of 2", self.stop())
 
+    def test_lines_the_target_never_had_are_not_a_partial_landing(self):
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("a.txt", "line 3\n", "line 3\nadded by one\n")])
+        # removes a line staging never had, and adds one elsewhere
+        self.feature("svc", 2, [("a.txt", "added by one\n", ""), ("a.txt", "line 20\n", "line 20 two\n")])
+        self.scope("s1", [("svc", 1), ("svc", 2)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 0, self.out)
+        self.assertIn("plan staging svc pick #1 #2  landed -", self.out)
+
     def test_prerequisite_closure_stop_names_the_unlisted_pr_and_scope(self):
         self.repo("svc")
         self.config({"svc": ""})

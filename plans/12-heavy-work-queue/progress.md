@@ -28,10 +28,10 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
-**Last action:** Alex approved the finish table, revision 3 (2026-12-25)
-**Next action:** `/plan 12.1` in a fresh session
+**Last action:** 12.1 tasks 1.1–1.3 done (2026-12-25); codex review running
+**Next action:** finish 12.1 Task 1.R, then 1.V (see `## Plan 12.1`)
 **Open blockers:** None
-**Key files changed:** None yet
+**Key files changed:** scripts/tests/test_verdict_gate_limits.py (branch `fix/12-verdict-gate-memory`)
 
 ---
 
@@ -42,6 +42,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-25) CEO review, Alex: a throwaway Postgres and RabbitMQ per run, not shared servers.
 - (2026-12-25) CEO review, Alex: all queue safeguards added; phase 1 limited to one session.
 - (2026-12-25) AWS settings live in dev-workbench; without them the tool never touches AWS.
+- (2026-12-25) Alex: 12.1 runs reduced. #34/#35 (2026-11-28/29) had already bounded the gate, which the scope missed; what is left is the evidence and the regression test.
 
 ---
 
@@ -53,6 +54,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 2026-12-25 | Finish table | Approved | Revision 1, by Alex |
 | 2026-12-25 | /plan-ceo-review | Done | 10 findings, all settled; Codex agreed on 8; `artifacts/ceo-review.md` |
 | 2026-12-25 | /plan-eng-review | Done | 10 Codex findings accepted; design in `artifacts/design.md`; limits, clean-up and private modules tested on real machines |
+| 2026-12-25 | /plan 12.1 | In progress | Growth already fixed by #34/#35; regression test added |
 
 ---
 
@@ -91,3 +93,52 @@ separator before the first row (`/promote` refuses a block missing a ladder leve
 
 ## Artifacts
 (none yet)
+
+---
+
+## Plan 12.1: verdict-gate.py stops eating memory
+
+### Resume Context (Plan 12.1)
+**Last action:** Tasks 1.1–1.3 done, commit `baac618` on `fix/12-verdict-gate-memory` (2026-12-25)
+**Next action:** Task 1.R (codex review round 1), then 1.V
+**Open blockers:** None
+**Worktree:** ~/.herdr/worktrees/ai-skills/fix-12-verdict-gate-memory (main checkout stays on `main`)
+
+### Session: 2026-12-25
+
+#### Phase 0: Pre-flight ✅ DONE
+- Paths resolve. Status flipped to Ready to execute on Alex's yes. Repo Graph: ai-skills advanced (scope docs and
+  two unrelated fixes); dev-workbench had one uncommitted `settings.json`, not touched here, accepted by Alex.
+- Scope/code mismatch found and reported before work: the fix was already on `main`.
+
+#### Task 1.1: Reproduce and find the cause ✅ DONE
+Cause: `landed_lib.py`'s squash search diffs each fix that is not on the trunk against trunk commits, and the
+code of 2026-10-06 memoized every raw diff and `log -p` text. #34 stopped that and capped each search (1,500 git
+calls, 30 s, then a block); #35 streams git output. Measured on homelab, landed cache off, hard memory caps:
+
+| Archived scope | 2026-10-06 code (`e867cda`) | Current code (`c4427d6`) |
+|---|---|---|
+| 149-fail-loud-sweep | 1,542 MB, 21 s | 280 MB, 28 s |
+| 156-padma-mcu-config-seeding | 1,475 MB, 13 s | 196 MB, 5 s |
+
+All 66 archived scopes with a finish table (kalpa-docs, iris-docs, ai-skills, pmg-docs): current peak 280 MB or
+less, none cut off. The original 7.5 GB itself was not reproduced; 1.5 GB was the most the old code reached here.
+
+#### Task 1.2: Bound it ✅ DONE (no code change; #34/#35 are the fix)
+Failed checks compared one by one, the commit before #34 (`af8a40a^`) against current, all 66 scopes:
+
+| Scopes | Before | After | Why |
+|---|---|---|---|
+| 63 | same exit code, same failed checks | same | — |
+| 170 | 6 more `rereview` blocks | gone | `f81a0cf` (2026-12-06): each later review is read on its own. Still blocked by 5 others |
+| iris 16, 18 | table refused (exit 3) | evaluated, blocked | whole-scope owners (`16`) are now a legal unit |
+
+- 149 had 118 failed checks on 2026-10-06 and 144 now. Not the search limit: before #34, now, and now with no
+  limits all give 144, with the same 80 unmerged fixes. The extra 26 are `rereview` rows from gate-rule changes
+  made 2026-10-06 to 2026-10-26 (11 then, 32 at `17cb4d9`, 37 from `dc48248`).
+
+#### Task 1.3: Regression test ✅ DONE
+- **Files modified:** scripts/tests/test_verdict_gate_limits.py
+- Synthetic scope (4 unmerged fixes, 8 trunk commits rewriting a 2 MB file): 73 MB now, 342 MB before #34, ceiling
+  150 MB and 60 s. Second test: a fix that did land blocks when the search is cut short.
+- Both fail on `af8a40a^` and pass now, on the Mac and on homelab. Full suite on homelab: 907 tests, 0 failures.

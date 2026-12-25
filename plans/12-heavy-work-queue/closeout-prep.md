@@ -1,0 +1,195 @@
+# closeout-prep.md — 12-heavy-work-queue
+
+**Schema version:** 1.0
+**Plan:** plans/12-heavy-work-queue/12.1-heavy-work-queue-PLAN.md
+**Started:** 2026-12-25T05:43:10Z
+**Status:** in-progress
+
+<!--
+Running ledger written by /plan as it executes. Sections start as _(none)_ —
+a filled example is templates/examples/closeout-prep.md; never copy from it. Consumed by /closeout and
+/closeout-extended at the end. Append-only — never overwrite prior phase blocks.
+
+Each section is auto-populated by /plan at the relevant trigger:
+- §2 Files Changed — after every task that modifies files
+- §3 Patterns Followed — when /plan follows a pattern (every new method gets an entry)
+- §4 Patterns Created — when halt-and-ask resolves with "accept as new pattern"
+- §5 Cross-repo Touchpoints — when a contract/event/schema is touched
+- §6 Docs Read — when /plan loads CLAUDE.md / ARCH / CROSS-REPO at session start
+- §7 Docs Likely Affected — populated as files change; refined at end of phase
+- §8 Assumptions — when /plan makes a guess it didn't verify
+- §9 Deferred — when /plan skips a sub-task with a reason
+- §10 Coverage Map — derived from PRD/scope nodes; fallback to diff-derived
+- §11 Risk Flags — when /plan flags uncertainty or pre-existing weak spots
+
+Phase boundaries get timestamped headers so resumed/restarted phases append
+cleanly rather than overwrite.
+
+Schema-version field at top is checked by /closeout — mismatched versions
+fail loudly. Bump version when changing field shapes.
+-->
+
+---
+
+## §1 Execution Summary
+
+- **Branch:** {{BRANCH}}
+- **Base:** {{BASE_BRANCH}}
+- **Phases completed:** {{PHASES_DONE}} of {{PHASES_TOTAL}}
+- **Phases skipped:** {{PHASES_SKIPPED}}
+- **Repos touched:** {{REPOS_LIST}}  <!-- primary first, incidental after -->
+- **Last action:** {{LAST_ACTION_DESCRIPTION}}
+
+---
+
+## §2 Files Changed
+
+<!-- Grouped by repo, then by category (code | test | config | doc | schema | migration).
+     One line per file with terse intent. Workspace-relative paths. -->
+
+_(none)_
+
+---
+
+## §3 Patterns Followed
+
+<!-- Method-level. Every newly-written method that follows an existing pattern gets an entry.
+     Format: `method-name() in <file:line>  ← <pattern-source-file:line>` with optional
+     `deviation:` sub-line if /plan deviated from the source pattern.
+     Inside-a-function refactors do NOT earn an entry — only newly-written methods. -->
+
+_(none)_
+
+---
+
+## §4 Patterns Created (no existing reference found)
+
+<!-- Halt-and-ask outputs. Every entry must have alternatives-considered + recommendation.
+     /plan rejects entries missing these fields at write time. -->
+
+_(none)_
+
+---
+
+## §5 Cross-Repo Touchpoints
+
+<!-- Contracts changed: API endpoints, event schemas, webhook payloads, env var names,
+     FHIR resources, Notion property names, SSM parameter keys.
+     Per contract: which other repos consume it, was consumer-side validated? -->
+
+_(none)_
+
+---
+
+## §6 Docs Loaded During Planning
+
+<!-- What /plan read at session start as context.
+     Used by /closeout two ways:
+       (a) gap analysis: did we read the right docs?
+       (b) drift candidates: have these docs drifted from code now? -->
+
+_(none)_
+
+---
+
+## §7 Docs Likely Affected
+
+<!-- Best-guess update list. Ranked by agent-load-bearing weight:
+       CLAUDE.md > README > ARCHITECTURE > docs/*
+     Each entry: file + reason it might need updating.
+     /closeout-basic uses this for the doc-suggestion list.
+     /closeout-extended validates the list + spot-checks across repos. -->
+
+_(none)_
+
+---
+
+## §8 Assumptions Made (unverified)
+
+<!-- Things /plan assumed but didn't curl/test/grep to verify.
+     /closeout flags these for verification or test gap creation. -->
+
+_(none)_
+
+---
+
+## §9 Deferred Items
+
+<!-- TODOs that /plan punted on with explicit reason and recommended owner. -->
+
+_(none)_
+
+---
+
+## §10 Test Coverage Map
+
+<!-- Business nodes from PRD/scope/plan. For each: test file ref OR no-test-reason.
+     Per node: happy/unhappy/edge coverage flags.
+     If no PRD/scope/plan-eng-review activity tree exists, fall back to
+     diff-derived nodes and note reduced confidence. -->
+
+_(none)_
+
+---
+
+## §11 Risk Flags / Uncertainty
+
+<!-- Places /plan made a judgment call or noticed something off.
+     /closeout-extended scrutinizes these first. -->
+
+_(none)_
+
+---
+
+## Phase blocks (append-only — never overwrite)
+
+<!--
+Each phase appends a timestamped block here. Format:
+
+  ## Phase {P}: {name} (started {ISO})
+
+  ### §3 Patterns Followed (additional)
+  - ...
+
+  ### §4 Patterns Created (additional)
+  - ...
+
+  ### §5 Cross-repo Touchpoints (additional)
+  - ...
+
+  ### §11 Risk Flags (additional)
+  - ...
+
+Resumed/restarted phases append a SECOND block:
+
+  ## Phase {P}: {name} (resumed {ISO} after compaction)
+
+  ### §3 Patterns Followed (additional)
+  - ...
+
+/closeout dedupes by file:line, treats the latest decision as canonical.
+-->
+
+## Phase 1: verdict-gate.py stops eating memory (started 2026-12-25T05:43:10Z)
+
+- base: 12.1 ai-skills c4427d685b133ceab888a207b4b8c61b704cfa1b
+
+### §2 Files Changed (additional)
+- ai-skills · test: scripts/tests/test_verdict_gate_limits.py — memory and time ceilings; a cut-short search blocks
+- ai-skills · doc: plans/TO-DO.md — memory blowup item closed
+
+### §3 Patterns Followed (additional)
+- TestLimits.large_scope() / measured() in scripts/tests/test_verdict_gate_limits.py ← scripts/tests/test_verdict_gate.py `TestLandedThroughSquash`
+  deviation: `git fast-import` and `os.wait4`, for speed and kernel-reported peak memory
+
+### §6 Docs Loaded During Planning (additional)
+- CLAUDE.md, ARCHITECTURE.md, CROSS-REPO.md, scope.md, artifacts/ceo-review.md, plans 12.2, 12.3, 12.4
+
+### §11 Risk Flags (additional)
+- `landed_lib._trunk_lines` still holds the trunk range's added and removed lines once per target, so memory grows with the
+  trunk since the fork (280 MB at most today). Not with the number of fixes.
+- The 7.5 GB of 2026-10-06 was not reproduced; 1.5 GB was.
+
+---
+
+<!-- Ledger ends here. Status flips to "complete" when all plan phases done. -->

@@ -210,3 +210,5 @@ Resumed/restarted phases append a SECOND block:
 - §11 `docker build` runs in Docker's own process group, outside a job's memory limit; networks and volumes a job creates are not removed
 - §2 dev-workbench config: config/heavy/heavy.toml · ai-skills doc: plans/12-heavy-work-queue/artifacts/{database-trial,slot-test}.md
 - §9 wellmed-backbone `TestSetPatientPhotos_AuditsEveryWriteCall` orders audit rows by a ULID that is random within a millisecond; owner: WellMed
+- §2 ai-skills test: scripts/tests/_heavy.py, fake_ssh.py, test_heavy.py, test_heavy_services.py · code: scripts/heavy.py (review round 1)
+- §9 `port-driver.py` moves repos with submodules or Git LFS without their contents and does not say so; owner: ai-skills

@@ -29,7 +29,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.2 Tasks 2.1 to 2.6 done (2026-12-26)
-**Next action:** 12.2 Task 2.R, review round 1 of the code
+**Next action:** 12.2 Task 2.R, review round 2 of the code
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (branch `feature/12-heavy-work-queue`)
 
@@ -161,7 +161,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.2)
 **Last action:** Tasks 2.1 to 2.6 done (2026-12-26); dev-workbench review 12.2-r1 is SHIP, no findings
-**Next action:** Task 2.R's findings for ai-skills, then 2.V; Task 2.7 needs the code merged
+**Next action:** Task 2.R round 2 (round 1: 15 findings, 14 fixed in `5667299`, 1 rejected), then 2.V; Task 2.7 needs the code merged
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`)
 
@@ -204,6 +204,13 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - **Issue, in wellmed-backbone, not changed here:** `TestSetPatientPhotos_AuditsEveryWriteCall` failed once in three runs. It sorts
   audit rows by ID, and `GenerateUlid` uses new random bits per call, so two rows of one millisecond sort at random.
   `--db` turns disk syncs off, so rows land closer together and this may show more often than in CI.
+
+#### Task 2.R: Review, round 1 (codex)
+- dev-workbench: SHIP, no findings (artifacts/review-12.2-r1.md). ai-skills: 15 findings, 5 blocking (artifacts/review-12.2-r2.md).
+- **Files modified:** scripts/heavy.py, scripts/tests/{_heavy,fake_ssh,test_heavy,test_heavy_services}.py, plan and concurrency SKILL.md,
+  scripts/README.md (`43e986f` two jobs starting at once; `5667299` the findings). Each regression test fails on the old code.
+- Repos with submodules or Git LFS are refused by `heavy` (today only kalpa-sales). `port-driver.py` is unchanged: it has the same gap.
+- Rejected: fresh folders for every run. scope.md reuses idle folders; leftover `.env`-like files are now deleted before each run.
 
 ### Task Detail
 - **2.1** `heavy.py` reads `$HEAVY_CONFIG`, else dev-workbench's `config/heavy/heavy.toml`, with `ship_lib`'s TOML reader. No file: the

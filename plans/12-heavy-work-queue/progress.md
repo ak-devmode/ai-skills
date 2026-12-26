@@ -9,7 +9,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 |---|---|---|---|---|
 | 12 | 🔄 In progress (2026-12-25) — 12.1 done, 12.2 next | `12-heavy-work-queue/` | Adds one command, `heavy`, that runs any big test or build on homelab2026 with the caller's exact files and returns its output and exit code, so the MBA stops slowing down when several agents work at once. Each run gets its own throwaway Postgres and RabbitMQ. When Alex asks, or homelab is full or unreachable, an AWS machine starts after a yes, deletes itself when idle, and stays under a monthly cap kept in private config. `/verify` then runs its checks through the same queue. It starts by fixing the `verdict-gate.py` memory growth that once starved homelab. | Alex |
 | 12.1 | ✅ Done (2026-12-25) — growth already fixed by #34/#35; evidence and regression test added | `12-heavy-work-queue/` | Phase 1 — verdict-gate.py stops eating memory: cause, bound and a regression test. | Alex |
-| 12.2 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 2 — heavy on homelab: queue, limits, reattach, own database per run, MBA fallback; sessions told to use it, then measured. | Alex |
+| 12.2 | 🔄 In progress (2026-12-26) | `12-heavy-work-queue/` | Phase 2 — heavy on homelab: queue, limits, reattach, own database per run, MBA fallback; sessions told to use it, then measured. | Alex |
 | 12.3 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 3 — AWS on demand: ask first, delete when idle, monthly cap, settings in private config. | Alex |
 | 12.4 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 4 — /verify through the queue, always on a clean copy of the reviewed commit. | Alex |
 <!-- plans-index:end -->
@@ -28,10 +28,10 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
-**Last action:** 12.1 complete, verify PASS (2026-12-25)
-**Next action:** land `fix/12-verdict-gate-memory` on `main`, then `/plan 12.2`
-**Open blockers:** the branch is local only; pushing and merging need Alex
-**Key files changed:** scripts/tests/test_verdict_gate_limits.py (branch `fix/12-verdict-gate-memory`)
+**Last action:** 12.1 landed (PR #58, `11459e8`); 12.2 pre-flight done (2026-12-26)
+**Next action:** 12.2 Task 2.1, config and its reader
+**Open blockers:** none
+**Key files changed:** none yet for 12.2
 
 ---
 
@@ -42,6 +42,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-25) CEO review, Alex: a throwaway Postgres and RabbitMQ per run, not shared servers.
 - (2026-12-25) CEO review, Alex: all queue safeguards added; phase 1 limited to one session.
 - (2026-12-25) AWS settings live in dev-workbench; without them the tool never touches AWS.
+- (2026-12-26) Alex: land 12.1, start 12.2 (flips it to Ready to execute).
+- (2026-12-26) Containers get their label and limit from a per-job Docker socket, not design.md §4's `docker` wrapper: testcontainers bypasses a wrapper, and one mechanism covers both.
 - (2026-12-25) Alex: 12.1 runs reduced. #34/#35 (2026-11-28/29) had already bounded the gate, which the scope missed; what is left is the evidence and the regression test.
 
 ---
@@ -71,8 +73,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Plans
 | # | Plan File | Phase | Status | Notes |
 |---|-----------|-------|--------|-------|
-| 12.1 | 12.1-heavy-work-queue-PLAN.md | Phase 1 — `verdict-gate.py` memory | Done | verify PASS 2026-12-25; branch not yet merged |
-| 12.2 | 12.2-heavy-work-queue-PLAN.md | Phase 2 — `heavy` on homelab | Draft | |
+| 12.1 | 12.1-heavy-work-queue-PLAN.md | Phase 1 — `verdict-gate.py` memory | Done | verify PASS 2026-12-25; merged in PR #58 |
+| 12.2 | 12.2-heavy-work-queue-PLAN.md | Phase 2 — `heavy` on homelab | In progress | |
 | 12.3 | 12.3-heavy-work-queue-PLAN.md | Phase 3 — AWS on demand | Draft | |
 | 12.4 | 12.4-heavy-work-queue-PLAN.md | Phase 4 — `/verify` through the queue | Draft | |
 
@@ -88,6 +90,7 @@ separator before the first row (`/promote` refuses a block missing a ladder leve
 <!-- ship:prblock:begin -->
 | Repo | PR | Unit | Title | develop | staging | main |
 |---|---|---|---|---|---|---|
+| ai-skills | #58 | 12.1 | test: [verdict-gate] memory and time ceilings on a large scope | - | - | - |
 <!-- ship:prblock:end -->
 
 ---
@@ -101,9 +104,8 @@ separator before the first row (`/promote` refuses a block missing a ladder leve
 
 ### Resume Context (Plan 12.1)
 **Last action:** Plan complete — 5/5 tasks done, commits `baac618`, `e2d897a` on `fix/12-verdict-gate-memory` (2026-12-25)
-**Next action:** none here; land the branch
-**Open blockers:** push and merge need Alex
-**Worktree:** ~/.herdr/worktrees/ai-skills/fix-12-verdict-gate-memory (main checkout stays on `main`)
+**Next action:** none; landed in PR #58 (`11459e8`), 2026-12-26
+**Open blockers:** none
 
 ### Session: 2026-12-25
 
@@ -152,3 +154,32 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 #### Task 1.V: Verify ✅ DONE
 - PASS, 6 of 6 checks, codex judge, 0 blocks: artifacts/verify-12.1-report.md
 - Nothing deferred to TO-DO.md.
+
+---
+
+## Plan 12.2: heavy on homelab, MBA as fallback
+
+### Resume Context (Plan 12.2)
+**Last action:** Phase 0 done (2026-12-26)
+**Next action:** Task 2.1
+**Open blockers:** none
+**Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`)
+
+### Session: 2026-12-26
+
+#### Phase 0: Pre-flight ✅ DONE
+- Inputs exist. Repo Graph: both repos advanced; nothing in the drift touches 12.2's inputs.
+- Checked on homelab: one systemd slice with swap 0 and `memory.oom.group` stops a job and its Postgres together,
+  and both are gone after clean-up.
+
+### Task Detail
+- **2.1** `heavy.py` reads `$HEAVY_CONFIG`, else dev-workbench's `config/heavy/heavy.toml`, with `ship_lib`'s TOML reader. No file: the
+  command runs in place, no queue.
+- **2.2** `snapshot_lib.py` takes git, secret rules, tree hashes and the machine/transfer code out of `port-driver.py`. Code
+  piped over ssh carries the library with it.
+- **2.3** The runner half is copied to the runner by content hash. One supervisor process per job, outside the job's
+  slice, holds a file lock while alive. The job writes its own exit code, so a dead supervisor loses nothing.
+- **2.4** A per-job Docker socket adds the label and slice to every container the job creates, testcontainers included.
+  `--db` and `--mq` start theirs the same way.
+- Private Go modules: the versions the module graph names are copied into the runner's download cache; `GOPRIVATE` and
+  `GOVCS=…:off` then make a missing one fail without a public lookup.

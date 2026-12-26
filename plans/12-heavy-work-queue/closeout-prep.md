@@ -193,3 +193,12 @@ Resumed/restarted phases append a SECOND block:
 ---
 
 <!-- Ledger ends here. Status flips to "complete" when all plan phases done. -->
+
+---
+
+## Phase 2: heavy on homelab, MBA as fallback (started 2026-12-26T07:46:43Z)
+
+- base: 12.2 ai-skills 11459e8169f2d712741925ab3569b4edab6139cd
+- base: 12.2 dev-workbench 30b8aad6f6d7b5665e872a187f69088778b4541d
+- Docs loaded: CLAUDE.md, CROSS-REPO.md, scripts/README.md; sibling plans 12.1, 12.3, 12.4; scope.md; artifacts/design.md
+- Freshness: ai-skills and dev-workbench advanced, no overlap with 12.2's inputs; proceeded

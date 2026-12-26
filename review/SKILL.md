@@ -1,6 +1,6 @@
 ---
 name: review
-version: 3.9.3
+version: 3.9.4
 description: |
   Pre-landing code review with codex as the gate: the opposing model family, headless
   and read-only, reviews an explicit revision range against gstack's review checklist,
@@ -102,7 +102,8 @@ the reviewer would otherwise report it could not run). They run only when the wo
 tree is the range's head with no tracked change; otherwise the line says `not run — <why>`
 and the prompt tells the reviewer so. A failing check does not stop `prepare`: it is
 evidence. `--no-checks` skips them; `REVIEW_CHECK_TIMEOUT` (seconds, default 900) bounds
-each. A repo with no `.review-checks` gets `checks: none declared` — add the file rather
+each. Put the heavy ones behind `heavy` (`/plan` §6.3.1): `test | ~/Projects/ai-skills/scripts/heavy.py --
+go test ./...`. A repo with no `.review-checks` gets `checks: none declared` — add the file rather
 than read "could not build" in every report.
 
 2.2 **Probe, fresh.** `$S/codex-exec.py probe` — last line `codex <model>` → §2.3;
@@ -231,7 +232,7 @@ findings per line of the change it fixes (scope 10 baseline §3.3), so:
 2. Every new check or guard states what it does when its own input fails — fail closed by
    default, unless a stated reason makes fail-open the better behaviour.
 3. A regression test must fail with the fix reverted: revert, re-run, restore.
-4. Run the affected tests before the re-review.
+4. Run the affected tests before the re-review, big ones through `heavy` (`/plan` §6.3.1).
 5. A finding that `reopens` one that already reopened another is a chain: `record` prints
    `[CHAIN] <id> reopens <id> reopens <id>`. Stop patching and take the reframe prompt
    (§5.2) before another fix.

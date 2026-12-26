@@ -1,6 +1,6 @@
 ---
 name: plan
-version: 3.18.1
+version: 3.19.0
 effort: high
 description: |
   Execute tasks from a structured plan document step by step, logging progress and
@@ -442,10 +442,20 @@ For child plans, "the progress file" specifically means the `## Plan {N}.{P}: ..
 3. If the Pattern-First Rule (§7) fired during this task: append to §3 (Patterns Followed) or §4 (Patterns Created) as appropriate.
 Then proceed to the next task — keep going until you hit a HUMAN task, a CHECKPOINT, or the end of the current phase. Do not advance past a task without completing the progress write and the ledger append.
 
-6.3.1 **Test containers start with `--rm`**: `docker run -d --rm --name <scope>-<what> …`, then
-`docker stop <name>` in the task that started it. A container that must survive a stop goes
-without `--rm` and is removed with `docker rm -fv <name>`. Plain `docker rm` leaves its unnamed
-volume behind. Name containers literally: `docker-local-gate.py` refuses `$(…)` and variables.
+6.3.1 **Big tests, builds and lint go through `heavy`**: anything you expect to take over 30
+seconds, and every test that needs Postgres or RabbitMQ.
+
+```bash
+~/Projects/ai-skills/scripts/heavy.py [--db 17] [--mq] [--bring PATH] -- <command>   # --help for the rest
+```
+
+- It runs the command on another machine with this folder's exact files, uncommitted edits
+  included, and returns its output and exit code. With no config it runs here.
+- `--db` and `--mq` give the run its own servers and remove them. Don't start test containers yourself.
+- **Exit 75 is the queue failing, never a test result.** Read the last line, then run it again.
+- If your tool call times out, the job goes on: the same command on the same files rejoins it.
+- Ignored files are not sent. Put the install in the command: `-- 'pnpm install && pnpm test'`.
+- Run directly what needs this machine: a local browser, an AWS login, a server running here.
 
 6.4 If the next task is type `AI+HUMAN_REVIEW`, execute it fully, log the result, then STOP and ask the human to review before continuing.
 

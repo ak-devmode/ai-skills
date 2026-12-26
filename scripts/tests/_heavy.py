@@ -5,6 +5,7 @@ its own home and queue; the caller's own queue is a third folder. Paths stay sho
 has about 100 characters.
 """
 
+import concurrent.futures
 import json
 import os
 import shutil
@@ -32,6 +33,20 @@ isolation = "{isolation}"
 [repo.r]
 db = ["R_DSN"]
 """
+
+
+def side_by_side(tests, at_once=6):
+    """The same tests, several at a time: each has its own folders and mostly waits for processes."""
+    def each(suite):
+        for t in suite:
+            yield from each(t) if isinstance(t, unittest.TestSuite) else [t]
+
+    class Together(unittest.TestSuite):
+        def run(self, result, debug=False):
+            with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+                list(pool.map(lambda t: t(result), list(self)))
+            return result
+    return Together(each(tests))
 
 
 class Case(unittest.TestCase):
@@ -82,13 +97,21 @@ class Case(unittest.TestCase):
 
     def start(self, *args, cwd=None, **env):
         return subprocess.Popen([sys.executable, script("heavy.py"), *args], cwd=cwd or self.repo, env={**self.env, **env},
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
 
     def run_(self, *args, **kw):
         p = self.start(*args, **kw)
         out, err = p.communicate(timeout=120)
         p.stdout.close(), p.stderr.close()
         return p.returncode, out, err
+
+    def go(self):
+        """Let commands that wait in WAIT continue."""
+        self.put(self.t + "/go", "")
+
+    @property
+    def WAIT(self):
+        return f"while [ ! -e {self.t}/go ]; do sleep 0.05; done; "
 
     def faults(self, *lines):
         self.put(self.box + "/faults", "\n".join(lines))

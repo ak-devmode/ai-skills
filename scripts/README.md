@@ -221,8 +221,9 @@ by `test_entrypoint.py`'s compile check.
       the current session to match, so a stale registration on a reused pane id is harmless
     herdr-slot.py claim [--scope --name --cwd --workspace --machine --over]  |  helper  |  free <pane> [--force]  |  status
     heavy.py [--db VERSION] [--mq] [--bring PATH]... [--history] [--timeout MIN] [--here] -- COMMAND  |  status  |  result <id> [--json]  |  cancel <id>
-      exit: the command's own · 75 the queue failed, never a test result (programs read `result --json`: state done = the
-      command ended by itself with `code`; failed, stopped, lost = it did not) · 2 usage
+      exit: the command's own · 75 with a last line "THE QUEUE FAILED": no test result. A command may exit 75 itself, so programs
+      read `result --json`: state done = the command ended by itself with `code`; failed, stopped, lost = it did not. `result`
+      also puts --bring files into the current folder · 2 usage
     port-driver.py plan [--to HOST | --from HOST] [--session ID] [--repo PATH] [--skip PATH] [--with PANE] [--without PANE] [--ui tui|app]  |  stop-lanes <id>  |  go <id>
       exit: 0 ok · 1 herdr failed or refused · 2 usage · 3 no server · 4 past 8 working agents on the MBA (--over)
     herdr-pane.sh name <pane> <name> [--source SKILL]  |  herdr-pane.sh helper [--cwd DIR]  (= herdr-slot.py helper)

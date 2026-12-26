@@ -8,11 +8,14 @@ import http.server
 import os
 import shutil
 import subprocess
+import sys
 import threading
+import time
 import unittest
 import zipfile
+from unittest import mock
 
-from _heavy import Case, heavy
+from _heavy import Case, heavy, side_by_side
 
 ONCE = "echo x >> $COUNT; "
 
@@ -54,8 +57,48 @@ class Run(Case):
         self.assertEqual(self.run_("--history", "--", "git log --format=%H | head -1")[1].strip(), self.git("rev-parse", "HEAD"))
         self.assertEqual(self.run_("--bring", "../x", "--", "true")[0], 75)
 
+    def test_a_command_that_exits_75_is_told_apart(self):
+        code, _, err = self.run_("--", "exit 75")
+        self.assertEqual(code, 75)
+        self.assertIn("the command exited 75", err)
+        self.assertNotIn("THE QUEUE FAILED", err)
+
+    def test_files_that_would_not_arrive_are_refused(self):
+        self.put(".gitattributes", "*.big filter=lfs\n"), self.put("x.big", "content")
+        code, _, err = self.run_("--", "true")
+        self.assertEqual(code, 75)
+        self.assertIn("x.big is in Git LFS", err)
+        os.remove(self.repo + "/x.big")
+        self.assertEqual(self.run_("--", "true")[0], 0)
+        os.makedirs(self.repo + "/inner")
+        for a in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "x"]):
+            subprocess.run(["git", "-C", self.repo + "/inner", *a], check=True, env=self.env, capture_output=True)
+        code, _, err = self.run_("--", "true")
+        self.assertEqual(code, 75)
+        self.assertIn("inner is a repo of its own", err)
+
+    def test_brought_files_survive_a_lost_connection_and_a_lost_caller(self):
+        self.faults("before raw_brought")
+        self.assertEqual(self.run_("--bring", "out", "--", "echo 1 > out")[0], 0)
+        self.assertEqual(self.text(self.repo + "/out"), "1\n")
+        os.remove(self.repo + "/out")
+        self.assertEqual(self.run_("result", self.records()[0]["id"], cwd=self.repo + "/sub")[0], 0)
+        self.assertEqual(self.text(self.repo + "/sub/out"), "1\n")
+        os.remove(f"{self.box}/state/jobs/{self.records()[0]['id']}/bring.tar")
+        self.assertEqual(self.run_("result", self.records()[0]["id"])[0], 75)
+
+    def test_brought_files_never_land_outside_the_folder(self):
+        code, _, err = self.run_("--bring", "out", "--", "ln -s /etc/hosts out")
+        self.assertEqual(code, 75)
+        self.assertIn("cannot be unpacked", err)
+        with mock.patch.object(heavy, "tarfile", mock.Mock(spec=[])), self.assertRaisesRegex(heavy.Stop, "needs a Python"):
+            heavy.can_bring()
+
     def test_folders_keep_their_cache_but_not_leftovers(self):
-        self.run_("--", "mkdir junk; touch junk/cache stray; echo changed > a")
+        self.put(".gitignore", "junk/\n*.local\n.env\n")
+        self.run_("--", "mkdir junk; touch junk/cache stray .env sub/.env; echo changed > a")
+        self.assertEqual(self.run_("--", "ls -d .env sub/.env")[1], "ls: .env: No such file or directory\nls: sub/.env: No such file or directory\n"
+                         if sys.platform == "darwin" else "ls: cannot access '.env': No such file or directory\nls: cannot access 'sub/.env': No such file or directory\n")
         self.assertEqual(self.run_("--", "ls junk; ls; cat a")[1].split(), ["cache", "a", "gone", "junk", "sub", "one"])
 
     def test_no_config_runs_in_place(self):
@@ -73,24 +116,53 @@ class Queue(Case):
     def test_one_slot_first_come_first_served_and_status(self):
         ps = []
         for n in "123":
-            ps.append(self.start("--", f"echo b{n} >> {self.t}/log; while [ ! -e {self.t}/go ]; do sleep 0.1; done; sleep 0.3; echo e{n} >> {self.t}/log"))
+            ps.append(self.start("--", f"echo b{n} >> {self.t}/log; {self.WAIT} echo e{n} >> {self.t}/log"))
             self.until(lambda: len(self.records()) == int(n))
         code, out, _ = self.run_("status")
         self.assertIn("box: 1 of 1 slots, 2 waiting", out)
-        self.put(self.t + "/go", "")
-        errs = [p.communicate(timeout=60)[1] for p in ps]
+        while "waiting, 2 ahead" not in ps[2].stderr.readline():
+            self.assertIsNone(ps[2].poll())
+        self.go()
+        for p in ps:
+            p.communicate(timeout=60)
         self.assertEqual(self.text(self.t + "/log").split(), ["b1", "e1", "b2", "e2", "b3", "e3"])
-        self.assertIn("waiting, ", errs[2])
-        self.assertGreater(self.records()[2]["started"] - self.records()[2]["submitted"], 1)
 
     def test_the_same_job_twice_at_once_runs_once(self):
-        cmd = ONCE.replace("$COUNT", self.t + "/count") + "sleep 1; echo done; exit 5"
+        cmd = ONCE.replace("$COUNT", self.t + "/count") + self.WAIT + "echo done; exit 5"
         ps = [self.start("--", cmd) for _ in range(2)]
+        self.until(lambda: self.records() and len(self.records()[0]["tokens"]) == 2)
+        bare = self.box + "/state/repos/" + os.listdir(self.box + "/state/repos")[0]
+        refs = subprocess.run(["git", "-C", bare, "for-each-ref", "--format=%(refname)"], capture_output=True, text=True).stdout.split()
+        self.assertEqual(refs, [self.records()[0]["ref"] + "/snap"], "the second caller's copy is not kept")
+        self.go()
         got = [p.communicate(timeout=60) for p in ps]
         self.assertEqual([(p.returncode, g[0]) for p, g in zip(ps, got)], [(5, "done\n")] * 2)
         self.assertEqual(self.count(), 1)
         self.assertEqual(self.run_("--", cmd)[0], 5)
         self.assertEqual(self.count(), 2, "a finished job runs again")
+
+    def test_the_same_command_with_other_settings_is_another_job(self):
+        a = self.start("--", self.WAIT)
+        self.state(0, "running")
+        self.put(self.t + "/heavy.toml", self.text(self.t + "/heavy.toml").replace("R_DSN", "OTHER_DSN"))
+        b = self.start("--", self.WAIT)
+        self.until(lambda: len(self.records()) == 2)
+        self.put(self.t + "/heavy.toml", self.text(self.t + "/heavy.toml").replace("memory_mb = 1000", "memory_mb = 900"))
+        c = self.start("--", self.WAIT)
+        self.until(lambda: len(self.records()) == 3)
+        self.go()
+        self.assertEqual([p.communicate(timeout=60) and p.returncode for p in (a, b, c)], [0, 0, 0])
+
+    def test_files_nobody_submitted_are_dropped_after_a_day(self):
+        self.run_("--", "true")
+        bare = self.box + "/state/repos/" + os.listdir(self.box + "/state/repos")[0]
+        snap, new = self.records()[0]["snap"], f"refs/heavy/{int(time.time())}-aa/snap"
+        for ref in ("refs/heavy/1000-aa/snap", new):
+            subprocess.run(["git", "-C", bare, "update-ref", ref, snap], check=True)
+        self.run_("--", "true")
+        refs = lambda: subprocess.run(["git", "-C", bare, "for-each-ref", "--format=%(refname)"], capture_output=True, text=True).stdout.split()
+        self.until(lambda: "refs/heavy/1000-aa/snap" not in refs())
+        self.assertEqual(set(refs()), {new, *(j["ref"] + "/snap" for j in self.records())})
 
     def test_every_dropped_connection_ends_in_the_same_answer(self):
         cmd = ONCE.replace("$COUNT", self.t + "/count") + "echo first; sleep 1.5; echo last; exit 6"
@@ -104,11 +176,13 @@ class Queue(Case):
                 self.assertEqual(self.text(self.box + "/faults"), "", "the fault was used")
 
     def test_a_connection_lost_while_waiting_keeps_the_place(self):
-        a = self.start("--", "sleep 2")
+        a = self.start("--", self.WAIT)
         self.state(0, "running")
         self.faults("before raw_follow", "before raw_follow")
-        code, out, _ = self.run_("--", "echo second")
-        self.assertEqual((code, out), (0, "second\n"))
+        b = self.start("--", "echo second")
+        self.until(lambda: self.text(self.box + "/faults") == "")
+        self.go()
+        self.assertEqual((b.communicate(timeout=60)[0], b.returncode), ("second\n", 0))
         a.communicate()
 
     def test_a_lost_acknowledgement_after_the_job_finished_returns_its_result(self):
@@ -117,9 +191,9 @@ class Queue(Case):
         self.assertEqual((code, out, self.count(), len(self.records())), (8, "quick\n", 1, 1))
 
     def test_a_killed_caller_does_not_stop_the_job(self):
-        p = self.start("--", "sleep 1; echo survived; exit 9")
+        p = self.start("--", self.WAIT + "echo survived; exit 9")
         jid = self.state(0, "running")["id"]
-        p.kill(), p.communicate()
+        p.kill(), self.go(), p.communicate()
         code, out, _ = self.run_("result", jid)
         self.assertEqual((code, out), (9, "survived\n"))
         self.assertIn('"code": 9', self.run_("result", jid, "--json")[1])
@@ -154,21 +228,40 @@ class Queue(Case):
         self.assertIn("timed out", err)
 
     def test_a_dead_supervisor_loses_neither_the_job_nor_its_slot(self):
-        a = self.start("--", "sleep 7; echo mine; exit 3")
+        a = self.start("--", self.WAIT + "echo mine; exit 3")
         self.kill_supervisor(self.running(0)["id"])
-        code, out, _ = self.run_("--", "echo next")
+        b = self.start("--", "echo next")
+        while "waiting, 1 ahead" not in b.stderr.readline():
+            self.assertIsNone(b.poll())
+        self.go()
+        self.assertEqual((b.communicate(timeout=60)[0], b.returncode), ("next\n", 0))
         first, second = self.records()
-        self.assertEqual((code, out), (0, "next\n"))
         self.assertGreaterEqual(second["started"], first["ended"])
         self.assertEqual((a.communicate()[0], a.returncode), ("mine\n", 3))
 
     def test_a_dead_supervisor_of_a_waiting_job_is_replaced(self):
-        a = self.start("--", "sleep 7")
+        a = self.start("--", self.WAIT)
         self.state(0, "running")
         b = self.start("--", "echo waited")
-        self.kill_supervisor(self.state(1, "waiting")["id"])
+        jid = self.state(1, "waiting")["id"]
+        old = self.until(lambda: self.pid(self.box + "/state", jid, "super.lock"))
+        self.kill_supervisor(jid)
+        self.until(lambda: self.pid(self.box + "/state", jid, "super.lock") not in (None, old))
+        self.go()
         self.assertEqual((b.communicate(timeout=60)[0], b.returncode), ("waited\n", 0))
         a.communicate()
+
+    def test_a_reused_process_number_is_left_alone(self):
+        other = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.addCleanup(other.wait), self.addCleanup(other.kill)
+        a = self.start("--", "sleep 30")
+        job = self.running(0)
+        self.kill_supervisor(job["id"])
+        os.killpg(heavy.read(f"{self.box}/state/jobs/{job['id']}/pid"), 9)
+        heavy.write(f"{self.box}/state/jobs/{job['id']}/pid", other.pid)
+        os.killpg(a.pid, 9), a.communicate()                           # nobody watches: polling alone must settle it
+        self.until(lambda: '"state": "lost"' in self.run_("result", job["id"], "--json")[1])
+        self.assertIsNone(other.poll())
 
     def test_a_restarted_machine_reports_lost(self):
         a = self.start("--", "sleep 30")
@@ -266,6 +359,13 @@ class PrivateModules(Case):
         os.remove(self.t + "/bin/ssh")
         self.put(self.t + "/bin/ssh", fake), os.chmod(self.t + "/bin/ssh", 0o755)
 
+    def test_the_callers_module_files_are_not_touched(self):
+        os.remove(self.repo + "/go.sum")
+        self.put("go.mod", f"module example.test/app\n\ngo 1.16\n\nrequire {self.MOD} v1.0.0\n")      # Go writes go.sum for these
+        before = self.git("status", "--porcelain")
+        self.assertEqual(self.run_("--", "true")[0], 0)
+        self.assertEqual(self.git("status", "--porcelain"), before)
+
     def test_they_travel_and_a_missing_one_fails_without_a_public_lookup(self):
         code, out, err = self.run_("--", "go run .")
         self.assertEqual((code, out.strip()), (0, "42"), err)
@@ -279,6 +379,10 @@ class PrivateModules(Case):
         self.assertNotEqual(code, 0)
         self.assertIn("GOVCS", out)
         self.assertEqual([p for p in self.asked if "private" in p], [])
+
+
+def load_tests(loader, tests, pattern):
+    return side_by_side(tests)
 
 
 if __name__ == "__main__":

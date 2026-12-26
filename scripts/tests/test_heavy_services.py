@@ -5,7 +5,6 @@ password-less sudo the same tests run under the real limit, and Limits forces it
 """
 
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -14,8 +13,31 @@ import unittest
 from _heavy import Case, heavy
 
 PG = "16-alpine"
-DOCKER = shutil.which("docker") and subprocess.run(["docker", "info"], capture_output=True).returncode == 0
-SYSTEMD = sys.platform == "linux" and subprocess.run(["sudo", "-n", "systemctl", "--version"], capture_output=True).returncode == 0
+
+
+def works(*cmd):
+    """True when this command answers within ten seconds."""
+    try:
+        return subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=10).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+DOCKER = works("docker", "info")
+SYSTEMD = sys.platform == "linux" and works("sudo", "-n", "systemctl", "show", "--property=Version")       # asks the running manager
+# Logs in to a broker as a client would: header, "Start", our "StartOk", and "Tune" only if the password is right.
+BROKER = """import re,socket,struct,sys
+user,pw,host,port=re.match(r'amqp://(.*?):(.*?)@(.*?):(\\d+)/',sys.argv[1]).groups()
+s=socket.create_connection((host,int(port)),10); f=s.makefile('rb'); s.sendall(b'AMQP\\0\\0\\x09\\x01')
+def frame():
+    kind,ch,n=struct.unpack('>BHI',f.read(7)); body=f.read(n); f.read(1); return struct.unpack('>HH',body[:4])
+assert frame()==(10,10)
+r=b'\\0'+user.encode()+b'\\0'+pw.encode()
+b=struct.pack('>HHI',10,11,0)+b'\\x05PLAIN'+struct.pack('>I',len(r))+r+b'\\x05en_US'
+s.sendall(struct.pack('>BHI',1,0,len(b))+b+b'\\xce')
+assert frame()==(10,30)
+print('broker ok')
+"""
 
 
 class WithDocker(Case):
@@ -38,12 +60,16 @@ class WithDocker(Case):
 @unittest.skipUnless(DOCKER, "needs Docker")
 class Services(WithDocker):
     def test_own_servers_for_two_runs_at_once_and_gone_after_pass_and_fail(self):
-        sql = "docker run --rm --network host postgres:%s psql \"$R_DSN\" -Atc" % PG
-        if sys.platform == "darwin":                                   # its containers cannot reach the Mac's 127.0.0.1
-            sql = "true"
-        ps = [self.start("--db", PG, "--mq", "--", f'test "$R_DSN" = "$TEST_PG_DSN" && echo "$TEST_RABBITMQ_URL $R_DSN"; {sql} "select 1"; exit {n}') for n in (0, 3)]
+        self.put("broker.py", BROKER)
+        # A container on the Mac reaches the Mac itself under another name.
+        net, dsn = ("", "$(echo $R_DSN | sed s/127.0.0.1/host.docker.internal/)") if sys.platform == "darwin" else ("--network host", "$R_DSN")
+        cmd = ('set -e; test "$R_DSN" = "$TEST_PG_DSN"; echo "$TEST_RABBITMQ_URL $R_DSN"; '
+               f'docker run --rm {net} postgres:{PG} psql "{dsn}" -Atc "select 40+2"; python3 broker.py "$TEST_RABBITMQ_URL"; exit ')
+        ps = [self.start("--db", PG, "--mq", "--", cmd + str(n)) for n in (0, 3)]
         got = [p.communicate(timeout=200) for p in ps]
         self.assertEqual([p.returncode for p in ps], [0, 3], got)
+        for out, _ in got:
+            self.assertEqual(out.splitlines()[1:], ["42", "broker ok"])
         urls = [g[0].split()[:2] for g in got]
         self.assertEqual(len({u for pair in urls for u in pair}), 4, urls)
         self.assertTrue(urls[0][0].startswith("amqp://guest:guest@127.0.0.1:") and urls[0][1].startswith("postgres://postgres:postgres@127.0.0.1:"))
@@ -70,6 +96,15 @@ class Services(WithDocker):
         self.assertIn("stopped: cancelled", self.run_("cancel", jid)[1])
         p.communicate()
         self.assertEqual((p.returncode, self.left()), (75, []))
+
+    def test_docker_still_works_when_the_supervisor_dies(self):
+        p = self.start("--", self.WAIT + f"docker run --rm postgres:{PG} echo alive; docker run -d postgres:{PG} sleep 600 >/dev/null; "
+                       "docker ps -q --filter label=heavy.job=$HEAVY_JOB | wc -l")
+        self.kill_supervisor(self.running(0)["id"])
+        self.go()
+        out, err = p.communicate(timeout=60)
+        self.assertEqual((p.returncode, out.split()), (0, ["alive", "1"]), err)
+        self.assertEqual(self.left(), [])
 
     def test_killed_supervisor_with_a_database(self):
         p = self.start("--db", PG, "--", "sleep 600")
@@ -99,7 +134,8 @@ class Services(WithDocker):
         self.assertEqual((code, out[:11]), (4, "postgres://"))
         p = self.start("--db", PG, "--", f"touch {self.t}/up; sleep 600", **none)
         self.until(lambda: os.path.exists(self.t + "/up"), 60)
-        mine = lambda: heavy.containers("heavy.root=direct", f"heavy.job=direct-{p.pid}")
+        name = heavy.direct_name(p.pid)
+        mine = lambda: heavy.containers("heavy.root=direct", f"heavy.job={name}")
         self.assertEqual(len(mine()), 1)
         p.send_signal(signal.SIGTERM)
         p.communicate(timeout=30)

@@ -6,7 +6,8 @@ included), sends it over ssh, submits a job and follows its output. The runner's
 `_super`, `_exec`) runs on the machine that does the work and owns the queue: callers hold no state, so a
 closed laptop loses nothing. One supervisor process per job waits for a slot, unpacks the files into a
 folder of its own, starts the job, cleans up and writes the result. It holds a file lock while it lives,
-and the job writes its own exit code, so a supervisor that dies loses neither the job nor its slot.
+and the job writes its own exit code and holds its own way to Docker, so a supervisor that dies loses
+neither the job nor its slot.
 
 On Linux a job and every container it starts share one systemd slice with one memory limit and no swap.
 Containers get there through a small Docker socket per job that adds the job's label and slice to each
@@ -26,10 +27,13 @@ Usage:
   --history     send git history too (default: files only)
   --here        this machine, one at a time
 COMMAND runs as given; a single quoted argument runs in bash. Ignored files (node_modules, .env) are not
-sent, so put the install in the command: heavy.py -- 'pnpm install && pnpm test'.
+sent, so put the install in the command: heavy.py -- 'pnpm install && pnpm test'. Repos with submodules or
+Git LFS are refused: their files would not all arrive.
 Output is stdout and stderr together. If the caller dies the job goes on; the same command on the same
 files joins it again.
-Exit: the command's own code · 75 the queue failed, NOT a test result (the last line says why) · 2 usage
+`result ID` also puts the job's --bring files into the current folder.
+Exit: the command's own code · 75 and a last line "THE QUEUE FAILED": no test result, the line says why (a command
+may exit 75 itself; the last line then says "the command exited 75") · 2 usage
 """
 
 import argparse
@@ -51,12 +55,13 @@ import socketserver
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import snapshot_lib  # noqa: E402
-from snapshot_lib import Stop, Unreachable, git, move_refs, secrets_in, trees  # noqa: E402
+from snapshot_lib import Stop, Unreachable, git, is_secret, move_refs, secrets_in, trees  # noqa: E402
 
 CONFIG = os.environ.get("HEAVY_CONFIG") or os.path.expanduser("~/Projects/dev-workbench/config/heavy/heavy.toml")
 QUEUE_FAILED = 75
@@ -163,6 +168,15 @@ def sh(*cmd, timeout=60, check=True):
     return p.stdout.strip() if p.returncode == 0 else None
 
 
+def born(pid):
+    """When this process started, or None if there is none. A number is only ours together with this: the system reuses numbers."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rsplit(")", 1)[1].split()[19]
+    except OSError:
+        return sh("env", "LC_ALL=C", "TZ=UTC", "ps", "-o", "lstart=", "-p", str(pid), check=False) or None
+
+
 # ---------- isolation: where a job runs, whether it is still there, how it ends -------------
 
 class Group:
@@ -190,12 +204,16 @@ class Group:
             time.sleep(0.02)
 
     def pgid(self):
-        return read(os.path.join(self.dir, "pid"))
+        """The job's process group, or None once its number belongs to someone else. While any member lives, the number is not reused."""
+        pid = read(os.path.join(self.dir, "pid"))
+        now = pid and born(pid)
+        return None if now and now != read(os.path.join(self.dir, "born")) else pid
 
     def signal(self, sig):
+        pgid = self.pgid()
         with contextlib.suppress(ProcessLookupError, PermissionError):
-            if self.pgid():
-                os.killpg(self.pgid(), sig)
+            if pgid:
+                os.killpg(pgid, sig)
                 return True
         return False
 
@@ -299,6 +317,10 @@ def isolation(job):
 
 def label_root():
     return hashlib.sha1(os.path.realpath(root()).encode()).hexdigest()[:12]
+
+
+def job_labels(jid):
+    return {"heavy.root": label_root(), "heavy.job": jid}
 
 
 def docker_socket():
@@ -553,6 +575,9 @@ def unpack(job):
             if os.path.isdir(folder):
                 git(folder, "checkout", "-q", "-f", "--detach", job["snap"])
                 git(folder, "clean", "-ffdq")
+                for f in (git(folder, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory") or "").split("\0"):
+                    if is_secret(f) and not f.endswith("/"):           # an earlier run's .env is settings, not cache
+                        os.remove(os.path.join(folder, f))
             else:
                 git(repo, "worktree", "prune")
                 git(repo, "worktree", "add", "-q", "-f", "--detach", folder, job["snap"])
@@ -599,21 +624,19 @@ def supervise(jid):
     try:
         unpack(job)
         iso.prepare()
-        labels, env = {"heavy.root": label_root(), "heavy.job": jid}, {}
-        sock = docker_socket()
+        env, sock = {}, docker_socket()
         if sock:
             sweep()
-            Relay(os.path.join(d, "docker.sock"), sock, labels, iso.slice(), lambda: note_docker(jid))
             env = {"DOCKER_HOST": f"unix://{d}/docker.sock", "TESTCONTAINERS_RYUK_DISABLED": "true"}
         if job["db"] or job["mq"]:
             note_docker(jid)
-            env.update(services(job, labels, iso.slice()))
+            env.update(services(job, job_labels(jid), iso.slice()))
         write(os.path.join(d, "env.json"), job_env(job, env))
         if cancelled():
             end = "stopped", "cancelled"
         else:
             with locked():
-                put(job, state="running", started=time.time())
+                put(job, state="running", started=time.time(), docker_socket=sock)
             iso.start([sys.executable, os.path.abspath(__file__), "_exec", root(), jid])
             while True:
                 if os.path.exists(os.path.join(d, "rc.json")) or not iso.alive():
@@ -650,8 +673,11 @@ def supervise(jid):
 def execute(jid):
     """The job itself: its own process, so its exit code survives the supervisor."""
     d = at("jobs", jid)
+    write(os.path.join(d, "born"), born(os.getpid()))
     write(os.path.join(d, "pid"), os.getpid())
     job, env = job_of(jid), read(os.path.join(d, "env.json"))
+    if job.get("docker_socket"):                                       # here, so that it lives exactly as long as the command
+        Relay(os.path.join(d, "docker.sock"), job["docker_socket"], job_labels(jid), isolation(job).slice(), lambda: note_docker(jid))
     cmd = job["command"] if len(job["command"]) > 1 else ["bash", "-c", job["command"][0]]
     if job["limits"]["isolation"] == "systemd":                        # a unit has no PATH of the user's
         cmd = ["bash", "-lc", 'exec "$@"', "heavy", *cmd]
@@ -682,6 +708,11 @@ def tidy(job):
             if j["state"] in FINAL and time.time() - j["ended"] > job["keep_days"] * 86400:
                 git(at("repos", j["repo"] + ".git"), "update-ref", "-d", j["ref"] + "/snap", check=False)
                 shutil.rmtree(at("jobs", j["id"]), ignore_errors=True)
+        used, repo = {j["ref"] for j in jobs()}, at("repos", job["repo"] + ".git")
+        for ref in (git(repo, "for-each-ref", "--format=%(refname)", "refs/heavy/") or "").splitlines():
+            sent = re.match(r"refs/heavy/(\d+)-", ref)
+            if ref.rsplit("/", 1)[0] not in used and time.time() - int(sent[1] if sent else 0) > 86400:
+                git(repo, "update-ref", "-d", ref, check=False)        # sent by a caller that never submitted
         os.utime(job["folder"]) if os.path.isdir(job["folder"]) else None
         folders = sorted((at("work", n) for n in os.listdir(at("work"))), key=os.path.getmtime, reverse=True)
     total = 0
@@ -728,7 +759,7 @@ def op_modules_in(tmp, cache, files):
     return True
 
 
-IDENTITY = ("repo", "commit", "tree", "command", "cwd", "env", "db", "mq", "history", "bring", "timeout_min")
+IDENTITY = ("repo", "commit", "tree", "command", "cwd", "env", "db", "mq", "db_vars", "mq_vars", "private", "limits", "history", "bring", "timeout_min")
 
 
 def op_submit(spec, token):
@@ -751,6 +782,7 @@ def op_submit(spec, token):
         for j in everyone:
             if j["key"] == key and j["state"] not in FINAL and not os.path.exists(at("jobs", j["id"], "cancel")):
                 put(j, tokens=j["tokens"] + [token])
+                git(at("repos", j["repo"] + ".git"), "update-ref", "-d", spec["ref"] + "/snap", check=False)    # the job has its own
                 return {"id": j["id"], "how": "joined"}
         job = {**spec, "id": secrets.token_hex(4), "seq": max([j["seq"] for j in everyone], default=0) + 1, "key": key, "tokens": [token],
                "state": "waiting", "submitted": time.time(), "boot": boot(), "code_id": code_id}
@@ -761,6 +793,8 @@ def op_submit(spec, token):
 
 
 def op_job(jid):
+    with locked():
+        look()                                                         # a program may poll this and nothing else
     job = job_of(jid)
     if job:
         job = {k: v for k, v in {**job, **times(job)}.items() if k not in ("env", "tokens", "key")}
@@ -813,7 +847,7 @@ def raw_follow(jid, offset):
 
 
 def raw_brought(jid):
-    with contextlib.suppress(FileNotFoundError), open(at("jobs", jid, "bring.tar"), "rb") as f:
+    with open(at("jobs", jid, "bring.tar"), "rb") as f:
         shutil.copyfileobj(f, sys.stdout.buffer)
 
 
@@ -896,9 +930,25 @@ def left_behind(top):
     return out
 
 
+def refuse_partial(top, tree):
+    """Stop if equal hashes would not mean equal files: a submodule's content and an LFS file's are not in the tree."""
+    rows = [r.split("\t", 1) for r in git(top, "ls-tree", "-r", "-z", tree).split("\0") if r]
+    inner = [f for meta, f in rows if meta.startswith("160000")]
+    if inner:
+        raise Stop(f"{inner[0]} is a repo of its own (submodule); its files would not arrive. Run the command directly")
+    p = subprocess.run(["git", "-C", top, "check-attr", "-z", "--stdin", "filter"], input="\0".join(f for _, f in rows), capture_output=True, text=True)
+    if p.returncode:
+        raise Stop(f"git check-attr failed: {p.stderr.strip()[:200]}")
+    out = p.stdout.split("\0")
+    large = [f for f, value in zip(out[::3], out[2::3]) if value == "lfs"]
+    if large:
+        raise Stop(f"{large[0]} is in Git LFS; its content would not arrive. Run the command directly")
+
+
 def snapshot(top, history):
     """(commit to send, its tree). Without history it has no parent, so only files travel."""
     tree = trees(top, secrets_in(top))[0]
+    refuse_partial(top, tree)
     head = git(top, "rev-parse", "HEAD")
     if history and tree == git(top, "rev-parse", "HEAD^{tree}"):
         return head, tree, head
@@ -908,11 +958,21 @@ def snapshot(top, history):
 
 def private_modules(top):
     """(GOPRIVATE patterns, their module files in this machine's Go cache) for the repo's private modules."""
-    mods = git(top, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "go.mod", "**/go.mod") or ""
-    mods = [m for m in sorted(set(mods.split("\0"))) if m and "testdata/" not in m and os.path.exists(os.path.join(top, m))]
-    patterns = (sh("go", "env", "GOPRIVATE", check=False) or "") if mods else ""
+    names = [x for n in ("go.mod", "go.sum", "go.work", "go.work.sum") for x in (n, f"**/{n}")]
+    found = (git(top, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", *names) or "").split("\0")
+    found = [m for m in sorted(set(found)) if m and "testdata/" not in m and os.path.exists(os.path.join(top, m))]
+    patterns = (sh("go", "env", "GOPRIVATE", check=False) or "") if found else ""
     if not patterns:
         return "", []
+    with tempfile.TemporaryDirectory(prefix="heavy-mod") as copy:       # go may rewrite these files, so it never sees the caller's
+        for f in found:
+            os.makedirs(os.path.dirname(os.path.join(copy, f)), exist_ok=True)
+            shutil.copyfile(os.path.join(top, f), os.path.join(copy, f))
+        return patterns, private_files(copy, [m for m in found if os.path.basename(m) == "go.mod"], patterns)
+
+
+def private_files(top, mods, patterns):
+    """[(cache, file)]: what this machine's Go cache holds of the private modules that these go.mod files lead to."""
     globs = [p.strip().rstrip("/") for p in patterns.split(",") if p.strip()]
     private = lambda m: any(fnmatch.fnmatchcase("/".join(m.split("/")[:g.count("/") + 1]), g) for g in globs)
     dirs, wanted = [""] if os.path.exists(os.path.join(top, "go.work")) else [os.path.dirname(m) for m in mods], set()
@@ -930,7 +990,7 @@ def private_modules(top):
     cache = sh("go", "env", "GOMODCACHE") + "/cache/download"
     esc = lambda s: re.sub(r"[A-Z]", lambda m: "!" + m[0].lower(), s)
     files = [f"{esc(m)}/@v/{esc(v)}.{x}" for m, v in (w.split("@") for w in sorted(wanted)) for x in ("zip", "ziphash", "mod", "info")]
-    return patterns, [(cache, f) for f in files if os.path.exists(os.path.join(cache, f))]
+    return [(cache, f) for f in files if os.path.exists(os.path.join(cache, f))]
 
 
 def send_modules(host, files):
@@ -950,9 +1010,8 @@ def send_modules(host, files):
     host.op("op_modules_in", tmp=tmp, cache=got["cache"], files=got["lacks"])
 
 
-def send(host, top, name, snap):
+def send(host, top, name, snap, ref):
     """The snapshot into the runner's bare copy of this repo. Only what it lacks travels."""
-    ref = f"refs/heavy/{secrets.token_hex(6)}"
     repo = host.op("op_repo", name=name)
     git(top, "update-ref", f"{ref}/snap", snap)
     try:
@@ -960,7 +1019,6 @@ def send(host, top, name, snap):
     finally:
         git(top, "update-ref", "-d", f"{ref}/snap")
     git(top, "update-ref", f"refs/heavy-sent/{name_of(host)}", snap, check=False)    # keeps the objects, so the next push sends only changes
-    return ref
 
 
 def follow(host, jid):
@@ -997,25 +1055,37 @@ def report(host, job):
     return QUEUE_FAILED
 
 
+def can_bring():
+    if not hasattr(tarfile, "data_filter"):
+        raise Stop("--bring needs a Python that can unpack safely: 3.12, or a later security release of 3.8 to 3.11")
+
+
 def bring_back(host, job, to):
-    if not job["bring"] or job["state"] in ("failed", "lost"):
+    if not job["bring"] or not job.get("folder") or job["state"] in ("failed", "lost"):
         return
+    can_bring()
     p = host.raw("raw_brought", jid=job["id"])
     data = p.stdout.read()
-    p.wait()
-    names = []
-    if data:
+    if p.wait():
+        raise (Unreachable if p.returncode == 255 or p.returncode < 0 else Stop)(f"{name_of(host)} did not return the files of job {job['id']}")
+    try:
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             names = tar.getnames()
-            tar.extractall(to, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+            tar.extractall(to, filter="data")
+    except tarfile.TarError as exc:
+        raise Stop(f"the files of job {job['id']} cannot be unpacked: {exc}") from None
     missing = [b for b in job["bring"] if b not in names]
     if missing:
         say(f"not brought back, the job did not make it: {', '.join(missing)}")
 
 
+def direct_name(pid):
+    return f"direct-{pid}-{hashlib.sha1(str(born(pid)).encode()).hexdigest()[:8]}"
+
+
 def run_here(a):
     """No config, or already inside a job: the command in this folder, as if heavy were not there."""
-    env, me = {**os.environ}, f"direct-{os.getpid()}"
+    env, me = {**os.environ}, direct_name(os.getpid())
     labels = {"heavy.root": "direct", "heavy.job": me}
     if not (a.db or a.mq):
         cmd = a.command if len(a.command) > 1 else ["bash", "-c", a.command[0]]
@@ -1027,9 +1097,7 @@ def run_here(a):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     for row in sh("docker", "ps", "-a", "--filter", "label=heavy.root=direct", "--format", '{{.ID}} {{.Label "heavy.job"}}').splitlines():
         cid, owner = row.split()
-        try:
-            os.kill(int(owner.split("-")[1]), 0)
-        except ProcessLookupError:                                     # left by a run that was killed
+        if owner != direct_name(owner.split("-")[1]):                  # left by a run that was killed
             sh("docker", "rm", "-fv", cid, check=False)
     try:
         env.update(services({"db": a.db, "mq": a.mq, "db_vars": DB_VARS, "mq_vars": MQ_VARS}, labels, None))
@@ -1067,6 +1135,8 @@ def cmd_run(a, conf):
     for b in a.bring:
         if os.path.isabs(b) or os.path.normpath(b).startswith(".."):
             raise Stop(f"--bring {b}: must be inside this folder")
+    if a.bring:
+        can_bring()
     host, limits = reach(runners(conf), a.here)
     base, name = repo_name(top)
     left = left_behind(top)
@@ -1076,7 +1146,8 @@ def cmd_run(a, conf):
     private, modules = private_modules(top)
     if modules and host.name:
         again(lambda: send_modules(host, modules), "sending Go modules")
-    ref = again(lambda: send(host, top, name, snap), "sending files")
+    ref = f"refs/heavy/{int(time.time())}-{secrets.token_hex(6)}"
+    again(lambda: send(host, top, name, snap, ref), "sending files")
     mine = (conf.get("repo") or {}).get(base) or {}
     spec = {"repo": name, "commit": head, "tree": tree, "snap": snap, "ref": ref, "cwd": cwd, "command": a.command, "history": a.history,
             "env": {k: os.environ[k] for k in (conf.get("pass") or []) + (mine.get("pass") or []) if k in os.environ},
@@ -1118,7 +1189,8 @@ def cmd_result(a, conf):
         print(json.dumps({**job, "machine": name_of(host)}, indent=1))
         return 0
     follow(host, a.id)
-    job = host.op("op_job", jid=a.id)
+    job = again(lambda: host.op("op_job", jid=a.id), "reading the result")
+    again(lambda: bring_back(host, job, "."), "bringing files back")
     return report(host, job)
 
 

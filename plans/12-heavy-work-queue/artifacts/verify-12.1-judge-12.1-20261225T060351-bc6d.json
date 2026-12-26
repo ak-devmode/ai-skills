@@ -1,0 +1,40 @@
+{
+  "verdicts": [
+    {
+      "check_id": "p1-names-resolve",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "Confirmed the scanner's not-applicable result: the range changes only a test file. Independently checked that its imports, inherited fixture helpers and script path resolve."
+    },
+    {
+      "check_id": "p1-scope-deliverables",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "The recorded decision reduces implementation to regression coverage because the bounds already existed. Inspected the existing streaming and blocking-budget code, both new tests, and both review-fix changes; they match that scope."
+    },
+    {
+      "check_id": "p1-no-overbuild",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "The sole addition reuses existing fixture builders and adds a focused measurement helper and two regression tests. No unnecessary production abstraction was introduced."
+    },
+    {
+      "check_id": "gate-limits",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "Confirmed pinned runner evidence reports two passing tests. Inspected assertions enforcing a 150 MB peak, a 60-second timeout, all four unmerged-fix blocks, and blocking when a known landing's search is cut short. Independently confirmed discovery collects exactly two tests; filesystem restrictions prevent rerunning their writable fixtures."
+    },
+    {
+      "check_id": "gate-verdicts-unchanged",
+      "verdict": "pass",
+      "rung_reached": 3,
+      "reason": "The exact reviewed range changes only the new test file. Independently asserted identical Git blob IDs for verdict-gate.py, landed_lib.py and verify_lib.py at both endpoints, establishing unchanged production verdict behavior for this unit without relying on the historical comparison claims."
+    }
+  ],
+  "findings": [],
+  "nit_checks": [],
+  "lever_candidates": [],
+  "feature_map": "n/a",
+  "judge": "codex gpt-6.1-sol",
+  "run_id": "12.1-20261225T060351-bc6d"
+}

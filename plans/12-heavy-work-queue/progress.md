@@ -29,7 +29,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.2 Tasks 2.1 to 2.6 done (2026-12-26)
-**Next action:** 12.2 Task 2.R, review round 2 of the code
+**Next action:** 12.2 Task 2.R: Alex decides on the reframe (review round 2 flagged a cascade)
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (branch `feature/12-heavy-work-queue`)
 
@@ -161,7 +161,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.2)
 **Last action:** Tasks 2.1 to 2.6 done (2026-12-26); dev-workbench review 12.2-r1 is SHIP, no findings
-**Next action:** Task 2.R round 2 (round 1: 15 findings, 14 fixed in `5667299`, 1 rejected), then 2.V; Task 2.7 needs the code merged
+**Next action:** Alex's answer on the reframe below, then fix 12.2-r3-01 to 04, review round 3, 2.V; Task 2.7 needs the code merged
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`)
 
@@ -211,6 +211,14 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
   scripts/README.md (`43e986f` two jobs starting at once; `5667299` the findings). Each regression test fails on the old code.
 - Repos with submodules or Git LFS are refused by `heavy` (today only kalpa-sales). `port-driver.py` is unchanged: it has the same gap.
 - Rejected: fresh folders for every run. scope.md reuses idle folders; leftover `.env`-like files are now deleted before each run.
+
+#### Task 2.R: Review, round 2 (codex) ⏸️ WAITING_HUMAN
+- 4 findings, 1 blocking (artifacts/review-12.2-r3.md), all gaps in round 1's fixes; `[CASCADE]` on scripts/heavy.py, so patching stopped.
+- 12.2-r3-01: when the start time of a process cannot be read, its number is still trusted. 02: leftover `.env` files inside a fully
+  ignored folder survive. 03: a `GOWORK` variable still points Go at the caller's files. 04: one README line on exit 75.
+- **Proposed reframe for 01:** no process stops a job by its number. The job's own process holds a file lock while it lives, watches for
+  cancel and timeout, and ends its own group. Deletes `born()`, the `born` file and all signalling by saved number. 02 to 04 are
+  one-line corrections and need no new design.
 
 ### Task Detail
 - **2.1** `heavy.py` reads `$HEAVY_CONFIG`, else dev-workbench's `config/heavy/heavy.toml`, with `ship_lib`'s TOML reader. No file: the

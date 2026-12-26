@@ -9,6 +9,8 @@ description: >-
   Glo", "bikin handover", "operan shift", "pass this to the afternoon shift" or "I'm off,
   what does Faith need to know". Do NOT use it to work out what a member means or to draft
   a reply to a member: that is pha-console.
+metadata:
+  version: 0.2.0
 ---
 
 # PHA Handover
@@ -42,7 +44,7 @@ without asking anyone or reading back through the chat.
 
 2.8 **Write the handover** (section 7) and show it. Change what the sender asks for.
 
-2.9 **Save it only after the sender says yes**, with `save_handover`: one private note on each member's chat. Pass the `member_ref`, `people_key` and `chat_id` you were given. If the household has more than one chat, use the one where the case is being discussed, and ask if that is not clear. Leave out the heading: the tool adds it. Then give the sender the finished text it returns, so they can paste it into the Case Coordination WhatsApp group. Only say "saved" if the tool says SAVED or ALREADY SAVED. If the tool is not available, say it is NOT saved and give the text to copy.
+2.9 **Save it only after the sender says yes**, with `save_handover`: one private note on each member's chat. Pass the `member_ref`, `people_key` and `chat_id` you were given. If the household has more than one chat, use the one where the case is being discussed, and ask if that is not clear. Leave out the heading: the tool adds it. Then give the sender the finished text it returns, so they can paste it into the Case Coordination WhatsApp group. Only say "saved" if the tool says SAVED or ALREADY SAVED. If the tool is not available or does not confirm, say it is NOT saved, say what the tool said, and give the text to copy. If that text still has "Patient-1" or similar in it, list who each one is by relation and chat ("Patient-1: the member", "Patient-2: her son") and tell the sender to put the real names in **before** pasting it anywhere.
 
 ## 3. The seven boxes
 
@@ -107,7 +109,7 @@ If you find something, tell the sender and ask whether it goes in. If it could h
 
 7.2 **Order:** by the time of the next action, earliest first. No priority tags.
 
-7.3 **Length:** short enough to read on a phone. One line per box, two at most. No links.
+7.3 **Length:** short enough to read on a phone. One line per item, no filler, no links. Never drop or merge an action, ticket or red flag to keep it short.
 
 7.4 **Format:** plain text that works in WhatsApp and in a private note. Bold is one asterisk each side.
 
@@ -126,13 +128,13 @@ Tickets/money: ...
 
 In Indonesian use: Situasi, Berikutnya, Menunggu, Sudah disampaikan, Kata RS, Klinis, Tiket/biaya. Write "tidak ada" for none and "belum diketahui" for unknown.
 
-7.5 If you see "Patient-1" or similar in the sources, keep it exactly as written. The system puts the real name back when it saves. If you were given real names, use them.
+7.5 If you see "Patient-1" or similar in the sources, keep it exactly as written. `save_handover` and `send_shift_summary` put the real names back. Copied text does not get them back: see 2.9. If you were given real names, use them.
 
 ## 8. End of shift
 
 Use this when the sender types "/pha-handover end of shift", "selesai shift" or similar.
 
-8.1 Call `list_shift_chats`. It shows chats active this shift, and quiet ones that are still open or snoozed.
+8.1 Call `list_shift_chats`. It shows chats active this shift, and quiet ones that are still open or snoozed. If the tool is not available, say so and ask the sender which members they worked on and which have something due. Say that quiet chats were not checked.
 
 8.2 Suggest which members need a handover: anything open, promised or waiting, and anything due before the receiver's shift ends, **even if its chat was quiet today**. Show the list in one message with a few words each. Ask the sender what to add or drop, and who receives it.
 
@@ -140,7 +142,7 @@ Use this when the sender types "/pha-handover end of shift", "selesai shift" or 
 
 8.4 A chat with someone who is not a member cannot be saved with the tool. Name it and let the sender write that note.
 
-8.5 When the handovers are saved, show the email rows: member, one-line situation, next action, who, by when. Earliest first, no links. After the sender says yes, send it once with `send_shift_summary`. It goes to the receiver, with Alex and Dr. Gita copied. Nothing is sent on a timer: if this step is skipped, there is no email.
+8.5 When the handovers are saved, show the email rows: member, one-line situation, next action, who, by when. Earliest first, no links. After the sender says yes, send it once with `send_shift_summary`. It goes to the receiver, with Alex and Dr. Gita copied. Nothing is sent on a timer: if this step is skipped, there is no email. If the tool is not available or does not confirm, say the email was NOT confirmed as sent and give the rows to copy, with the same check for names as in 2.9.
 
 ## 9. Emergencies
 

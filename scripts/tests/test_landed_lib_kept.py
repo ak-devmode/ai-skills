@@ -116,6 +116,16 @@ class KeptEdits(unittest.TestCase):
         b = self.commit("blank")
         self.assertEqual(ll.kept_edits(self.r, self.base, b, self.base), (set(), set()))
 
+    def test_edits_to_a_file_the_target_lacks_are_lost(self):
+        # The file arrives with an earlier change the target does not hold yet; this change only
+        # removes a line from it. The target holds none of it, so nothing may count as kept.
+        self.write("b.txt", "keep one\ndrop me\nkeep two\n")
+        a = self.commit("add b")
+        self.write("b.txt", "keep one\nkeep two\n")
+        b = self.commit("drop a line")
+        kept, lost = ll.kept_edits(self.r, a, b, self.base)
+        self.assertEqual((len(kept), len(lost)), (0, 1))
+
     def test_git_failure_is_none(self):
         self.assertIsNone(ll.kept_edits(self.r, self.base, "0" * 40, self.base))
 

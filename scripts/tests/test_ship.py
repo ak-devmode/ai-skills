@@ -533,6 +533,28 @@ class Picks(Fixture):
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
         self.assertIn("partly on origin/staging: 1 of 2", self.stop())
 
+    def test_lines_the_target_never_had_are_not_a_partial_landing(self):
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("a.txt", "line 3\n", "line 3\nadded by one\n")])
+        # removes a line staging never had, and adds one elsewhere
+        self.feature("svc", 2, [("a.txt", "added by one\n", ""), ("a.txt", "line 20\n", "line 20 two\n")])
+        self.scope("s1", [("svc", 1), ("svc", 2)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 0, self.out)
+        self.assertIn("plan staging svc pick #1 #2  landed -", self.out)
+
+    def test_partial_landing_on_an_unlisted_prerequisite_names_it(self):
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("a.txt", "line 3\n", "line 3 one\n")])
+        self.feature("svc", 2, [("a.txt", "line 3 one\n", "line 3 two\n"), ("a.txt", "line 20\n", "line 20 two\n")])
+        self.hotfix("svc", "staging", "a.txt", "line 20\n", "line 20 two\n", "half of #2 by hand")
+        self.scope("s0", [("svc", 1)])
+        self.scope("s1", [("svc", 2)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
+        self.assertIn("needs #1", self.stop())
+        self.assertIn("add scope s0 to the run (only 1 of 2 edits of it are on origin/staging)", self.stop())
+
     def test_prerequisite_closure_stop_names_the_unlisted_pr_and_scope(self):
         self.repo("svc")
         self.config({"svc": ""})
@@ -555,6 +577,29 @@ class Picks(Fixture):
         self.scope("s1", [("svc", 2)])
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
         self.assertIn("requires example.com/kh/lib", self.stop())
+
+    def sub_module(self, push_tag):
+        """lib's sdk/ module, tagged sdk/v0.2.0 on develop only, in a repo that has no staging level."""
+        self.repo("lib", {"sdk/go.mod": "module example.com/kh/lib/sdk\n\ngo 1.22\n", "sdk/l.go": "package sdk\n"})
+        self.repo("svc", {"go.mod": "module example.com/kh/svc\n\ngo 1.22\n\nrequire example.com/kh/lib/sdk v0.1.0\n"})
+        self.config({"lib": 'modules = ["example.com/kh/lib/sdk"]', "svc": 'module = "example.com/kh/svc"'},
+                    tiers=[["lib"], ["svc"]])
+        text = open(self.cfg).read().replace('[repos.lib.levels.staging]\ngating = ["test"]\n', "")
+        with open(self.cfg, "w") as fh:
+            fh.write(text)
+        lm = self.feature("lib", 1, [("sdk/l.go", "", "// new api\n")])
+        if push_tag:
+            git(self.gh.remotes["org/lib"], "tag", "sdk/v0.2.0", lm)
+        self.feature("svc", 2, [("go.mod", "sdk v0.1.0", "sdk v0.2.0")])
+        self.scope("s1", [("svc", 2)])
+        return self.ship("plan", "--config", self.cfg, "--to", "staging", "s1")
+
+    def test_go_mod_closure_accepts_a_pushed_subfolder_tag_on_develop_only(self):
+        self.assertEqual(self.sub_module(push_tag=True), 0, self.out)
+
+    def test_go_mod_closure_stops_on_a_tag_never_pushed(self):
+        self.assertEqual(self.sub_module(push_tag=False), 1)
+        self.assertIn("tag sdk/v0.2.0 is not pushed to lib", self.stop())
 
     def test_tiers_disagreeing_with_go_mod_fail_the_plan(self):
         self.repo("lib", {"go.mod": "module example.com/kh/lib\n"})
@@ -3975,6 +4020,22 @@ class TtyAskOnARealTerminal(unittest.TestCase):
             os.waitpid(pid, 0)
         self.assertTrue(done, "the child did not exit after the answer")
         self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+
+
+class StayAwake(unittest.TestCase):
+    """A run on a Mac holds caffeinate tied to its own pid; elsewhere nothing is spawned."""
+
+    def test_mac_spawns_caffeinate_bound_to_this_process(self):
+        with mock.patch.object(ship.sys, "platform", "darwin"), \
+                mock.patch.object(ship.shutil, "which", return_value="/usr/bin/caffeinate"), \
+                mock.patch.object(ship.subprocess, "Popen") as po:
+            ship.stay_awake()
+        self.assertEqual(po.call_args[0][0], ["caffeinate", "-is", "-w", str(os.getpid())])
+
+    def test_linux_spawns_nothing(self):
+        with mock.patch.object(ship.sys, "platform", "linux"), mock.patch.object(ship.subprocess, "Popen") as po:
+            ship.stay_awake()
+        po.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -14,19 +14,27 @@ Postgres containers. This scope adds one command, `heavy -- <command>`, that run
 on homelab2026 with the caller's exact files, uncommitted edits included, and hands back its output
 and exit code.
 
-1.2 Measured on the MBA over 7 days (2026-12-17 to 12-24, foreground elapsed time, not CPU):
+1.2 Measured on the MBA over 7 days to 2026-12-25: foreground calls of 5 s or more, elapsed time, not
+CPU. Four calls over 30 minutes are left out: they were permission waits or sleep. (Corrected in the
+CEO review; the first figures were nearly double.)
 
 | Work | Hours |
 |---|---|
-| Go tests, builds, lint run directly by sessions | 12.6 |
-| Codex review and judging (the model runs remotely) | 10.1 |
-| Node tests and builds | 8.1 |
-| Python tests | 4.5 |
-| `verify-run.py` | 2.9 |
-| `docker run` | 0.4 |
+| Go tests, builds, lint | 6.6 |
+| Node tests and builds | 5.7 |
+| Python tests | 2.3 |
+| `verify-run.py` | 1.4 |
+| `docker run` | 0.1 |
 
-Two or more ran at once for about 8 of those hours. So `/verify` alone is about a tenth of the
-work that isn't Codex: the queue has to serve every session, and `/verify` is one caller.
+One ran alone for 8.0 hours, two or more together for 2.4. `/verify` is under a tenth of it, so the
+queue has to serve every session.
+
+1.3 Replaying those calls through a queue, at the same durations: two slots leave 51 jobs waiting over
+10 minutes, three leave 3, four leave none. One clean Go build takes the same time on homelab as on
+the MBA; two at once each take about 70% longer, so the real slot count needs a test under load.
+
+1.4 What this will not fix: with almost no tests running, the MBA already had 9.7 GB swapped out,
+mostly the browser (7.8 GB) and Claude sessions (2.6 GB).
 
 ## 2. Repo Graph
 
@@ -52,69 +60,80 @@ First, because homelab is about to take more work and this once used 7.5 GB ther
 the named archived scopes, find the unbounded read or search, bound it, and keep a test that fails
 if peak memory or time grows back. On 2026-12-25 six of the eight largest archived scopes were still
 running after 12 s; none passed 186 MB in that time, so slowness is confirmed and the memory growth
-is not yet reproduced.
+is not yet reproduced. **One session at most:** if it still cannot be reproduced, add a hard limit that
+blocks, never passes, and move on.
 
 ### 4.2 Phase 2 — `heavy` on homelab, MBA as fallback
 
-- **Run:** `heavy [--bring PATH] [--here] -- <command>` from any folder of a repo. Files travel as
-  snapshot commits machine to machine (`port-driver.py`'s method, shared, not copied), never through
-  GitHub. Exit code, output and any `--bring` files come back.
-- **Survives the lid:** the job runs detached on the runner. A dropped connection reattaches;
-  `heavy result <id>` returns a finished job's output later.
-- **Queue:** a slot count and a memory floor per machine, from config. Jobs over that wait in order.
-- **Fallback:** homelab unreachable, or `--here`: run on the MBA, one at a time.
-- **Warm:** work folders and the Go, npm and uv caches are kept per repo, so a second run does not
-  reinstall. Old folders are pruned by size.
+- **Run:** `heavy [--db VERSION] [--mq] [--bring PATH] [--here] -- <command>` from any folder of a
+  repo. Files travel as snapshot commits machine to machine (`port-driver.py`'s method, shared, not
+  copied), never through GitHub. Exit code, output and any `--bring` files come back.
+- **One queue per machine,** used by sessions on the MBA and sessions already on homelab alike.
+- **Limits:** three or four slots, chosen by running real suites together. Every job has a hard memory
+  limit, so one job cannot starve the others or the home automation service on that machine.
+- **Own folder per running job.** Idle folders and the Go, npm and uv caches are reused, so a second
+  run does not reinstall. Old folders are pruned by size.
+- **Own database per run:** `--db` starts a throwaway Postgres of that version, `--mq` a throwaway
+  RabbitMQ, sets the variables the repo's tests read, and removes both afterwards: pass, fail or
+  killed. Skill text stops telling lanes to start their own.
+- **Survives the lid:** the job runs detached. A dropped connection reattaches, submitting the same
+  job again joins the one running, and `heavy result <id>` returns a finished one later.
+- **Stops when told:** a cancel or timeout ends the remote job, its children and its containers.
+- **Never misleading:** a queue failure has its own exit code and message, so it cannot be read as a
+  failed test. Files left behind (ignored, or secret-looking) are named. Only listed variables travel,
+  because the caller's may point at the laptop.
+- **Fallback:** homelab unreachable, or `--here`: the MBA, one at a time.
 - **Told, not forced:** `/plan`, `/concurrency`, `/review` and the lane brief say to use it for big
-  tests and builds. Each run is logged, so use and time saved can be measured before any hook.
-- **No config:** a machine without the private config runs every command locally, as today
-  (teammates).
+  tests and builds. Every run is logged with its wait, time and peak memory.
+- **No config:** every command runs locally, as today (teammates).
+- **Runners are interchangeable:** nothing in the queue assumes homelab, because phase 3 adds an AWS
+  machine as another runner.
 
-### 4.3 Phase 3 — shared databases, and `/verify` through the queue
+### 4.3 Phase 3 — AWS on demand
 
-- **Postgres:** one long-lived server per version on homelab. `heavy --db` gives a run its own new
-  database, sets `TEST_PG_DSN` and the repo's other names for it, and drops it afterwards, pass or
-  fail.
-- **RabbitMQ:** one shared server, one virtual host per run.
-- **Least certain part:** about a dozen repos have code that creates its own databases, and roles are shared
-  across a whole server. Two such runs could collide. Each repo is tried with two runs at once; one
-  that collides gets a private `--rm` container per run instead, set in config.
-- **`/verify`:** `verify-run.py` sends its rows through `heavy` at the pinned commit. Records gain
-  the machine that ran them. Rows needing this Mac (AWS login, local browser) stay local. Linux is
-  the result that counts.
-- Per-scope test containers go away: skill text stops telling lanes to start them.
+The reason this is a scope and not a script (Alex, 2026-12-25): capacity that does not depend on where
+the laptop is or whether homelab is up.
 
-### 4.4 Phase 4 — AWS on demand
+- **When:** Alex asks for it, a job has waited 10 minutes, or homelab is unreachable. In the last two
+  cases `heavy` tells the session to ask Alex, with this month's cost so far. Nothing starts without a
+  recorded yes, which covers that machine until it has been idle for 30 minutes. A no means wait, or
+  the MBA one at a time if homelab is down.
+- **Up and down:** `heavy vm up | status | down`. It runs only tests and builds: no agents, no logins.
+- **Its end is arranged before it starts.** AWS itself is told when to remove the machine, before launch, so no
+  crash, frozen machine or closed laptop can leave it running. It also ends when idle.
+- **Spending cap:** one machine at a time, enforced by AWS. Hours are recorded in the AWS account, not on a
+  laptop. A start reserves the machine's maximum age first and is refused if that passes the cap, or if
+  the record cannot be read.
+- **Results outlive the machine:** kept in the account for 7 days.
+- **Private config:** account profile, region, machine type, cap, idle time and maximum age are read
+  from dev-workbench. None of them appears in this repo, and no config means no AWS.
 
-- **Ask first:** when a job has waited 10 minutes, or homelab is unreachable, `heavy` tells the
-  session to ask Alex. A yes covers that machine until it is idle for 30 minutes. A no means wait,
-  or the MBA one at a time if homelab is down.
-- **Up and down:** `heavy vm up | status | down`. The machine runs only tests and builds: no agents,
-  no logins. It deletes itself when idle, and at a fixed maximum age even if the laptop never
-  comes back.
-- **Spending cap:** the tool keeps its own ledger of hours and refuses to start past the monthly cap.
-  A machine already running counts its maximum age against the cap before it starts.
-- **Private config:** account profile, region, machine type, cap and idle time are read from
-  dev-workbench. None of them appears in this repo, and no config means no AWS.
+### 4.4 Phase 4 — `/verify` through the queue
+
+- `verify-run.py` sends its rows through `heavy`, and records which machine ran each. Rows needing this
+  Mac (AWS login, local browser) stay local. Linux is the result that counts.
+- **Always a clean copy of the reviewed commit.** Today a checkout already at that commit runs in
+  place with its uncommitted edits, so a row can pass on code nobody committed.
+- A queue failure is recorded as inconclusive, never as a pass or a fail.
 
 ## 5. Architecture
 
 ```
- session / lane / verify-run.py
-            |
-      heavy -- <command>
-            |
-   +--------+---------- reads ----> dev-workbench config (private)
-   |  pick a runner
-   v
- homelab slots free? --yes--> homelab2026 --+--> shared Postgres (one db per run)
-   |                                        +--> shared RabbitMQ (one vhost per run)
-   no: wait in order
-   |
-   +-- 10 min, or unreachable --> ask Alex --yes--> AWS machine (deletes itself)
-                                      |
-                                      no --> wait, or MBA one at a time
+ session on MBA    session on homelab    verify-run.py
+        \                  |                 /
+         +---------- heavy -- <command> ----+ <--- dev-workbench config (private)
+                           |
+                      pick a runner
+          +----------------+------------------+
+          |                |                  |
+     homelab2026      AWS machine         MBA, one at a time
+     3-4 slots        only after a yes    homelab down and no AWS,
+          |           ends itself         or --here
+          |                |
+          +---- each job --+---> own folder, memory limit, own Postgres / RabbitMQ
 ```
+
+How each part works, and what was tested: `artifacts/design.md`.
 
 ## 6. What Already Exists
 
@@ -134,7 +153,7 @@ No product table write or DDL — Step 4.5 N/A.
 | TO-DO item | Origin section | In / Out | Phase | Why |
 |---|---|---|---|---|
 | `verdict-gate.py` memory blowup | 2026-10-06, homelab | In | 1 | Alex, 2026-12-25: fold it in |
-| The runner executes a row in `~/Projects/<repo>` whatever branch that checkout is on | WellMed 162 | In (auto) | 3 | Looks fixed by `9eb10d6f`; confirm while changing the same code, cite the commit |
+| The runner executes a row in `~/Projects/<repo>` whatever branch that checkout is on | WellMed 162 | In (auto) | 4 | `9eb10d6f` fixed it for another commit; the same commit still runs in place with uncommitted edits. Phase 4 closes the rest |
 | `finish-table.py` accepts a private-repo row in a public scope | scope 10 | Out | — | Unrelated to running work. Stays in `TO-DO.md` |
 | `repo-graph-check.py` reads the main checkout, not the worktree | kalpa-iris scope 10 | Out | — | Unrelated. Stays in `TO-DO.md` |
 
@@ -144,14 +163,16 @@ No product table write or DDL — Step 4.5 N/A.
 - Where drivers and lanes run: Alex decides per case (`/port-to-homelab`).
 - Forcing sessions through `heavy` with a hook. Decide after measuring phase 2.
 - Agents on the AWS machine.
+- Shared database servers: eight idle containers use about 115 MB together and a new one is ready in
+  under a second, so sharing saves nothing and risks clashes.
 - Keeping a failed run's database for inspection.
 
 ## 10. Skill Sequence
 
 | # | Skill | Apply? | When | Notes |
 |---|---|---|---|---|
-| 1 | /plan-ceo-review | YES | 1st | Challenge the premise and the phase order |
-| 2 | /plan-eng-review | YES | 2nd | Queue, detached runs, shared-server isolation, spending cap |
+| 1 | /plan-ceo-review | DONE | 1st | `artifacts/ceo-review.md` |
+| 2 | /plan-eng-review | DONE | 2nd | `artifacts/design.md`. Queue, detached runs, AWS teardown and spending cap |
 | 4 | /plan-devex-review | OPTIONAL | 2nd | It is a command agents and people type |
 | 5 | /investigate | YES | Phase 1 | Root cause of the memory growth |
 | 9 | /review | YES | Each phase | |
@@ -166,12 +187,13 @@ finish conditions, `/devex-review` (no public docs), `/ship` not in use.
 Alex, 2026-12-25:
 
 - Aim at every heavy test and build, not only `/verify`. Sessions are told first, not forced.
+- AWS is the point of this scope; it follows the queue directly.
 - homelab2026 may use most of its 16 GB. It is almost never unreachable.
 - When it is full, expand to an AWS machine after a conversation, up and down as needed, under a
   monthly cap. The MBA is a poor fallback because the lid closes; it is used, one job at a time,
   only when homelab is down and the answer to AWS is no.
 - AWS account and budget come from dev-workbench config.
 - Test data may live on homelab. Linux decides when Linux and Mac disagree.
-- A failed run's database is not kept. RabbitMQ is shared too.
+- Every run gets its own Postgres and RabbitMQ, removed afterwards even when it fails.
 - Teammates without a homelab run everything locally.
 - No success threshold: improve step by step.

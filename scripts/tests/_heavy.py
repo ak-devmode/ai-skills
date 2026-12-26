@@ -45,8 +45,8 @@ class Case(unittest.TestCase):
             os.makedirs(f"{self.t}/{d}")
         os.symlink(HERE + "/fake_ssh.py", self.t + "/bin/ssh")
         self.put(self.t + "/heavy.toml", CONFIG.format(slots=self.slots, memory=self.memory, total=self.total, isolation=self.isolation))
-        self.env = {**{k: v for k, v in os.environ.items() if not k.startswith(("HEAVY", "TEST_"))}, "BOX": self.box, "HEAVY_CONFIG": self.t + "/heavy.toml",
-                    "HEAVY_STATE": self.t + "/mine", "PATH": f"{self.t}/bin:{os.environ['PATH']}", "COUNT": self.t + "/count",
+        self.env = {**{k: v for k, v in os.environ.items() if not k.startswith(("HEAVY", "TEST_"))}, "HEAVY_CONFIG": self.t + "/heavy.toml",
+                    "HEAVY_STATE": self.t + "/mine", "PATH": os.pathsep.join([self.t + "/bin", *os.get_exec_path()]), "COUNT": self.t + "/count",
                     **{f"GIT_{w}_{k}": "t@t" for w in ("AUTHOR", "COMMITTER") for k in ("NAME", "EMAIL")}}
         self.git("init", "-q", "-b", "main")
         self.put("a", "one\n"), self.put("gone", "x"), self.put(".gitignore", "junk/\n*.local\n"), self.put("sub/b", "two\n")

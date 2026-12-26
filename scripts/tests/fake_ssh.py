@@ -2,9 +2,9 @@
 """A stand-in for ssh in heavy.py's tests: the "other machine" is this one with its own home and state.
 
 Approach: it runs the command it is given, as sshd would, and drops the connection where a test asks.
-$BOX/faults holds one fault per line, used up in order: "<when> <what>", where <what> is the op's name or
+Its folder is box/ beside the bin/ it is linked into. box/faults holds one fault per line, used up in order: "<when> <what>", where <what> is the op's name or
 "git-receive-pack", and <when> is before (never arrives), after (arrives, the answer is lost) or mid (cut
-after the first output). A file $BOX/down makes the machine unreachable.
+after the first output). A file box/down makes the machine unreachable.
 """
 import base64
 import json
@@ -13,7 +13,7 @@ import re
 import subprocess
 import sys
 
-box = os.environ["BOX"]
+box = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0]))), "box")
 args = sys.argv[1:]
 while args and args[0].startswith("-"):
     args = args[2:] if args[0] == "-o" else args[1:]

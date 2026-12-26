@@ -242,21 +242,22 @@ class Systemd(Group):
         self.run(f"heavy-super-{self.job['id']}-{secrets.token_hex(2)}", cmd, f"StandardOutput=append:{log}", f"StandardError=append:{log}")
 
     def prepare(self):
-        lim, parent = self.job["limits"], f"{family()}.slice"
-        for name, mb in ((parent, lim["total_mb"]), (self.slice(), lim["memory_mb"])):
-            if sh("systemctl", "is-active", name, check=False) != "active":
-                sh("sudo", "-n", "busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
-                   "StartTransientUnit", "ssa(sv)a(sa(sv))", name, "fail", "3", "MemoryMax", "t", str(mb << 20), "MemorySwapMax", "t", "0",
-                   "CPUWeight", "t", "20" if name == parent else "100", "0")          # the machine's other work (weight 100) goes first
-            elif name == parent:
-                sh("sudo", "-n", "systemctl", "set-property", "--runtime", name, f"MemoryMax={mb << 20}", "CPUWeight=20")
-        until = time.time() + 10
-        while not os.path.exists(f"{self.group}/memory.oom.group"):
-            if time.time() > until:
-                raise Stop(f"{self.slice()} did not start")
-            time.sleep(0.05)
-        # The kernel then stops the whole job, containers included, instead of one process of it.
-        sh("sudo", "-n", "sh", "-c", f"echo 1 > {self.group}/memory.oom.group")
+        with locked():                                                 # two jobs may both find the parent slice missing
+            lim, parent = self.job["limits"], f"{family()}.slice"
+            for name, mb in ((parent, lim["total_mb"]), (self.slice(), lim["memory_mb"])):
+                if sh("systemctl", "is-active", name, check=False) != "active":
+                    sh("sudo", "-n", "busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
+                       "StartTransientUnit", "ssa(sv)a(sa(sv))", name, "fail", "3", "MemoryMax", "t", str(mb << 20), "MemorySwapMax", "t", "0",
+                       "CPUWeight", "t", "20" if name == parent else "100", "0")          # the machine's other work (weight 100) goes first
+                elif name == parent:
+                    sh("sudo", "-n", "systemctl", "set-property", "--runtime", name, f"MemoryMax={mb << 20}", "CPUWeight=20")
+            until = time.time() + 10
+            while not os.path.exists(f"{self.group}/memory.oom.group"):
+                if time.time() > until:
+                    raise Stop(f"{self.slice()} did not start")
+                time.sleep(0.05)
+            # The kernel then stops the whole job, containers included, instead of one process of it.
+            sh("sudo", "-n", "sh", "-c", f"echo 1 > {self.group}/memory.oom.group")
 
     def start(self, cmd):
         self.run(self.unit, cmd, f"Slice={self.slice()}", f"RuntimeMaxSec={self.job['timeout_min'] * 60 + 30}", "TimeoutStopSec=10")

@@ -120,6 +120,14 @@ class Limits(WithDocker):
         self.assertEqual(code, 0)
         self.assertGreaterEqual(self.records()[1]["peak_mb"], 100)
 
+    def test_two_jobs_that_start_at_once_on_an_idle_machine(self):
+        self.assertEqual(self.left(), [])                              # (this also points heavy.family() at the test's queue)
+        for _ in range(4):                                             # both find the shared slice missing
+            subprocess.run(["sudo", "-n", "systemctl", "stop", heavy.family() + ".slice"], capture_output=True)
+            ps = [self.start("--", f"exit {n}") for n in (0, 3)]
+            got = [p.communicate(timeout=60) for p in ps]
+            self.assertEqual([p.returncode for p in ps], [0, 3], got)
+
     def test_the_limit_for_all_jobs_together_is_named(self):
         self.put(self.t + "/heavy.toml", self.text(self.t + "/heavy.toml").replace("total_mb = 600", "total_mb = 200"))
         code, _, err = self.run_("--", self.EAT % 250)

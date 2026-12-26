@@ -1657,6 +1657,30 @@ class PerLevelLocks(LockFixture):
             self.g.fetch()
         self.assertEqual(self.g.tip("origin/main"), git(self.gh.remotes["org/svc"], "rev-parse", "main"))
 
+    def fetch_failing(self, err, times):
+        """g.fetch() with its first `times` tries failing as `err`: how many tries it made."""
+        real, tries = self.g.run, []
+
+        def run(*a, **k):
+            tries.append(a)
+            return subprocess.CompletedProcess(a, 128, "", err) if len(tries) <= times else real(*a, **k)
+
+        with mock.patch.object(self.g, "run", run), mock.patch.object(sl.time, "sleep", lambda s: None):
+            try:
+                self.g.fetch()
+            except sl.Stop:
+                return len(tries), "stop"
+        return len(tries), "ok"
+
+    def test_fetch_retries_a_dropped_connection(self):
+        dropped = ("Connection to github.com closed by remote host.\nclient_loop: send disconnect: Broken pipe\n"
+                   "fatal: Could not read from remote repository.")
+        self.assertEqual(self.fetch_failing(dropped, 1), (2, "ok"))
+        self.assertEqual(self.fetch_failing(dropped, 99)[1], "stop")
+
+    def test_fetch_does_not_retry_a_refusal(self):
+        self.assertEqual(self.fetch_failing("git@github.com: Permission denied (publickey).", 1), (1, "stop"))
+
 
 class LockQueue(LockFixture):
     """11.2-locks item 2: a level another live run holds is waited for, not a STOP."""

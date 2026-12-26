@@ -13,6 +13,7 @@ Custom Claude Code skills for the PMG/Kalpa team. Includes our own skills plus a
 | `/plan` | Execute a plan file task by task, with checkpoints; reviews and verifies each unit |
 | `/review` | Pre-landing review with codex as the gate (gstack's engine + Kalpa/PMG domain rules); every finding dispositioned |
 | `/verify` | Independent verification: a runner executes the finish conditions, a codex judge (Claude fallback) confirms or downgrades, the gate decides Done |
+| `/promote` | Scope-tight promotion develop → staging → main through `scripts/ship.py`: picks exactly a scope's PRs, waits for CI, merges with the review App, proves each deploy, heals the ladder; the main leg is a typed `yes`. Named so because Claude Code reserves `/ship` as a built-in |
 | `/concurrency` | herdr-backed multi-agent dispatch — partition a scope, dispatch lanes to named herdr panes |
 | `/herdr` | herdr workflow layer — naming, worktree lifecycle, worker launch, pane layout (referenced by `/concurrency`, `/plan`, `/closeout`) |
 | `/prd` | Product Requirements Document generator |

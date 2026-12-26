@@ -1,6 +1,6 @@
 <!-- /scope §4: paste into scope.md's ## Skill Sequence. Consider all 18; emit only
      what applies. Collapse an all-N/A cluster to one line. /plan-ceo-review is
-     always YES; /ship is always N/A. -->
+     always YES; /promote is YES when the scope merges a deployable PR. -->
 
 ### Plan Reviews (run first)
 
@@ -36,7 +36,7 @@
 
 | # | Skill | Apply? | When | Notes |
 |---|-------|--------|------|-------|
-| 16 | /ship | **N/A always** | — | Not in use. Promotion is /review → PR → merge → /closeout |
+| 16 | /promote | ? | After the scope's PRs merge to develop | Exactly the scope's PRs develop → staging → main (Alex types the main leg). N/A only with no deployable PR |
 | 17 | /document-release | ? | Post-ship | Sync docs with changes |
 | 18 | /retro | ? | End of sprint | Retrospective |
 

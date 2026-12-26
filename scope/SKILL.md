@@ -1,6 +1,6 @@
 ---
 name: scope
-version: 3.14.0
+version: 3.15.0
 effort: xhigh
 description: |
   Task scoping, skill router, and progress tracker. Reads current context (git diff,
@@ -460,7 +460,7 @@ frontends and all skills are potentially applicable.
 | Not a bug fix or debugging task | `/investigate` → N/A |
 | No developer-facing output (API, CLI, SDK, docs) | `/plan-devex-review`, `/devex-review` → N/A |
 | No design exploration needed (known pattern) | `/design-shotgun` → N/A |
-| Always — Alex does not use `/ship` | `/ship` → **always N/A** (see below) |
+| No deployable PR in this scope (docs, plans, a repo with no envs) | `/promote` → N/A (see below) |
 | No user-visible change | `/document-release` → mark OPTIONAL |
 | Small single-session task | `/retro` → mark OPTIONAL |
 
@@ -470,11 +470,11 @@ frontends and all skills are potentially applicable.
 - `/plan-ceo-review` is **always YES**. It catches "why are we doing it this way at all?"
   reframes that save entire phases of wasted work. Run it first, before eng review.
 
-**`/ship` is always N/A — not conditional.** Alex does not use it, in any repo. Mark it
-`N/A — not in use; promotion is /review → PR → merge → /closeout` and move on. Do not
-re-litigate it per scope, and do not ask whether this scope is prod-bound in order to
-decide: the answer does not depend on the scope. CI covers tests and diff review, deploy
-is automatic on merge, `/document-release` covers docs, and `/closeout` covers cleanup.
+**`/promote` is YES whenever the scope merges a deployable PR** (Alex, 2026-12-26, scope 11):
+it takes exactly the scope's PRs develop → staging → main, heals the ladder and proves each
+deploy. `/plan` writes each PR into the scope's PR block, which is what `/promote` reads. The
+built-in `/ship` is not a checklist row: `/promote` hands it a red source PR, and Alex types
+that `/ship <n>` himself. Never re-litigate whether to promote by hand or whole-tip.
 
 **Shortcut:** `/autoplan` runs `/plan-ceo-review` + `/plan-design-review` +
 `/plan-eng-review` + `/plan-devex-review` in sequence with auto-decisions. Use it

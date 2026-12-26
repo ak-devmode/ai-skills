@@ -74,7 +74,7 @@ GREEN = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 PENDING = {"PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING", "REQUESTED", ""}
 DEFAULTS = {"ladder": ["develop", "staging", "main"], "flake_signatures": [], "report_checks": [], "tiers": [],
             "plans": "plans", "lock_hours": 12, "lock_wait_minutes": 180, "poll_seconds": 30, "max_wait_minutes": 90,
-            "push_timeout": 120, "envs": {}, "after": {}, "go_module_prefix": "", "repos": {}, "deploy": {}, "reviewer": {}}
+            "push_timeout": 120, "envs": {}, "after": {}, "after_minutes": 480, "go_module_prefix": "", "repos": {}, "deploy": {}, "reviewer": {}}
 HEADER = ("# ship.toml — /ship config (scope 11). Written by `ship.py init`; hand edits survive:\n"
           "# init adds what the live repos show and never removes a gate or a tier (D43).\n")
 
@@ -104,6 +104,18 @@ def load_config(path):
         rc.setdefault("levels", {})
     cfg["_path"], cfg["_docs"] = os.path.abspath(path), base
     return cfg
+
+
+def after_script(cfg, lv):
+    """The path of `[after.<lv>] script`, or None. A STOP when it cannot run: the plan asks, so a
+    missing setup shows before any level moves and not once main is live."""
+    script = (cfg["after"].get(lv) or {}).get("script")
+    if not script:
+        return None
+    path = os.path.join(cfg["_docs"], os.path.expanduser(script))
+    if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+        raise Stop(f"[after.{lv}] script {path} is missing or not executable — fix it, then re-plan")
+    return path
 
 
 def tier_of(cfg, repo):
@@ -694,14 +706,18 @@ class Engine:
         return self.wait(("approve", lv, repo, n, head), f"{repo} #{n} review approval")
 
     def prod_gate(self):
-        """D42: Alex's `yes` on this process's TTY for exactly the plan's intent. Asked again only
-        when a real pick went commit by commit and the trial pick he was shown did not."""
+        """D42: Alex's `yes` on this process's TTY for exactly the plan's intent, asked once per
+        process. A real pick that went commit by commit when the trial pick he was shown did not is
+        a STOP, never a second question: he may be gone, and the resume asks with it named."""
         cur = make_intent_hash(self.cfg, self.gh, self.spec["scopes"], self.git, self.spec)
         if cur != self.spec["hash"]:
             raise Stop("intent (scopes, PRs, repos, migrations) changed since the plan — prod merge refused; re-plan")
         own = self.plan["own"] | {" ".join(k.split()[1:3]) for k in self.seen if " pick-own ok@" in k}
-        if getattr(self, "_prod_yes", None) == cur and own <= self._prod_own:  # in-process only: no file
-            return  # can stand in (11.1-r1-28)
+        if getattr(self, "_prod_yes", None) == cur:  # in-process only: no file can stand in (11.1-r1-28)
+            if own <= self._prod_own:
+                return
+            raise Stop(f"{', '.join(sorted(own - self._prod_own))} picked commit by commit, merge resolution not "
+                       "carried, and the yes did not cover that — resume asks again with it named")
         summary = ", ".join(f"{r} {sorted(p)}" for r, p in sorted(self.plan["intent"]["prs"].items()))
         summary += f"; picked commit by commit, merge resolution not carried: {', '.join(sorted(own))}" if own else ""
         then = (self.cfg["after"].get(self.cfg["ladder"][-1]) or {}).get("script")
@@ -720,7 +736,7 @@ class Engine:
         """`[after.<lv>] script`: what follows a proven level outside the ladder (Kalpa: the Padma
         footprint). Called as `<script> <repo>...`; it must be safe to repeat, since a resume after
         a failure runs it again. Its success is journalled, so a later resume does not."""
-        script = (self.cfg["after"].get(lv) or {}).get("script")
+        script = after_script(self.cfg, lv)
         repos = [r for r in self.repos() if lv in self.rc(r)["levels"]]
         if not script or not repos:
             return
@@ -729,8 +745,7 @@ class Engine:
             return
         if lv == self.cfg["ladder"][-1]:
             self.prod_gate()
-        path = os.path.join(self.cfg["_docs"], os.path.expanduser(script))
-        rc, out, err = sl.sh([path, *repos], timeout=7200)
+        rc, out, err = sl.sh([script, *repos], timeout=self.cfg["after_minutes"] * 60)
         self.journal(event="after", level=lv, rc=rc, out=sl.clip(out, -4000), err=sl.clip(err, -2000))
         for r in repos:
             self.emit(lv, r, 0, "after", "ok" if rc == 0 else "fail", ref=lv)
@@ -1348,6 +1363,8 @@ def make_plan(cfg, gh, spec, rows, gitf, out=None):
     plan = {"units": units, "pending": pending, "intent": intent, "hash": sl.intent_hash(intent), "repos": repos,
             "own": set()}  # "<repo> #<pr>" whose trial pick took its own commits (pick_own)
     levels = cfg["ladder"][1:cfg["ladder"].index(spec["to"]) + 1]
+    for lv in levels:
+        after_script(cfg, lv)
     for r in repos:
         for lv in (x for x in levels if x in cfg["repos"][r]["levels"]):  # a repo may lack a level (11.1-r2-08)
             locked, why = rules_lib.branch_locked(gh.gh, cfg["repos"][r]["slug"], lv)

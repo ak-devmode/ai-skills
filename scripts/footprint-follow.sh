@@ -5,8 +5,7 @@
 #
 # Approach: turn repo names into footprint service names (wellmed-<x> -> <x>, fe stays fe), drop the
 # repos a footprint does not run, dispatch wellmed-infrastructure's footprint-deploy workflow for
-# exactly those, find OUR run by a time floor plus the login that dispatched it, and wait for its
-# conclusion. The workflow proves the hosts itself, so no AWS login is needed here and nothing
+# exactly those, follow the run whose URL the dispatch returned, and wait for its conclusion. The workflow proves the hosts itself, so no AWS login is needed here and nothing
 # expires mid-run. Safe to repeat: a part already live on its target is left running.
 #
 # Usage: footprint-follow.sh --footprint NAME [--infra OWNER/REPO] [--skip REPO,...] [--dry-run] REPO...
@@ -34,18 +33,20 @@ services="${services#,}"
 [ -n "$services" ] || { echo "nothing for $FP"; exit 0; }
 echo "footprint-deploy $FP production services=$services"
 if $DRY; then exit 0; fi
-since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-me=$(gh api user --jq .login)
-gh workflow run footprint-deploy.yml -R "$INFRA" -f footprint="$FP" -f env=production -f services="$services" >&2
-id=""
-for _ in $(seq 1 "${FOLLOW_TRIES:-30}"); do
-  id=$(gh run list -R "$INFRA" --workflow footprint-deploy.yml --event workflow_dispatch --user "$me" \
-    --created ">=$since" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-  [ -n "$id" ] && break
-  sleep "${FOLLOW_SLEEP:-3}"
+# gh prints the created run's URL: that id is ours. A listing could hand back someone else's run.
+url=$(gh workflow run footprint-deploy.yml -R "$INFRA" -f footprint="$FP" -f env=production -f services="$services")
+id=$(printf '%s\n' "$url" | sed -nE 's#^https://[^ ]*/actions/runs/([0-9]+)$#\1#p')
+[[ "$id" =~ ^[0-9]+$ ]] || { echo "footprint-deploy was dispatched but gh named no single run: ${url:-no output}" >&2; exit 1; }
+echo "footprint-deploy $FP run $id"
+lost=0   # reads in a row that failed; the caller bounds the whole wait
+while :; do
+  s=$(gh run view "$id" -R "$INFRA" --json status,conclusion --jq '"\(.status) \(.conclusion)"') || s=""
+  case "$s" in
+    completed\ *) break ;;
+    "") lost=$((lost + 1)); [ "$lost" -lt 20 ] || { echo "footprint-deploy $FP run $id: unreadable, outcome unknown" >&2; exit 1; } ;;
+    *) lost=0 ;;
+  esac
+  sleep "${FOLLOW_SLEEP:-30}"
 done
-[ -n "$id" ] || { echo "footprint-deploy was dispatched but its run never appeared" >&2; exit 1; }
-gh run watch "$id" -R "$INFRA" --interval 20 >/dev/null 2>&1 || true   # judged by the conclusion below
-c=$(gh run view "$id" -R "$INFRA" --json conclusion --jq .conclusion)
-[ "$c" = success ] || { echo "footprint-deploy $FP run $id: ${c:-not finished}" >&2; exit 1; }
+[ "$s" = "completed success" ] || { echo "footprint-deploy $FP run $id: ${s#completed }" >&2; exit 1; }
 echo "footprint-deploy $FP run $id: success"

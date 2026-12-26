@@ -488,7 +488,7 @@ class Picks(Fixture):
         self.assertEqual(len(self.asked), 1, "the trial pick already told him")
         self.assertIn("picked commit by commit, merge resolution not carried: svc #2", self.asked[0])
 
-    def test_a_pick_own_the_prompt_did_not_name_is_asked_again(self):
+    def test_a_pick_own_the_prompt_did_not_name_stops_and_resume_names_it(self):
         self.resolved_pr()
         real = ship.make_plan
 
@@ -497,9 +497,13 @@ class Picks(Fixture):
             plan["own"] = set()
             return plan
         with mock.patch.object(ship, "make_plan", blind):
-            self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+            self.assertEqual(self.run_to("main", "s1"), 1)
+        self.assertIn("the yes did not cover that", self.stop())
+        self.assertEqual(len(self.asked), 1, "nobody may be there to answer a second question")
         self.assertNotIn("commit by commit", self.asked[0])
-        self.assertEqual(len(self.asked), 2)
+        self.assertNotIn("main", [b for _, b, _ in self.gh.merges])
+        run = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+        self.assertEqual(self.ship("resume", run), 0, self.out)
         self.assertIn("commit by commit, merge resolution not carried: svc #2", self.asked[1])
 
     def test_own_commits_that_conflict_too_stop_and_leave_nothing(self):
@@ -1245,6 +1249,25 @@ class ProdGate(Fixture):
         log, _ = self.after_script(0)
         self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
         self.assertFalse(os.path.exists(log))
+
+    def test_an_after_script_that_cannot_run_stops_before_anything_moves(self):
+        _, path = self.after_script(0)
+        os.chmod(path, 0o644)
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        self.assertIn("is missing or not executable", self.stop())
+        self.assertEqual((self.gh.merges, self.asked), ([], []))
+
+    def test_the_after_script_gets_its_own_time_limit(self):
+        _, path = self.after_script(0)
+        real, seen = sl.sh, []
+
+        def spy(cmd, timeout=300, env=None):
+            if cmd[0] == path:
+                seen.append(timeout)
+            return real(cmd, timeout=timeout, env=env)
+        with mock.patch.object(sl, "sh", spy):
+            self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        self.assertEqual(seen, [480 * 60])  # footprint-deploy alone may take 230 + 20 min, plus its queue
 
     def test_a_failing_after_script_stops(self):
         self.after_script(3)

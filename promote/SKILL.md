@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.6.0
+version: 0.7.0
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -81,7 +81,8 @@ while a step in that block is still open.
 adhoc` row, and pass its path wherever a scope goes. Run `/review` on the PR with its log in the
 carrier (`artifacts/review-adhoc.jsonl`), register as driver (§3.2) against the carrier, and merge
 with §3.2's call plus `--unit adhoc --quick-fix`: the review must be SHIP, and the verify gate,
-which reads a scope's finish table, is skipped. A PR that belongs to a scope never takes this path.
+which reads a scope's finish table, is skipped. `--quick-fix` goes on every driver-merge `check`
+and `merge` for that PR and on §3.2.1's `ship-handoff.py wait`. A PR that belongs to a scope never takes this path.
 
 3.1 Plan first, inline — it is read-only:
 
@@ -205,6 +206,8 @@ re-observes the world, so a resume after a crash or a STOP never repeats a done 
 the repos the run moved (Kalpa: `scripts/footprint-follow.sh` puts the same services on the Padma
 footprint). The prod prompt names it, so the one `yes` covers it. A failure is a STOP with main
 already done: read the run it names, then resume, which repeats only the script.
+The plan STOPs if the script is missing or not executable; `after_minutes` in ship.toml (default
+480) bounds it, and must outlast the workflow it waits for.
 
 3.6 **Two runs may share a repo.** The lock is per repo and level, held only while a run writes that
 level: its merge there, that merge's deploy proof, or a heal into it. So one run's staging leg goes
@@ -232,6 +235,8 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 | driver-merge `NOT MERGED` (§3.2) | Follow its `next:` line per §3.2: `ship` goes to §3.2.1, only `alex` (with its `PACKET`) goes to Alex |
 | `ship-handoff: refused` / `result: alex\|gave-up\|timeout` (§3.2.1) | /ship could not take or finish the PR; quote the line to Alex, then re-run §3.2 once he answers |
 | `no reviewer identity` / `not installed on <org>` / `must be mode 600` | §2.3 setup is incomplete — Alex's step; never work around it |
+| `[after.main] script … is missing or not executable` | Fix the path or its mode in the docs repo, then re-plan; nothing has moved |
+| `… picked commit by commit … the yes did not cover that` | A target moved mid-run; hand Alex the resume line, whose prompt names the pick |
 | `main is done, but its after script … exited N` | Main is live; read the footprint-deploy run it names, fix that, then resume |
 | `needs Alex's yes on the engine's TTY` | Hand Alex the `--to main` line to run himself in a pane (§3.3) |
 | `prod merge declined` | Alex said no; nothing more to do unless Alex re-runs |

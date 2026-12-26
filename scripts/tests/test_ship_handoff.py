@@ -175,8 +175,22 @@ class WaitTest(Base):
                 self.assertEqual(rc, want_rc, out)
                 self.assertTrue(out.startswith(f"result: {want} — "), out)
 
+    def test_quick_fix_reaches_driver_merge(self):  # without it a scopeless PR never leaves `alex`
+        for flags, want in (((), False), (("--quick-fix",), True)):
+            seen = []
+
+            def fake(cmd, **k):
+                seen.append(cmd)
+                return 0, "next: merge\n", ""
+            with mock.patch.object(self, "fake_sh", fake), mock.patch.object(sho.time, "sleep", lambda s: None):
+                rc, out = self.main("wait", "--pane", "p", "--worktree", self.wt, "--pr", "7", "--scope", "s",
+                                    "--unit", "adhoc", *flags)
+            self.assertEqual(rc, 0, out)
+            self.assertTrue(seen)
+            self.assertEqual({"--quick-fix" in c for c in seen}, {want})
+
     def test_reads_driver_merge_and_the_pane(self):
-        a = mock.Mock(worktree=self.wt, pr=7, scope="s", unit="1.1")
+        a = mock.Mock(worktree=self.wt, pr=7, scope="s", unit="1.1", quick_fix=False)
         for text, want in (("x\nnext: ship — checks: red\n", ("ship", "checks: red")), ("next: merge\n", ("merge", "eligible")),
                            ("boom", (None, "boom"))):
             with mock.patch.object(sho, "sh", lambda *b, **k: (1, text, "")):

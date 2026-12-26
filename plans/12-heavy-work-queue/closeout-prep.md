@@ -202,3 +202,7 @@ Resumed/restarted phases append a SECOND block:
 - base: 12.2 dev-workbench 30b8aad6f6d7b5665e872a187f69088778b4541d
 - Docs loaded: CLAUDE.md, CROSS-REPO.md, scripts/README.md; sibling plans 12.1, 12.3, 12.4; scope.md; artifacts/design.md
 - Freshness: ai-skills and dev-workbench advanced, no overlap with 12.2's inputs; proceeded
+- §2 ai-skills code: scripts/heavy.py (new), scripts/snapshot_lib.py (new), scripts/port-driver.py (uses the library)
+- §2 ai-skills test: scripts/tests/test_heavy.py, test_heavy_services.py, _heavy.py, fake_ssh.py (new)
+- §2 dev-workbench config: config/heavy/heavy.toml (new)
+- §3 config reader `config()` in scripts/heavy.py ← scripts/ship_lib.py `toml_loads`, scripts/placement.py `ACCOUNTS` (env override, dev-workbench default)

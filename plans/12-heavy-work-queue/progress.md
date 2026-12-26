@@ -28,10 +28,10 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
-**Last action:** 12.1 landed (PR #58, `11459e8`); 12.2 pre-flight done (2026-12-26)
-**Next action:** 12.2 Task 2.1, config and its reader
+**Last action:** 12.2 Tasks 2.1 to 2.3 done; `heavy` runs on homelab (2026-12-26)
+**Next action:** 12.2 Task 2.4, the backbone and consultation trial
 **Open blockers:** none
-**Key files changed:** none yet for 12.2
+**Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (branch `feature/12-heavy-work-queue`)
 
 ---
 
@@ -160,8 +160,8 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 ## Plan 12.2: heavy on homelab, MBA as fallback
 
 ### Resume Context (Plan 12.2)
-**Last action:** Phase 0 done (2026-12-26)
-**Next action:** Task 2.1
+**Last action:** Tasks 2.1 to 2.3 done, 2.4 code done (2026-12-26)
+**Next action:** Task 2.4's trial, then Task 2.5
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`)
 
@@ -171,6 +171,19 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - Inputs exist. Repo Graph: both repos advanced; nothing in the drift touches 12.2's inputs.
 - Checked on homelab: one systemd slice with swap 0 and `memory.oom.group` stops a job and its Postgres together,
   and both are gone after clean-up.
+
+#### Task 2.2: Share the snapshot code ✅ DONE
+- **Files modified:** scripts/snapshot_lib.py (new), scripts/port-driver.py
+- `port-driver`'s 20 tests pass unchanged. Commit `c7502bb`; it also stopped taking the repo's index lock (`fac6727`).
+
+#### Task 2.1: Config and its reader ✅ DONE
+- **Files modified:** dev-workbench config/heavy/heavy.toml (`8c56b56`), scripts/heavy.py
+- No config: the command runs in place and returns its code (`test_no_config_runs_in_place`).
+
+#### Task 2.3: Run, queue, reattach, stop ✅ DONE
+- **Files modified:** scripts/heavy.py, scripts/tests/test_heavy.py, scripts/tests/_heavy.py, scripts/tests/fake_ssh.py (`fac6727`)
+- 25 tests pass on the Mac and on homelab. First real run from the Mac: 3.8 s round trip.
+- Tests keep their own parent slice: the first version set its tiny cap on the real `heavy.slice`.
 
 ### Task Detail
 - **2.1** `heavy.py` reads `$HEAVY_CONFIG`, else dev-workbench's `config/heavy/heavy.toml`, with `ship_lib`'s TOML reader. No file: the

@@ -28,8 +28,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
-**Last action:** 12.2 Tasks 2.1 to 2.3 done; `heavy` runs on homelab (2026-12-26)
-**Next action:** 12.2 Task 2.4, the backbone and consultation trial
+**Last action:** 12.2 Tasks 2.1 to 2.4 and 2.6 done (2026-12-26)
+**Next action:** 12.2 Task 2.5 (slot count) and Task 2.R (review round 1), both running
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (branch `feature/12-heavy-work-queue`)
 
@@ -160,8 +160,8 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 ## Plan 12.2: heavy on homelab, MBA as fallback
 
 ### Resume Context (Plan 12.2)
-**Last action:** Tasks 2.1 to 2.3 done, 2.4 code done (2026-12-26)
-**Next action:** Task 2.4's trial, then Task 2.5
+**Last action:** Tasks 2.1 to 2.4 and 2.6 done (2026-12-26)
+**Next action:** Task 2.5 (artifacts/slot-test.md), then Task 2.R's findings; Task 2.7 needs the code merged
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`)
 
@@ -184,6 +184,18 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - **Files modified:** scripts/heavy.py, scripts/tests/test_heavy.py, scripts/tests/_heavy.py, scripts/tests/fake_ssh.py (`fac6727`)
 - 25 tests pass on the Mac and on homelab. First real run from the Mac: 3.8 s round trip.
 - Tests keep their own parent slice: the first version set its tiny cap on the real `heavy.slice`.
+
+#### Task 2.4: Own database per run ✅ DONE
+- **Files modified:** scripts/heavy.py, scripts/tests/test_heavy_services.py, artifacts/database-trial.md (`cc91b79`)
+- Backbone (207 packages) and consultation (73) pass, both at once. Containers are gone after pass, fail and kill, and
+  after a killed supervisor. Memory limit tested for real on homelab: job and database stop together.
+- `--mq` is RabbitMQ 3.13, as in CI: version 4 fails a consultation test. `--db` turns Postgres's disk syncs off.
+
+#### Task 2.6: Tell the sessions ✅ DONE
+- **Files modified:** plan/SKILL.md §6.3.1 (the rule), concurrency, review and herdr SKILL.md (point to it), scripts/README.md,
+  docs/agent/key-files.md, CLAUDE.md, .env.example (`5e092f2`). Lint clean. Live only once merged.
+- `scripts/lane-brief.py` only copies files, so the lane text went into `/concurrency`'s brief.
+- `pnpm` 10 installed on homelab (`mise use -g pnpm@10`).
 
 ### Task Detail
 - **2.1** `heavy.py` reads `$HEAVY_CONFIG`, else dev-workbench's `config/heavy/heavy.toml`, with `ship_lib`'s TOML reader. No file: the

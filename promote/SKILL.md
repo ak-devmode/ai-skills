@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.6.0
+version: 0.7.0
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -34,10 +34,13 @@ owner: driver-merge has the same App approve the judged head, updates the branch
 moved, re-waits the required checks and merges without `--admin`. Only an owner without the App
 (ak-devmode personal repos) keeps driver-merge's narrow `--admin` case.
 
-Prod is gated in the engine, not here: before any `main` merge it asks for `yes` on its own
-TTY, bound to the plan's intent hash (scopes, PRs, repos, migrations). The main leg is Alex's
-to launch (§3.3, Alex 72): this skill hands him the one `run … --to main` line and never runs
-it, resumes it or types into its pane through its own tools. Never answer the prompt for
+Prod is gated in the engine, not here: a `--to main` run asks for `yes` on its own TTY ONCE, as
+its first act, bound to the plan's intent hash (scopes, PRs, repos, migrations), and re-checks
+that hash before every main merge. Everything after the `yes` — staging, main, the deploy proofs,
+the `[after.main]` script — runs unattended (Alex, 2026-12-25: a run that waits for him halfway
+is a run that did not happen). The run to main is Alex's to launch (§3.3, Alex 72): this skill
+hands him the one `run … --to main` line and never runs it, resumes it or types into its pane
+through its own tools. Never answer the prompt for
 Alex, never pipe `yes` into it, never run `run` headless.
 
 ## 2. Setup — once per project
@@ -65,6 +68,21 @@ print, copy or log the key or a token. Missing config is a STOP — a setup step
 a reason to merge another way.
 
 ## 3. Run
+
+3.0 **First reply: everything Alex must do, before anything else.** He may walk away after it, so
+nothing he is needed for may surface later. Run the read-only plan (§3.1) and the driver-merge
+`check` for each open PR, then say in one block: the one line to type (§3.3) and the one `yes`; any
+login or setup that is missing now; and anything only he can merge, with why. If nothing but the
+line and the `yes` is needed, say that he can leave after it. Never say "I'll take it from here"
+while a step in that block is still open.
+
+3.0.1 **A quick fix with no scope** (a PR that belongs to no plan). Make a carrier folder,
+`~/cc/promote-<slug>/`, holding a `progress.md` with a title and one `ship.py prblock add … --unit
+adhoc` row, and pass its path wherever a scope goes. Run `/review` on the PR with its log in the
+carrier (`artifacts/review-adhoc.jsonl`), register as driver (§3.2) against the carrier, and merge
+with §3.2's call plus `--unit adhoc --quick-fix`: the review must be SHIP, and the verify gate,
+which reads a scope's finish table, is skipped. `--quick-fix` goes on every driver-merge `check`
+and `merge` for that PR and on §3.2.1's `ship-handoff.py wait`. A PR that belongs to a scope never takes this path.
 
 3.1 Plan first, inline — it is read-only:
 
@@ -148,10 +166,10 @@ only from a line a person types, so never send `/ship` into a pane yourself (`pa
 - [ ] **After the merge**, free the pane (`~/Projects/ai-skills/scripts/herdr-slot.py free <id>`), then remove `<tmp>` if you made
       it, without `--force`: a refusal means unpushed work, so tell Alex. A merge ends the watch.
 
-3.3 Launch the run in a visible pane. **`--to staging`** runs as below. **`--to main`** runs
-the staging leg first exactly as below (`--to staging`, to `DONE`), then the main leg is
-Alex's (Alex 72): open the helper pane, print the one line for him to type there himself,
-and stop driving —
+3.3 Launch the run in a visible pane. **`--to staging`** runs as below. **`--to main`** is one run
+for the whole ladder, and it is Alex's to start (Alex 72): once §3.2 is clear, open the helper
+pane and print the one line for him to type there himself. It asks for the `yes` at once, then
+does staging, main and the after script with nobody present —
 
 ```
 python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to main <scope>...
@@ -159,7 +177,7 @@ python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --
 
 — never through `herdr pane run`, `send-keys` or this skill's Bash tool. Its TTY intent-hash
 `yes` is the prod gate. Reading that pane to relay events (§3.4) is fine; writing to it is not.
-The staging leg:
+Watch it with the `wait-output` line below and report its `DONE` or `STOP`. A staging-only run:
 
 ```
 PANE=$(~/Projects/ai-skills/scripts/herdr-pane.sh helper)
@@ -176,13 +194,20 @@ whole tip instead of picks. Pass them only when Alex asks.
 
 3.4 Relay the engine's event lines as they are, one per step:
 `<env> <repo> #<pr> <step> ok|fail|n/a` (steps: pick, pick-own, ci, rerun, update, approve, merge, cd, deploy,
-backmerge, downpick, script). `pick-own` = a source PR picked as its own commits after its `-m 1`
+backmerge, downpick, script, after). `pick-own` = a source PR picked as its own commits after its `-m 1`
 pick conflicted; `downpick` = a hotfix the heal would drop, cherry-picked down in its own PR first.
-One line has no PR: `<env> <repo> wait <run>` = that run holds the level, printed once when the wait starts. Do not summarise them into prose. When the prod prompt appears, tell Alex
-to answer it in pane `$PANE`, then wait again.
+One line has no PR: `<env> <repo> wait <run>` = that run holds the level, printed once when the wait starts. Do not summarise them into prose. The prod prompt is the
+first thing a `--to main` run prints; if Alex has not answered it, say so, then wait again.
 
 3.5 Resume is the same command shape: `ship.py resume <run>` in the same pane. The engine
 re-observes the world, so a resume after a crash or a STOP never repeats a done action. A `--to main` run is resumed the same way it was launched: hand Alex the `resume` line.
+
+3.5.1 **After main.** `[after.main] script` in ship.toml runs once every main deploy is proven, given
+the repos the run moved (Kalpa: `scripts/footprint-follow.sh` puts the same services on the Padma
+footprint). The prod prompt names it, so the one `yes` covers it. A failure is a STOP with main
+already done: read the run it names, then resume, which repeats only the script.
+The plan STOPs if the script is missing or not executable; `after_minutes` in ship.toml (default
+480) bounds it, and must outlast the workflow it waits for.
 
 3.6 **Two runs may share a repo.** The lock is per repo and level, held only while a run writes that
 level: its merge there, that merge's deploy proof, or a heal into it. So one run's staging leg goes
@@ -210,6 +235,9 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 | driver-merge `NOT MERGED` (§3.2) | Follow its `next:` line per §3.2: `ship` goes to §3.2.1, only `alex` (with its `PACKET`) goes to Alex |
 | `ship-handoff: refused` / `result: alex\|gave-up\|timeout` (§3.2.1) | /ship could not take or finish the PR; quote the line to Alex, then re-run §3.2 once he answers |
 | `no reviewer identity` / `not installed on <org>` / `must be mode 600` | §2.3 setup is incomplete — Alex's step; never work around it |
+| `[after.main] script … is missing or not executable` | Fix the path or its mode in the docs repo, then re-plan; nothing has moved |
+| `… picked commit by commit … the yes did not cover that` | A target moved mid-run; hand Alex the resume line, whose prompt names the pick |
+| `main is done, but its after script … exited N` | Main is live; read the footprint-deploy run it names, fix that, then resume |
 | `needs Alex's yes on the engine's TTY` | Hand Alex the `--to main` line to run himself in a pane (§3.3) |
 | `prod merge declined` | Alex said no; nothing more to do unless Alex re-runs |
 | `… still pending after N min` | Check what is pending (CI, CD, mergeability, host); resume once it moves |

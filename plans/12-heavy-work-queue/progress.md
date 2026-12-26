@@ -7,8 +7,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 <!-- plans-index:begin -->
 | # | Status | Folder | Description | Created by |
 |---|---|---|---|---|
-| 12 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Adds one command, `heavy`, that runs any big test or build on homelab2026 with the caller's exact files and returns its output and exit code, so the MBA stops slowing down when several agents work at once. Each run gets its own throwaway Postgres and RabbitMQ. When Alex asks, or homelab is full or unreachable, an AWS machine starts after a yes, deletes itself when idle, and stays under a monthly cap kept in private config. `/verify` then runs its checks through the same queue. It starts by fixing the `verdict-gate.py` memory growth that once starved homelab. | Alex |
-| 12.1 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 1 — verdict-gate.py stops eating memory: cause, bound and a regression test. | Alex |
+| 12 | 🔄 In progress (2026-12-25) — 12.1 done, 12.2 next | `12-heavy-work-queue/` | Adds one command, `heavy`, that runs any big test or build on homelab2026 with the caller's exact files and returns its output and exit code, so the MBA stops slowing down when several agents work at once. Each run gets its own throwaway Postgres and RabbitMQ. When Alex asks, or homelab is full or unreachable, an AWS machine starts after a yes, deletes itself when idle, and stays under a monthly cap kept in private config. `/verify` then runs its checks through the same queue. It starts by fixing the `verdict-gate.py` memory growth that once starved homelab. | Alex |
+| 12.1 | ✅ Done (2026-12-25) — growth already fixed by #34/#35; evidence and regression test added | `12-heavy-work-queue/` | Phase 1 — verdict-gate.py stops eating memory: cause, bound and a regression test. | Alex |
 | 12.2 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 2 — heavy on homelab: queue, limits, reattach, own database per run, MBA fallback; sessions told to use it, then measured. | Alex |
 | 12.3 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 3 — AWS on demand: ask first, delete when idle, monthly cap, settings in private config. | Alex |
 | 12.4 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 4 — /verify through the queue, always on a clean copy of the reviewed commit. | Alex |
@@ -28,10 +28,10 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
-**Last action:** Alex approved the finish table, revision 3 (2026-12-25)
-**Next action:** `/plan 12.1` in a fresh session
-**Open blockers:** None
-**Key files changed:** None yet
+**Last action:** 12.1 complete, verify PASS (2026-12-25)
+**Next action:** land `fix/12-verdict-gate-memory` on `main`, then `/plan 12.2`
+**Open blockers:** the branch is local only; pushing and merging need Alex
+**Key files changed:** scripts/tests/test_verdict_gate_limits.py (branch `fix/12-verdict-gate-memory`)
 
 ---
 
@@ -42,6 +42,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-25) CEO review, Alex: a throwaway Postgres and RabbitMQ per run, not shared servers.
 - (2026-12-25) CEO review, Alex: all queue safeguards added; phase 1 limited to one session.
 - (2026-12-25) AWS settings live in dev-workbench; without them the tool never touches AWS.
+- (2026-12-25) Alex: 12.1 runs reduced. #34/#35 (2026-11-28/29) had already bounded the gate, which the scope missed; what is left is the evidence and the regression test.
 
 ---
 
@@ -53,6 +54,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 2026-12-25 | Finish table | Approved | Revision 1, by Alex |
 | 2026-12-25 | /plan-ceo-review | Done | 10 findings, all settled; Codex agreed on 8; `artifacts/ceo-review.md` |
 | 2026-12-25 | /plan-eng-review | Done | 10 Codex findings accepted; design in `artifacts/design.md`; limits, clean-up and private modules tested on real machines |
+| 2026-12-25 | /plan 12.1 | In progress | Growth already fixed by #34/#35; regression test added |
+| 2026-12-25 | /plan | Done | 12.1-heavy-work-queue-PLAN.md complete — evidence and regression test; nothing deferred |
 
 ---
 
@@ -68,7 +71,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Plans
 | # | Plan File | Phase | Status | Notes |
 |---|-----------|-------|--------|-------|
-| 12.1 | 12.1-heavy-work-queue-PLAN.md | Phase 1 — `verdict-gate.py` memory | Draft | |
+| 12.1 | 12.1-heavy-work-queue-PLAN.md | Phase 1 — `verdict-gate.py` memory | Done | verify PASS 2026-12-25; branch not yet merged |
 | 12.2 | 12.2-heavy-work-queue-PLAN.md | Phase 2 — `heavy` on homelab | Draft | |
 | 12.3 | 12.3-heavy-work-queue-PLAN.md | Phase 3 — AWS on demand | Draft | |
 | 12.4 | 12.4-heavy-work-queue-PLAN.md | Phase 4 — `/verify` through the queue | Draft | |
@@ -90,4 +93,62 @@ separator before the first row (`/promote` refuses a block missing a ladder leve
 ---
 
 ## Artifacts
-(none yet)
+- artifacts/review-12.1-r1.md, artifacts/review-12.1-r2.md, artifacts/verify-12.1-report.md
+
+---
+
+## Plan 12.1: verdict-gate.py stops eating memory
+
+### Resume Context (Plan 12.1)
+**Last action:** Plan complete — 5/5 tasks done, commits `baac618`, `e2d897a` on `fix/12-verdict-gate-memory` (2026-12-25)
+**Next action:** none here; land the branch
+**Open blockers:** push and merge need Alex
+**Worktree:** ~/.herdr/worktrees/ai-skills/fix-12-verdict-gate-memory (main checkout stays on `main`)
+
+### Session: 2026-12-25
+
+#### Phase 0: Pre-flight ✅ DONE
+- Paths resolve. Status flipped to Ready to execute on Alex's yes. Repo Graph: ai-skills advanced (scope docs and
+  two unrelated fixes); dev-workbench had one uncommitted `settings.json`, not touched here, accepted by Alex.
+- Scope/code mismatch found and reported before work: the fix was already on `main`.
+
+#### Task 1.1: Reproduce and find the cause ✅ DONE
+Cause: `landed_lib.py`'s squash search diffs each fix that is not on the trunk against trunk commits, and the
+code of 2026-10-06 memoized every raw diff and `log -p` text. #34 stopped that and capped each search (1,500 git
+calls, 30 s, then a block); #35 streams git output. Measured on homelab, landed cache off, hard memory caps:
+
+| Archived scope | 2026-10-06 code (`e867cda`) | Current code (`c4427d6`) |
+|---|---|---|
+| 149-fail-loud-sweep | 1,542 MB, 21 s | 280 MB, 28 s |
+| 156-padma-mcu-config-seeding | 1,475 MB, 13 s | 196 MB, 5 s |
+
+All 66 archived scopes with a finish table (kalpa-docs, iris-docs, ai-skills, pmg-docs): current peak 280 MB or
+less, none cut off. The original 7.5 GB itself was not reproduced; 1.5 GB was the most the old code reached here.
+
+#### Task 1.2: Bound it ✅ DONE (no code change; #34/#35 are the fix)
+Failed checks compared one by one, the commit before #34 (`af8a40a^`) against current, all 66 scopes:
+
+| Scopes | Before | After | Why |
+|---|---|---|---|
+| 63 | same exit code, same failed checks | same | — |
+| 170 | 6 more `rereview` blocks | gone | `f81a0cf` (2026-12-06): each later review is read on its own. Still blocked by 5 others |
+| iris 16, 18 | table refused (exit 3) | evaluated, blocked | whole-scope owners (`16`) are now a legal unit |
+
+- 149 had 118 failed checks on 2026-10-06 and 144 now. Not the search limit: before #34, now, and now with no
+  limits all give 144, with the same 80 unmerged fixes. The extra 26 are `rereview` rows from gate-rule changes
+  made 2026-10-06 to 2026-10-26 (11 then, 32 at `17cb4d9`, 37 from `dc48248`).
+
+#### Task 1.3: Regression test ✅ DONE
+- **Files modified:** scripts/tests/test_verdict_gate_limits.py
+- Synthetic scope (4 unmerged fixes, 8 trunk commits rewriting a 2 MB file): 72 MB now, 344 MB before #34, ceiling
+  150 MB and 60 s. Second test: a fix that did land blocks when the search is cut short.
+- Both fail on `af8a40a^` and pass now, on the Mac and on homelab. Full suite on homelab: 907 tests, 0 failures.
+
+#### Task 1.R: Review ✅ DONE
+- Codex, full mode, 2 rounds, both SHIP: artifacts/review-12.1-r1.md, artifacts/review-12.1-r2.md. No rejections, no accepted nits.
+- 12.1-r1-01 fixed `e2d897a`: only the first fix searched the trunk; now all four do.
+- 12.1-r1-02 fixed `e2d897a`: a timeout left git children running; it now kills the process group.
+
+#### Task 1.V: Verify ✅ DONE
+- PASS, 6 of 6 checks, codex judge, 0 blocks: artifacts/verify-12.1-report.md
+- Nothing deferred to TO-DO.md.

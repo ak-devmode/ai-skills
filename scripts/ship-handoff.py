@@ -177,7 +177,8 @@ def cmd_open(a, cfg):
 def driver_check(a):
     """(route, reason) from driver-merge's `next:` line; None when it printed none."""
     _, out, err = sh([sys.executable, os.path.join(HERE, "driver-merge.py"), "check", "--repo", a.worktree, "--pr",
-                      str(a.pr), "--scope", a.scope, "--unit", a.unit, "--driver", "--method", "merge"], timeout=600)
+                      str(a.pr), "--scope", a.scope, "--unit", a.unit, "--driver", "--method", "merge",
+                      *(["--quick-fix"] if a.quick_fix else [])], timeout=600)
     m = re.search(r"^next: (\w+)(?: — (.*))?$", out, re.M)
     return (m.group(1), m.group(2) or "eligible") if m else (None, (err or out).strip()[-200:])
 
@@ -230,6 +231,7 @@ def main(argv):
             p.add_argument("--scope", required=True)
             p.add_argument("--unit", required=True)
             p.add_argument("--timeout", type=float, default=120)
+            p.add_argument("--quick-fix", action="store_true", help="the PR has no scope: driver-merge.py --quick-fix")
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:

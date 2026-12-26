@@ -106,6 +106,12 @@ CASES = [
                      (".github/CODEOWNERS", "CODEOWNERS"), (".circleci/config.yml", ".circleci/"),
                      (".gitlab-ci.yml", ".gitlab-ci.yml"), ("Jenkinsfile", "Jenkinsfile"),
                      ("buildspec-dev.yml", "buildspec*.yml")]],
+    # --quick-fix: no scope, so no finish table for the gate to read; the review half still holds
+    ("quick fix merges on review alone", {"quick": True, "gate": (1, {"verdict": "blocked"})}, 0,
+     {"merged": True, "says": "verify gate n/a"}),
+    ("quick fix still needs SHIP", {"quick": True, "verdict": "DO NOT SHIP"}, 1, {"merged": False}),
+    ("quick fix refused where a finish table exists", {"quick": True, "finish_table": True}, 1,
+     {"merged": False, "says": "--quick-fix refused"}),
     ("degraded review merges, flagged", {"reviewer": "claude-lean subscription"}, 0,
      {"merged": True, "event": "degraded review: claude-lean"}),
     ("no reviewer is no review", {"reviewer": "none codex down"}, 1, {"merged": False}),
@@ -387,6 +393,9 @@ class DriverMergeTest(unittest.TestCase):
             head = commit(repo, o["after_review"], "z\n", "later")
         scope = os.path.join(root, "scope")
         os.makedirs(os.path.join(scope, "artifacts"))
+        if o.get("finish_table"):
+            with open(os.path.join(scope, "finish-conditions.md"), "w") as f:
+                f.write("| check_id |\n")
         rv = {"record": "review", "reviewer": o.get("reviewer", "codex sol"), "verdict": o.get("verdict", "SHIP")}
         recs = ([dict(rv, review_id="10.3-r1", verdict="SHIP AFTER BLOCKING", range={name: f"{rbase}..{mid}"},
                       shas={"base": rbase, "head": mid})] if o.get("split_review") else []) + \
@@ -555,6 +564,8 @@ class DriverMergeTest(unittest.TestCase):
             argv += ["--method", o.get("method", "merge")]
         if o.get("handoff"):
             argv.append("--handoff")
+        if o.get("quick"):
+            argv.append("--quick-fix")
         out = io.StringIO()
         real_sh, gates = dm.sh, []
         app_dir = os.path.join(repo + "-app")  # absent: the App config is missing unless the case installs it

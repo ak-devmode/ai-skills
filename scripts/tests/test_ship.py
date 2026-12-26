@@ -26,7 +26,7 @@ ship = load("ship.py")
 sl = ship.sl  # the ship_lib ship.py imported: one Stop class for engine and tests
 Stop = sl.Stop
 
-LINE = re.compile(r"^(develop|staging|main) [\w-]+ #\d+ (pick|ci|rerun|update|approve|merge|cd|deploy|backmerge|downpick|script) "
+LINE = re.compile(r"^(develop|staging|main) [\w-]+ #\d+ (pick|ci|rerun|update|approve|merge|cd|deploy|backmerge|downpick|script|after) "
                   r"(ok|fail|n/a)$")
 
 
@@ -485,7 +485,22 @@ class Picks(Fixture):
         self.resolved_pr()
         self.answer = "yes"
         self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        self.assertEqual(len(self.asked), 1, "the trial pick already told him")
         self.assertIn("picked commit by commit, merge resolution not carried: svc #2", self.asked[0])
+
+    def test_a_pick_own_the_prompt_did_not_name_is_asked_again(self):
+        self.resolved_pr()
+        real = ship.make_plan
+
+        def blind(*a, **k):
+            plan = real(*a, **k)
+            plan["own"] = set()
+            return plan
+        with mock.patch.object(ship, "make_plan", blind):
+            self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        self.assertNotIn("commit by commit", self.asked[0])
+        self.assertEqual(len(self.asked), 2)
+        self.assertIn("commit by commit, merge resolution not carried: svc #2", self.asked[1])
 
     def test_own_commits_that_conflict_too_stop_and_leave_nothing(self):
         self.resolved_pr(("a.txt", "line 5 rider + pr2\n", "line 5 final\n"))
@@ -1190,13 +1205,52 @@ class ProdGate(Fixture):
         self.answer = None
         self.assertEqual(self.run_to("main", "s1"), 1)
         self.assertIn("needs Alex's yes on the engine's TTY", self.stop())
-        self.assertNotIn("main", [b for _, b, _ in self.gh.merges])
-        self.assertIn("staging", [b for _, b, _ in self.gh.merges])
+        self.assertEqual(self.gh.merges, [], "no yes, nothing written: not even staging")
 
     def test_prod_gate_refuses_a_no(self):
         self.answer = "no"
         self.assertEqual(self.run_to("main", "s1"), 1)
         self.assertIn("prod merge declined", self.stop())
+        self.assertEqual(self.gh.merges, [])
+
+    def test_prod_yes_is_asked_once_before_the_first_merge(self):
+        seen = []
+        self.gh.before_merge = lambda slug, n: seen.append(len(self.asked))
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        self.assertEqual(len(self.asked), 1)
+        self.assertTrue(seen and all(x == 1 for x in seen), seen)
+
+    def test_a_staging_run_never_asks(self):
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertEqual(self.asked, [])
+
+    def after_script(self, rc):
+        log, path = os.path.join(self.tmp.name, "after.log"), os.path.join(self.tmp.name, "after.sh")
+        with open(path, "w") as fh:
+            fh.write(f"#!/bin/sh\necho \"$@\" >> {log}\nexit {rc}\n")
+        os.chmod(path, 0o755)
+        with open(self.cfg, "a") as fh:
+            fh.write(f'\n[after.main]\nscript = "{path}"\n')
+        return log, path
+
+    def test_after_script_runs_once_main_is_done_and_is_named_in_the_prompt(self):
+        log, path = self.after_script(0)
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        with open(log) as fh:
+            self.assertEqual(fh.read(), "svc\n")
+        self.assertIn(f"then runs {path}", self.asked[0])
+        self.assertIn("main svc #0 after ok", self.out)
+
+    def test_after_script_is_not_run_by_a_staging_run(self):
+        log, _ = self.after_script(0)
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertFalse(os.path.exists(log))
+
+    def test_a_failing_after_script_stops(self):
+        self.after_script(3)
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        self.assertIn("exited 3", self.stop())
+        self.assertIn("main", [b for _, b, _ in self.gh.merges])
 
     def test_prod_gate_refuses_after_intent_changed(self):
         def grow(slug, base, n):
@@ -1208,7 +1262,8 @@ class ProdGate(Fixture):
         self.gh.on_merge = grow
         self.assertEqual(self.run_to("main", "s1"), 1)
         self.assertIn("intent (scopes, PRs, repos, migrations) changed", self.stop())
-        self.assertEqual(self.asked, [])
+        self.assertEqual(len(self.asked), 1)
+        self.assertNotIn("main", [b for _, b, _ in self.gh.merges])
 
     def test_prod_gate_rechecks_intent_after_the_yes(self):  # verify 11.1 prod-gate-token
         def ask(prompt):  # the block grows while the confirmation waits on the TTY
@@ -1360,11 +1415,18 @@ class LocksFreedOnStop(Fixture):
         """The run holding any lock of `repo`, whatever the level."""
         return next((info["run"] for _, info in sl.lock_list(sl.Git(self.src[repo])).values()), None)
 
+    def stop_at_main(self):
+        """STOP inside the first main merge: past the `yes`, main's locks held."""
+        def refuse(slug, n):
+            if self.gh.prs[(slug, n)]["baseRefName"] == "main":
+                self.gh.before_merge = None
+                raise ship.Stop("main merge refused by the test")
+        self.gh.before_merge = refuse
+
     def stopped(self):
-        self.answer = "no"
+        self.stop_at_main()
         self.assertEqual(self.run_to("main", "s1"), 1)
-        self.assertIn("prod merge declined", self.stop())
-        self.answer = "yes"
+        self.assertIn("main merge refused by the test", self.stop())
         return next(ln.split()[1] for ln in self.out if ln.startswith("run "))
 
     def test_stop_frees_the_repo_for_another_run_and_resume_finishes(self):
@@ -1420,7 +1482,7 @@ class LocksFreedOnStop(Fixture):
             if len(hits) == 1:
                 raise SystemExit(143)
             return real(g, lv, oid)
-        self.answer = "no"
+        self.stop_at_main()
         with mock.patch.object(sl, "lock_release", release), self.assertRaises(SystemExit):
             self.run_to("main", "s1")
         self.assertTrue(hits)
@@ -1429,9 +1491,9 @@ class LocksFreedOnStop(Fixture):
     def test_a_lock_that_will_not_release_is_named_beside_the_stop_reason(self):
         real = sl.lock_release
         with mock.patch.object(sl, "lock_release", lambda g, lv, oid: lv != "main" and real(g, lv, oid)):
-            self.answer = "no"
+            self.stop_at_main()
             self.assertEqual(self.run_to("main", "s1"), 1)
-        self.assertIn("prod merge declined", self.stop())
+        self.assertIn("main merge refused by the test", self.stop())
         self.assertIn(f"ship.py unlock --config {self.cfg} --force gw/main", self.stop())
 
 
@@ -2107,8 +2169,12 @@ class FailClosed(Clocked):
         self.answer = None
         self.assertEqual(self.run_to("main", "s1"), 1)
         self.assertIn("needs Alex's yes", self.stop())
+        self.assertFalse(os.path.exists(marker), "no yes, no script: not even staging's")
         # promote-chatwoot.sh takes `--to <level>`; develop has no script leg (11.1-dfix 1)
-        self.assertEqual(open(marker).read().split(), ["--to", "staging"])
+        self.answer = "yes"
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        with open(marker) as fh:
+            self.assertEqual(fh.read().split(), ["--to", "staging", "--to", "main"])
 
     def test_kept_edits_failure_stops_containment_and_landed(self):  # r1-06
         w = self.repo("svc")

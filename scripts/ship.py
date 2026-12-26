@@ -13,8 +13,10 @@ wait on the gating checks ship.toml names (D52; a known flake reruns <= 2), merg
 commit (never `--admin`: a review-only bot identity approves, D64), prove the deploy on the
 serving colour (D45/D58), then converge every downward edge top-down with `merge -X ours`
 heals whose hotfix edits must survive on the result tree (D37/D54/D55); a hotfix `-X ours`
-would drop is first cherry-picked down in its own PR (`downpick`). A main merge needs
-Alex's `yes` on this process's TTY for the plan's intent hash (D42). A lock commit at
+would drop is first cherry-picked down in its own PR (`downpick`). A run to main asks Alex's
+`yes` on this process's TTY for the plan's intent hash (D42) ONCE, before it writes anything, so
+nothing waits on a person mid-run; every main merge re-checks that hash and refuses a changed one.
+`[after.<level>] script` in ship.toml runs once a level is proven, given the repos it moved. A lock commit at
 refs/ship/locks/<level> in a repo (D59) is held only while the run writes that level there: its
 picks' merge, that merge's deploy proof, or a heal into it. So two runs on one repo pipeline. A
 STOP or any other exit releases what is held, and `resume` takes it again. A level another live
@@ -30,7 +32,7 @@ Usage:
   ship.py prblock add|set|show PROGRESS.md [--repo R --pr N --unit U --title T | --level L --value V]
   ship.py unlock --config FILE --force [REPO | REPO/LEVEL ...]
 Output: run prints one line per step: `<env> <repo> #<pr> <step> ok|fail|n/a` (step: pick, ci,
-  rerun, update, merge, cd, deploy, backmerge, downpick, script), or `<env> <repo> wait <run>` once
+  rerun, update, merge, cd, deploy, backmerge, downpick, script, after), or `<env> <repo> wait <run>` once
   when a level's lock is held by that run, then `DONE <run>` or
   `STOP <run>: <reason> — then: ship.py resume <run>`.
 Exit:   0 done / plan ok · 1 STOP · 2 usage
@@ -72,7 +74,7 @@ GREEN = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 PENDING = {"PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING", "REQUESTED", ""}
 DEFAULTS = {"ladder": ["develop", "staging", "main"], "flake_signatures": [], "report_checks": [], "tiers": [],
             "plans": "plans", "lock_hours": 12, "lock_wait_minutes": 180, "poll_seconds": 30, "max_wait_minutes": 90,
-            "push_timeout": 120, "envs": {}, "go_module_prefix": "", "repos": {}, "deploy": {}, "reviewer": {}}
+            "push_timeout": 120, "envs": {}, "after": {}, "go_module_prefix": "", "repos": {}, "deploy": {}, "reviewer": {}}
 HEADER = ("# ship.toml — /ship config (scope 11). Written by `ship.py init`; hand edits survive:\n"
           "# init adds what the live repos show and never removes a gate or a tier (D43).\n")
 
@@ -302,9 +304,12 @@ class Engine:
             if self.plan["hash"] != self.spec["hash"]:
                 raise Stop("intent (scopes, PRs, repos, migrations) changed since the plan — re-plan with ship.py plan")
             levels = self.cfg["ladder"][1:self.cfg["ladder"].index(self.spec["to"]) + 1]
+            if self.spec["to"] == self.cfg["ladder"][-1]:
+                self.prod_gate()  # first, while Alex is here: the rest of the run is unattended
             for lv in levels:
                 self.level(lv)
                 self.publish(lv)
+                self.after(lv)
             self.converge()
             self.release()
             if self.locks:  # 11.1-r1-14
@@ -689,15 +694,18 @@ class Engine:
         return self.wait(("approve", lv, repo, n, head), f"{repo} #{n} review approval")
 
     def prod_gate(self):
-        """D42: Alex's `yes` on this process's TTY for exactly the plan's intent."""
+        """D42: Alex's `yes` on this process's TTY for exactly the plan's intent. Asked again only
+        when a real pick went commit by commit and the trial pick he was shown did not."""
         cur = make_intent_hash(self.cfg, self.gh, self.spec["scopes"], self.git, self.spec)
         if cur != self.spec["hash"]:
             raise Stop("intent (scopes, PRs, repos, migrations) changed since the plan — prod merge refused; re-plan")
-        if getattr(self, "_prod_yes", None) == cur:  # in-process only: no file can stand in (11.1-r1-28)
-            return
+        own = self.plan["own"] | {" ".join(k.split()[1:3]) for k in self.seen if " pick-own ok@" in k}
+        if getattr(self, "_prod_yes", None) == cur and own <= self._prod_own:  # in-process only: no file
+            return  # can stand in (11.1-r1-28)
         summary = ", ".join(f"{r} {sorted(p)}" for r, p in sorted(self.plan["intent"]["prs"].items()))
-        own = sorted({" ".join(k.split()[1:3]) for k in self.seen if " pick-own ok@" in k})
-        summary += f"; picked commit by commit, merge resolution not carried: {', '.join(own)}" if own else ""
+        summary += f"; picked commit by commit, merge resolution not carried: {', '.join(sorted(own))}" if own else ""
+        then = (self.cfg["after"].get(self.cfg["ladder"][-1]) or {}).get("script")
+        summary += f"; then runs {then}" if then else ""
         ans = self.ask(f"PROD {self.cfg['ladder'][-1]}: scopes {', '.join(self.spec['scopes'])}; PRs {summary}; "
                        f"migrations {self.plan['intent']['migrations'] or 'none'}; intent {cur[:12]}. Type yes: ")
         if ans is None:
@@ -705,8 +713,29 @@ class Engine:
         if ans.strip() != "yes":
             raise Stop("prod merge declined")
         self.intent_still(cur)  # the block can change while the prompt waits on the TTY
-        self._prod_yes = cur
+        self._prod_yes, self._prod_own = cur, own
         self.journal(event="prod-confirm", hash=cur)
+
+    def after(self, lv):
+        """`[after.<lv>] script`: what follows a proven level outside the ladder (Kalpa: the Padma
+        footprint). Called as `<script> <repo>...`; it must be safe to repeat, since a resume after
+        a failure runs it again. Its success is journalled, so a later resume does not."""
+        script = (self.cfg["after"].get(lv) or {}).get("script")
+        repos = [r for r in self.repos() if lv in self.rc(r)["levels"]]
+        if not script or not repos:
+            return
+        env = self.cfg["envs"].get(lv, lv)
+        if all(f"{env} {r} #0 after ok@{lv}" in self.seen for r in repos):
+            return
+        if lv == self.cfg["ladder"][-1]:
+            self.prod_gate()
+        path = os.path.join(self.cfg["_docs"], os.path.expanduser(script))
+        rc, out, err = sl.sh([path, *repos], timeout=7200)
+        self.journal(event="after", level=lv, rc=rc, out=sl.clip(out, -4000), err=sl.clip(err, -2000))
+        for r in repos:
+            self.emit(lv, r, 0, "after", "ok" if rc == 0 else "fail", ref=lv)
+        if rc:
+            raise Stop(f"{lv} is done, but its after script {script} exited {rc}: {sl.clip(err or out, -300)}")
 
     def intent_still(self, want):
         """Re-observe and re-hash the intent; anything but `want` refuses the prod mutation."""
@@ -1316,7 +1345,8 @@ def make_plan(cfg, gh, spec, rows, gitf, out=None):
         units.get(r, []).sort(key=lambda u: -pos[u["merge"]])
     check_tiers(cfg, repos, gitf)
     intent = intent_of(rows, sorted(migrations))
-    plan = {"units": units, "pending": pending, "intent": intent, "hash": sl.intent_hash(intent), "repos": repos}
+    plan = {"units": units, "pending": pending, "intent": intent, "hash": sl.intent_hash(intent), "repos": repos,
+            "own": set()}  # "<repo> #<pr>" whose trial pick took its own commits (pick_own)
     levels = cfg["ladder"][1:cfg["ladder"].index(spec["to"]) + 1]
     for r in repos:
         for lv in (x for x in levels if x in cfg["repos"][r]["levels"]):  # a repo may lack a level (11.1-r2-08)
@@ -1342,7 +1372,8 @@ def make_plan(cfg, gh, spec, rows, gitf, out=None):
                 f"  landed {' '.join('#' + str(u['pr']) for u in units.get(r, []) if u not in todo) or '-'}")
             with scratch(g, f"origin/{lv}") as s:
                 for u in todo:
-                    pick(s, u, cfg, plan)
+                    if pick(s, u, cfg, plan) == "own":
+                        plan["own"].add(f"{r} #{u['pr']}")
             go_closure(cfg, r, lv, todo, units, gitf)
     return plan
 

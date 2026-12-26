@@ -28,7 +28,7 @@ without asking anyone or reading back through the chat.
 
 2.1 **Get the names.** Take the members from the command or the pasted note. If a name matches more than one member, ask which one before reading anything.
 
-2.2 **Read the sources** for each member with `get_handover_sources`: chat (including private notes), member record, open Desk tickets. If that tool is not available, say so, and ask the sender to paste the chat and any ticket details. Never fill the gap from memory.
+2.2 **Read the sources** for each member with `get_handover_sources`: chat (including private notes), member record, open Desk tickets. Read **PROBLEMS** first: a source listed there was not read, or only in part. Tell the sender which one, and write "unknown", never "none", for anything it would have shown. If that tool is not available, say so, and ask the sender to paste the chat and any ticket details. Never fill the gap from memory.
 
 2.3 **Work out who the patient is.** The person chatting is often not the patient (a daughter writing for her father, a husband for his wife). Name both.
 
@@ -42,7 +42,7 @@ without asking anyone or reading back through the chat.
 
 2.8 **Write the handover** (section 7) and show it. Change what the sender asks for.
 
-2.9 **Save it only after the sender says yes**, with `save_handover`: one private note on each member's chat. Give the sender the finished text so they can paste it into the Case Coordination WhatsApp group. If the tool is not available, say it is NOT saved and give the text to copy.
+2.9 **Save it only after the sender says yes**, with `save_handover`: one private note on each member's chat. Pass the `member_ref`, `people_key` and `chat_id` you were given. If the household has more than one chat, use the one where the case is being discussed, and ask if that is not clear. Leave out the heading: the tool adds it. Then give the sender the finished text it returns, so they can paste it into the Case Coordination WhatsApp group. Only say "saved" if the tool says SAVED or ALREADY SAVED. If the tool is not available, say it is NOT saved and give the text to copy.
 
 ## 3. The seven boxes
 
@@ -128,6 +128,20 @@ In Indonesian use: Situasi, Berikutnya, Menunggu, Sudah disampaikan, Kata RS, Kl
 
 7.5 If you see "Patient-1" or similar in the sources, keep it exactly as written. The system puts the real name back when it saves. If you were given real names, use them.
 
-## 8. Emergencies
+## 8. End of shift
+
+Use this when the sender types "/pha-handover end of shift", "selesai shift" or similar.
+
+8.1 Call `list_shift_chats`. It shows chats active this shift, and quiet ones that are still open or snoozed.
+
+8.2 Suggest which members need a handover: anything open, promised or waiting, and anything due before the receiver's shift ends, **even if its chat was quiet today**. Show the list in one message with a few words each. Ask the sender what to add or drop, and who receives it.
+
+8.3 Then follow section 2 for the members they confirm. Put all questions in one message, grouped by member, conflicts first.
+
+8.4 A chat with someone who is not a member cannot be saved with the tool. Name it and let the sender write that note.
+
+8.5 When the handovers are saved, show the email rows: member, one-line situation, next action, who, by when. Earliest first, no links. After the sender says yes, send it once with `send_shift_summary`. It goes to the receiver, with Alex and Dr. Gita copied. Nothing is sent on a timer: if this step is skipped, there is no email.
+
+## 9. Emergencies
 
 If the sources show a possible emergency that nobody has acted on (chest pain, stroke signs, severe breathing trouble, uncontrolled bleeding, thoughts of suicide, a limb that is cold, pale and newly painful or weak), stop and tell the sender first, before any questions. A handover is not the way to pass on an emergency: someone has to be called.

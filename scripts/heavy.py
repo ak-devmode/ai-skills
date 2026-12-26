@@ -245,9 +245,10 @@ class Systemd(Group):
         for name, mb in ((parent, lim["total_mb"]), (self.slice(), lim["memory_mb"])):
             if sh("systemctl", "is-active", name, check=False) != "active":
                 sh("sudo", "-n", "busctl", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
-                   "StartTransientUnit", "ssa(sv)a(sa(sv))", name, "fail", "2", "MemoryMax", "t", str(mb << 20), "MemorySwapMax", "t", "0", "0")
+                   "StartTransientUnit", "ssa(sv)a(sa(sv))", name, "fail", "3", "MemoryMax", "t", str(mb << 20), "MemorySwapMax", "t", "0",
+                   "CPUWeight", "t", "20" if name == parent else "100", "0")          # the machine's other work (weight 100) goes first
             elif name == parent:
-                sh("sudo", "-n", "systemctl", "set-property", "--runtime", name, f"MemoryMax={mb << 20}")
+                sh("sudo", "-n", "systemctl", "set-property", "--runtime", name, f"MemoryMax={mb << 20}", "CPUWeight=20")
         until = time.time() + 10
         while not os.path.exists(f"{self.group}/memory.oom.group"):
             if time.time() > until:

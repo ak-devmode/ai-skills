@@ -10,6 +10,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -49,11 +50,14 @@ def secrets_in(path):
 
 
 def trees(path, leave=()):
-    """(working-tree hash, staged hash) without touching the real index."""
-    staged = git(path, "write-tree")
-    tmp = os.path.join(git(path, "rev-parse", "--absolute-git-dir"), f"port-index-{os.getpid()}")
+    """(working-tree hash, staged hash) without touching the real index, or its lock: other git commands may be running."""
+    real = os.path.join(git(path, "rev-parse", "--absolute-git-dir"), "index")
+    tmp = f"{os.path.dirname(real)}/port-index-{os.getpid()}"
     env = {"GIT_INDEX_FILE": tmp}
     try:
+        if os.path.exists(real):
+            shutil.copyfile(real, tmp)
+        staged = git(path, "write-tree", env=env)
         git(path, "read-tree", staged, env=env)
         git(path, "add", "-A", env=env)
         for f in leave:
@@ -142,4 +146,5 @@ def move_refs(src, dst, repo, ref):
         cmd = ["git", "-C", repo["to_main"], "fetch", "-q", "--no-tags", src.url(repo["path"]), f"+{ref}/*:{ref}/*"]
     p = subprocess.run(cmd, capture_output=True, text=True)
     if p.returncode:
-        raise Stop(f"{repo['path']}: sending commits failed: {p.stderr.strip()[:300]}")
+        cut = re.search(r"Could not read from remote|disconnect|hung up|Broken pipe|early EOF|Connection ", p.stderr)
+        raise (Unreachable if cut else Stop)(f"{repo['path']}: sending commits failed: {p.stderr.strip()[:300]}")

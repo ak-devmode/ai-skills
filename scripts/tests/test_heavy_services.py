@@ -1,0 +1,134 @@
+"""heavy.py's containers: each run gets its own Postgres and RabbitMQ, and none outlives it.
+
+Approach: real Docker, through _heavy.py's fake second machine. On a Linux machine with systemd and
+password-less sudo the same tests run under the real limit, and Limits forces it to act.
+"""
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import unittest
+
+from _heavy import Case, heavy
+
+PG = "16-alpine"
+DOCKER = shutil.which("docker") and subprocess.run(["docker", "info"], capture_output=True).returncode == 0
+SYSTEMD = sys.platform == "linux" and subprocess.run(["sudo", "-n", "systemctl", "--version"], capture_output=True).returncode == 0
+
+
+class WithDocker(Case):
+    isolation, memory, total = "systemd" if SYSTEMD else "none", 1500, 3000
+
+    def left(self, jid=None):
+        """Containers of this test's jobs that still exist."""
+        os.environ["HEAVY_STATE"] = self.box + "/state"
+        self.addCleanup(os.environ.pop, "HEAVY_STATE", None)
+        return heavy.containers(f"heavy.root={heavy.label_root()}", *([f"heavy.job={jid}"] if jid else []))
+
+    def clean(self):
+        for cid in self.left():
+            subprocess.run(["docker", "rm", "-fv", cid], capture_output=True)
+        if SYSTEMD:
+            subprocess.run(["sudo", "-n", "systemctl", "stop", heavy.family() + ".slice"], capture_output=True)
+        super().clean()
+
+
+@unittest.skipUnless(DOCKER, "needs Docker")
+class Services(WithDocker):
+    def test_own_servers_for_two_runs_at_once_and_gone_after_pass_and_fail(self):
+        sql = "docker run --rm --network host postgres:%s psql \"$R_DSN\" -Atc" % PG
+        if sys.platform == "darwin":                                   # its containers cannot reach the Mac's 127.0.0.1
+            sql = "true"
+        ps = [self.start("--db", PG, "--mq", "--", f'test "$R_DSN" = "$TEST_PG_DSN" && echo "$TEST_RABBITMQ_URL $R_DSN"; {sql} "select 1"; exit {n}') for n in (0, 3)]
+        got = [p.communicate(timeout=200) for p in ps]
+        self.assertEqual([p.returncode for p in ps], [0, 3], got)
+        urls = [g[0].split()[:2] for g in got]
+        self.assertEqual(len({u for pair in urls for u in pair}), 4, urls)
+        self.assertTrue(urls[0][0].startswith("amqp://guest:guest@127.0.0.1:") and urls[0][1].startswith("postgres://postgres:postgres@127.0.0.1:"))
+        self.assertEqual(self.left(), [])
+
+    def test_containers_the_job_starts_itself_are_its_own_and_go_with_it(self):
+        api = ("import http.client,json,os,socket\n"
+               "c=http.client.HTTPConnection('d'); c.sock=socket.socket(socket.AF_UNIX); c.sock.connect(os.environ['DOCKER_HOST'][7:])\n"
+               "c.putrequest('POST','/containers/create'); c.putheader('Transfer-Encoding','chunked'); c.putheader('Content-Type','application/json'); c.endheaders()\n"
+               f"b=json.dumps({{'Image':'postgres:{PG}','Cmd':['sleep','600'],'Labels':{{'mine':'1'}}}}).encode()\n"
+               "c.send(b'%x\\r\\n'%len(b)+b+b'\\r\\n0\\r\\n\\r\\n'); print(json.load(c.getresponse())['Id'])\n")
+        self.put("api.py", api)                                        # as testcontainers does: no docker command involved
+        code, out, err = self.run_("--", f"python3 api.py; docker run -d postgres:{PG} sleep 600; echo hi | docker run -i --rm postgres:{PG} cat; "
+                                   "docker ps -aq --no-trunc --filter label=heavy.job=$HEAVY_JOB; sleep 1")
+        lines = out.split()
+        self.assertEqual((code, lines[2]), (0, "hi"), out + err)
+        self.assertEqual(sorted(lines[:2]), sorted(lines[3:]))
+        self.assertEqual(self.left(), [])
+
+    def test_killed_with_a_database(self):
+        p = self.start("--db", PG, "--", "sleep 600")
+        jid = self.running(0)["id"]
+        self.assertEqual(len(self.left(jid)), 1)
+        self.assertIn("stopped: cancelled", self.run_("cancel", jid)[1])
+        p.communicate()
+        self.assertEqual((p.returncode, self.left()), (75, []))
+
+    def test_killed_supervisor_with_a_database(self):
+        p = self.start("--db", PG, "--", "sleep 600")
+        jid = self.running(0)["id"]
+        self.kill_supervisor(jid)
+        self.assertIn("stopped: cancelled", self.run_("cancel", jid)[1])
+        p.communicate()
+        self.assertEqual((p.returncode, self.left()), (75, []))
+
+    def test_one_that_appears_after_the_clean_up_goes_before_the_next_job(self):
+        self.run_("--", "true")
+        done = self.state(0, "done")
+        os.environ["HEAVY_STATE"] = self.box + "/state"
+        subprocess.run(["docker", "run", "-d", "--label", f"heavy.root={heavy.label_root()}", "--label", f"heavy.job={done['id']}", f"postgres:{PG}", "sleep", "600"],
+                       check=True, capture_output=True)
+        self.assertEqual(len(self.left()), 1)
+        self.assertEqual(self.run_("--", "docker ps -q --filter label=heavy.job=" + done["id"])[:2], (0, ""))
+
+    def test_a_server_that_does_not_start_is_a_queue_failure(self):
+        code, _, err = self.run_("--db", "no-such-version", "--", "touch " + self.t + "/ran")
+        self.assertEqual((code, os.path.exists(self.t + "/ran"), self.left()), (75, False, []))
+        self.assertIn("THE QUEUE FAILED", err)
+
+    def test_without_config_the_server_still_comes_and_goes(self):
+        none = {"HEAVY_CONFIG": self.t + "/none"}
+        code, out, _ = self.run_("--db", PG, "--", "echo $TEST_PG_DSN; exit 4", **none)
+        self.assertEqual((code, out[:11]), (4, "postgres://"))
+        p = self.start("--db", PG, "--", f"touch {self.t}/up; sleep 600", **none)
+        self.until(lambda: os.path.exists(self.t + "/up"), 60)
+        mine = lambda: heavy.containers("heavy.root=direct", f"heavy.job=direct-{p.pid}")
+        self.assertEqual(len(mine()), 1)
+        p.send_signal(signal.SIGTERM)
+        p.communicate(timeout=30)
+        self.assertEqual(mine(), [])
+
+
+@unittest.skipUnless(DOCKER and SYSTEMD, "the memory limit needs Linux with systemd and sudo")
+class Limits(WithDocker):
+    memory, total = 300, 600
+    EAT = "python3 -c 'import time; x=bytearray(%d<<20); time.sleep(3)'"
+
+    def test_the_limit_stops_the_job_and_its_database_together(self):
+        code, _, err = self.run_("--db", PG, "--", self.EAT % 400)
+        self.assertEqual(code, 75)
+        self.assertIn("stopped at the memory limit of 300 MB", err)
+        self.assertEqual(self.left(), [])
+        code, _, err = self.run_("--", self.EAT % 100)                 # the next job is not affected
+        self.assertEqual(code, 0)
+        self.assertGreaterEqual(self.records()[1]["peak_mb"], 100)
+
+    def test_a_container_of_the_job_counts_against_its_limit(self):
+        code, _, err = self.run_("--", f"docker run --rm --tmpfs /x:size=600m postgres:{PG} sh -c 'head -c 400000000 /dev/zero > /x/f; sleep 3'")
+        self.assertEqual(code, 75, err)
+        self.assertIn("memory limit", err)
+
+    def test_children_that_detach_end_with_the_job(self):
+        self.assertEqual(self.run_("--", "setsid nohup sleep 6543 >/dev/null 2>&1 & sleep 0.5")[0], 0)
+        self.assertEqual(subprocess.run(["pgrep", "-f", "sleep 6543"], capture_output=True).stdout, b"")
+
+
+if __name__ == "__main__":
+    unittest.main()

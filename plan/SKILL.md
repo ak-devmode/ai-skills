@@ -446,7 +446,7 @@ Then proceed to the next task — keep going until you hit a HUMAN task, a CHECK
 seconds, and every test that needs Postgres or RabbitMQ.
 
 ```bash
-~/Projects/ai-skills/scripts/heavy.py [--db 17] [--mq] [--bring PATH] -- <command>   # --help for the rest
+~/Projects/ai-skills/scripts/heavy.py [--db 16] [--mq] [--bring PATH] -- <command>   # --help for the rest
 ```
 
 - It runs the command on another machine with this folder's exact files, uncommitted edits

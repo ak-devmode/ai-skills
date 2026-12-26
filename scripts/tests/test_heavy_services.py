@@ -120,6 +120,12 @@ class Limits(WithDocker):
         self.assertEqual(code, 0)
         self.assertGreaterEqual(self.records()[1]["peak_mb"], 100)
 
+    def test_the_limit_for_all_jobs_together_is_named(self):
+        self.put(self.t + "/heavy.toml", self.text(self.t + "/heavy.toml").replace("total_mb = 600", "total_mb = 200"))
+        code, _, err = self.run_("--", self.EAT % 250)
+        self.assertEqual(code, 75)
+        self.assertIn("the limit of 200 MB for all jobs together", err)
+
     def test_a_container_of_the_job_counts_against_its_limit(self):
         code, _, err = self.run_("--", f"docker run --rm --tmpfs /x:size=600m postgres:{PG} sh -c 'head -c 400000000 /dev/zero > /x/f; sleep 3'")
         self.assertEqual(code, 75, err)

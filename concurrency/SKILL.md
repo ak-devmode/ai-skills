@@ -256,7 +256,7 @@ Per partition, in this order (syntax authority: `herdr --skill`):
    report."
    Every brief whose lane tests, builds or lints also carries: "Run anything over 30 seconds, and
    every test that needs Postgres or RabbitMQ, through `~/Projects/ai-skills/scripts/heavy.py
-   [--db 17] [--mq] -- <command>`. Start no test containers yourself. Exit 75 is the queue
+   [--db 16] [--mq] -- <command>`. Start no test containers yourself. Exit 75 is the queue
    failing, not a test result. If your call times out, run the same command again to rejoin the
    job." The full rule is `/plan` §6.3.1.
    A brief never contains the driver registration (`dispatch-log.py --status driver`) or

@@ -20,7 +20,7 @@ Usage:
   heavy.py [--db VERSION] [--mq] [--bring PATH]... [--history] [--timeout MIN] [--here] -- COMMAND...
   heavy.py status | result ID [--json] | cancel ID
 
-  --db 17       a throwaway Postgres 17 for this run, in the variables the repo's tests read
+  --db 16       a throwaway Postgres 16 for this run, in the variables the repo's tests read
   --mq          a throwaway RabbitMQ, likewise
   --bring PATH  copy this file or folder back afterwards
   --history     send git history too (default: files only)
@@ -64,7 +64,7 @@ POLL = 0.3
 FINAL = ("done", "failed", "stopped", "lost")
 HOLDS_SLOT = ("starting", "running")
 DB_VARS, MQ_VARS = ["TEST_PG_DSN"], ["TEST_RABBITMQ_URL"]      # every repo; the config adds more per repo
-MQ_IMAGE = "rabbitmq:4-alpine"
+MQ_IMAGE = "rabbitmq:3.13-alpine"                              # CI's and production's major: 4 counts redeliveries differently
 
 
 def say(text):
@@ -216,7 +216,8 @@ class Group:
         return 0                                                       # _exec reports its largest process
 
     def out_of_memory(self):
-        return False
+        """Which limit stopped the job, or None."""
+        return None
 
     def close(self):
         pass
@@ -279,7 +280,11 @@ class Systemd(Group):
         return (int(s.get("anon", 0)) + int(s.get("shmem", 0))) >> 20
 
     def out_of_memory(self):
-        return int(self.stat("memory.events").get("oom_kill", 0)) > 0
+        seen, lim = self.stat("memory.events"), self.job["limits"]
+        if not int(seen.get("oom_kill", 0)):
+            return None
+        return f"the memory limit of {lim['memory_mb']} MB" if int(seen.get("oom", 0)) else \
+            f"the limit of {lim['total_mb']} MB for all jobs together; try again when fewer run"
 
     def close(self):
         sh("sudo", "-n", "systemctl", "stop", self.slice(), check=False)
@@ -407,11 +412,11 @@ def answers(port, hello):
     return False
 
 
-def service(image, env, port, hello, labels, parent):
+def service(image, env, port, hello, labels, parent, *args):
     """Start a throwaway server and return its port once it answers."""
     cid = sh("docker", "run", "-d", *(x for k, v in labels.items() for x in ("--label", f"{k}={v}")),
              *(("--cgroup-parent", parent) if parent else ()), *(x for e in env for x in ("-e", e)),
-             "-p", f"127.0.0.1::{port}", image, timeout=600).splitlines()[-1]
+             "-p", f"127.0.0.1::{port}", image, *args, timeout=600).splitlines()[-1]
     until = time.time() + 120
     while time.time() < until:
         where = sh("docker", "port", cid, f"{port}/tcp", check=False)
@@ -428,7 +433,8 @@ def services(want, labels, parent):
     env = {}
     if want.get("db"):
         port = service(f"postgres:{want['db']}", ["POSTGRES_PASSWORD=postgres", "POSTGRES_DB=test"], 5432,
-                       b"\x00\x00\x00\x08\x04\xd2\x16\x2f", labels, parent)                  # "do you speak TLS?"
+                       b"\x00\x00\x00\x08\x04\xd2\x16\x2f", labels, parent,                 # "do you speak TLS?"
+                       "-c", "fsync=off", "-c", "full_page_writes=off", "-c", "synchronous_commit=off")       # it need not survive a crash
         env.update({v: f"postgres://postgres:postgres@127.0.0.1:{port}/test?sslmode=disable" for v in want["db_vars"]})
     if want.get("mq"):
         port = service(MQ_IMAGE, [], 5672, b"AMQP\x00\x00\x09\x01", labels, parent)
@@ -457,7 +463,7 @@ def finish(job, state, reason="", code=None):
         state, reason, code = "done", "", done["code"]
         job["peak_mb"] = max(job.get("peak_mb", 0), done["peak_mb"])
     elif iso.out_of_memory():
-        state, reason = "failed", f"stopped at the memory limit of {job['limits']['memory_mb']} MB"
+        state, reason = "failed", f"stopped at {iso.out_of_memory()}"
     if job.get("docker"):
         remove_containers(job["id"])
     iso.close()
@@ -1174,7 +1180,7 @@ def main(argv):
         if not a.command:
             ap.error("no command: heavy.py [options] -- COMMAND")
         if a.db and not re.fullmatch(r"[\w][\w.-]*", a.db):
-            ap.error("--db takes a Postgres image tag, such as 17 or 16.14")
+            ap.error("--db takes a Postgres image tag, such as 16 or 16.15")
     try:
         os.environ.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15")
         conf = config()

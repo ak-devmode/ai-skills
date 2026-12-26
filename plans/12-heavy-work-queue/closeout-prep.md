@@ -208,3 +208,5 @@ Resumed/restarted phases append a SECOND block:
 - §3 config reader `config()` in scripts/heavy.py ← scripts/ship_lib.py `toml_loads`, scripts/placement.py `ACCOUNTS` (env override, dev-workbench default)
 - §2 ai-skills doc: plan, concurrency, review, herdr SKILL.md; scripts/README.md; docs/agent/key-files.md; CLAUDE.md; .env.example
 - §11 `docker build` runs in Docker's own process group, outside a job's memory limit; networks and volumes a job creates are not removed
+- §2 dev-workbench config: config/heavy/heavy.toml · ai-skills doc: plans/12-heavy-work-queue/artifacts/{database-trial,slot-test}.md
+- §9 wellmed-backbone `TestSetPatientPhotos_AuditsEveryWriteCall` orders audit rows by a ULID that is random within a millisecond; owner: WellMed

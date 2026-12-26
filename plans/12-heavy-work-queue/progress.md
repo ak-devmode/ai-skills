@@ -28,8 +28,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
-**Last action:** 12.2 Tasks 2.1 to 2.4 and 2.6 done (2026-12-26)
-**Next action:** 12.2 Task 2.5 (slot count) and Task 2.R (review round 1), both running
+**Last action:** 12.2 Tasks 2.1 to 2.6 done (2026-12-26)
+**Next action:** 12.2 Task 2.R, review round 1 of the code
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (branch `feature/12-heavy-work-queue`)
 
@@ -160,8 +160,8 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 ## Plan 12.2: heavy on homelab, MBA as fallback
 
 ### Resume Context (Plan 12.2)
-**Last action:** Tasks 2.1 to 2.4 and 2.6 done (2026-12-26)
-**Next action:** Task 2.5 (artifacts/slot-test.md), then Task 2.R's findings; Task 2.7 needs the code merged
+**Last action:** Tasks 2.1 to 2.6 done (2026-12-26); dev-workbench review 12.2-r1 is SHIP, no findings
+**Next action:** Task 2.R's findings for ai-skills, then 2.V; Task 2.7 needs the code merged
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`)
 
@@ -196,6 +196,14 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
   docs/agent/key-files.md, CLAUDE.md, .env.example (`5e092f2`). Lint clean. Live only once merged.
 - `scripts/lane-brief.py` only copies files, so the lane text went into `/concurrency`'s brief.
 - `pnpm` 10 installed on homelab (`mise use -g pnpm@10`).
+
+#### Task 2.5: Choose the slot count ✅ DONE
+- **Files modified:** artifacts/slot-test.md; dev-workbench config/heavy/heavy.toml (`97ccdfb`: 7,000 MB per job, 11,000 together)
+- Three slots. Four finished the same four suites in 234 s instead of 246 s. Home Assistant's slowest answer: 0.012 s
+  with three, 0.276 s (once) with four.
+- **Issue, in wellmed-backbone, not changed here:** `TestSetPatientPhotos_AuditsEveryWriteCall` failed once in three runs. It sorts
+  audit rows by ID, and `GenerateUlid` uses new random bits per call, so two rows of one millisecond sort at random.
+  `--db` turns disk syncs off, so rows land closer together and this may show more often than in CI.
 
 ### Task Detail
 - **2.1** `heavy.py` reads `$HEAVY_CONFIG`, else dev-workbench's `config/heavy/heavy.toml`, with `ship_lib`'s TOML reader. No file: the

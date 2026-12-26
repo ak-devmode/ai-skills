@@ -1,6 +1,6 @@
 ---
 name: concurrency
-version: 0.12.0
+version: 0.13.0
 description: |
   ONE responsibility: map what can run in parallel and what cannot, against a
   clear set of rules — re-derived from repo ground truth on every run, never
@@ -472,14 +472,10 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
 
 ## 8. Collection & teardown
 
-- **Promotion after the merges is a script, not a babysat sequence** (Alex, 2026-11-20):
-  `~/Projects/ai-skills/scripts/promote-train.py --org <org> --host <staging app instance> --label "<scope …>"
-  <repo> …` (emitters first). Per repo it opens or reuses the develop → staging PR, waits for its checks, records the
-  staging host's image tag, merges, waits for the staging CD run of the merge commit, and requires the running tag to
-  become that commit's `sha-<short>`. It stops at the first failure, never touches `main` and never deploys prod. Run
-  it once with `--dry-run`, then in the background; read `TRAIN DONE` / `TRAIN STOPPED <repo>: <why>`. WellMed 231's
-  first run promoted three repos in 17 minutes with no driver turn. A footprint that follows staging on a schedule
-  (Padma) is held by a `freeze` entry in its release-control file, which Alex merges.
+- **Promotion after the merges is `/promote <scope> --to staging`** (scope 11): it picks exactly the scope's PRs per repo in tier order, waits for CI, merges
+  with the review App, proves each deploy on the serving colour and heals the ladder, then prints
+  `DONE` or one `STOP` line to diagnose. The main leg is Alex's to type. A footprint that follows
+  staging on a schedule (Padma) is held by a `freeze` entry in its release-control file, which Alex merges.
 - Report per partition: branch, commit shas, `PARTITION-DONE` seen or not, any
   packet still open (`PARKED <id>` with no `CLOSED`), test evidence from the pane tail. Split fixed vs NOT-fixed explicitly.
 - **A box lane comes home by fetch, never by push:** `~/Projects/ai-skills/scripts/

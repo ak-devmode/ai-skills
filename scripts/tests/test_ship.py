@@ -533,6 +533,20 @@ class Picks(Fixture):
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
         self.assertIn("partly on origin/staging: 1 of 2", self.stop())
 
+    def test_lockfile_line_already_on_target_does_not_make_a_partial_landing(self):
+        # WellMed 247: consultation #418 shared one go.sum hash line with another PR already on
+        # staging; 1 of 2458 edits "kept" stopped the plan although #418 was absent.
+        base = "".join(f"line {i}\n" for i in range(30))
+        self.repo("svc", {"a.txt": base, "go.sum": "dep/a v1 h1:aaa=\n"})
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("a.txt", "line 3\n", "line 3 one\n"),
+                                ("go.sum", "dep/a v1 h1:aaa=\n", "dep/a v1 h1:aaa=\ndep/b v2 h1:bbb=\n")])
+        self.hotfix("svc", "staging", "go.sum", "dep/a v1 h1:aaa=\n", "dep/a v1 h1:aaa=\ndep/b v2 h1:bbb=\n",
+                    "another PR bumped dep/b")
+        self.scope("s1", [("svc", 1)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 0, self.out)
+        self.assertNotIn("landed #1", self.out)
+
     def test_lines_the_target_never_had_are_not_a_partial_landing(self):
         self.repo("svc")
         self.config({"svc": ""})

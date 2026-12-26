@@ -10,7 +10,7 @@ description: >-
   what does Faith need to know". Do NOT use it to work out what a member means or to draft
   a reply to a member: that is pha-console.
 metadata:
-  version: 0.2.0
+  version: 0.2.1
 ---
 
 # PHA Handover
@@ -57,8 +57,8 @@ Every member gets all seven.
 | 3 | Waiting on | Who owes us an answer, and since when |
 | 4 | Member was told | The last thing we told or promised them, with date and time |
 | 5 | Hospital said | What, from whom, when, and official or unofficial number |
-| 6 | Clinical | Red flags, medicine that runs out and when, Dr. Gita's instruction |
-| 7 | Tickets and money | Open Desk tickets, costs agreed or not yet agreed |
+| 6 | Clinical | Red flags, current medicine with name and dose, when it runs out, Dr. Gita's instruction |
+| 7 | Tickets and money | Every open Desk ticket (see 3.6), costs agreed or not yet agreed, next bill and when |
 
 3.1 Write **"none"** when you checked and there is nothing. Write **"unknown"** when the sources do not say. These are different. Never use one for the other, and never leave a box out.
 
@@ -69,6 +69,10 @@ Every member gets all seven.
 3.4 A plan is not a result. "Booked" is not "attended", "sent" is not "received", "asked" is not "answered".
 
 3.5 Clinical content comes from Dr. Gita, a hospital doctor or the record, and you say which. Never add advice of your own.
+
+3.6 **Every ticket gets its own line:** number, what it is for, visit date, created date, status, owner. If the visit date field is empty, use the ticket's subject, description or files. If it is not there either, write "unknown".
+
+3.7 **Do not copy Desk's overdue flag.** A ticket is overdue only if work is still owed and the due date has passed. A ticket that only records a payment is a receipt, never overdue.
 
 ## 4. Conflicts
 
@@ -123,10 +127,12 @@ Waiting on: ...
 Member told: ...
 Hospital said: ...
 Clinical: ...
-Tickets/money: ...
+Tickets:
+- #[number] [what for]: visit [date], created [date], [status], [owner]
+Money: ...
 ```
 
-In Indonesian use: Situasi, Berikutnya, Menunggu, Sudah disampaikan, Kata RS, Klinis, Tiket/biaya. Write "tidak ada" for none and "belum diketahui" for unknown.
+In Indonesian use: Situasi, Berikutnya, Menunggu, Sudah disampaikan, Kata RS, Klinis, Tiket, Biaya. Write "tidak ada" for none and "belum diketahui" for unknown.
 
 7.5 If you see "Patient-1" or similar in the sources, keep it exactly as written. `save_handover` and `send_shift_summary` put the real names back. Copied text does not get them back: see 2.9. If you were given real names, use them.
 

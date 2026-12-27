@@ -1,6 +1,6 @@
 ---
 name: scope
-version: 3.15.0
+version: 3.15.1
 effort: xhigh
 description: |
   Task scoping, skill router, and progress tracker. Reads current context (git diff,
@@ -470,9 +470,12 @@ frontends and all skills are potentially applicable.
 - `/plan-ceo-review` is **always YES**. It catches "why are we doing it this way at all?"
   reframes that save entire phases of wasted work. Run it first, before eng review.
 
-**`/promote` is YES whenever the scope merges a deployable PR** (Alex, 2026-12-26, scope 11):
-it takes exactly the scope's PRs develop → staging → main, heals the ladder and proves each
-deploy. `/plan` writes each PR into the scope's PR block, which is what `/promote` reads. The
+**`/promote` is YES whenever the scope merges a deployable PR into a repo with a branch ladder**
+(develop → staging → main, or develop → main; Alex, 2026-12-26, scope 11): it takes exactly the
+scope's PRs up the ladder, heals it and proves each deploy. A repo with a single deploy branch
+keeps its merge-and-deploy flow. Chatwoot is the exception (scope 11 D27): its adapter script
+promotes the whole tip and prod deploys in the host's cron window, so neither exact picks nor
+deploy proof hold there. `/plan` writes each PR into the scope's PR block, which is what `/promote` reads. The
 built-in `/ship` is not a checklist row: `/promote` hands it a red source PR, and Alex types
 that `/ship <n>` himself. Never re-litigate whether to promote by hand or whole-tip.
 

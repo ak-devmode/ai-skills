@@ -29,10 +29,10 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ai-skills/plans/11-ship-skill-engine/scope.md
-**Last action:** CEO review done (2026-12-19) — scope amended, 11.4 added
-**Next action:** supervise lanes 11.1 + 11.4 on homelab2026 (lane-signal watcher); then review panes, fetch-back, 11.1 task 1.6 dry runs
-**Open blockers:** None
-**Key files changed:** None yet
+**Last action:** (2026-12-27) 11.2 live: /promote ran Kalpa staging and main (179, infra #694/#700); per-level locks (#51), stay-awake + prereq diagnostic (#52) merged; promote-train retired on this branch (#59). Review rounds r5–r9 recorded 30 findings: docs ones fixed or rejected here, the code ones in lanes 11.2-engine, 11.2-merge (ai-skills, MBA) and 11.2-infra (wellmed-infrastructure, homelab2026)
+**Next action:** collect the three lanes, dispose every r5–r9 finding (`review.py dispose`), re-review the fix ranges, `accept`; then /verify 11.2 and 11.4; then 11.3 (retire `_reusable-promote.yml`, its 13 caller stubs, refactor-pause and the draft-promote CI skip; nightly-backmerge respects the /promote lock)
+**Open blockers:** none from Alex beyond the PR merges (#59, dev-workbench #10)
+**Key files changed:** scripts/ship.py, scripts/ship_lib.py, scripts/app_lib.py, scripts/driver-merge.py, scripts/ship-handoff.py, promote/SKILL.md; kalpa-docs/ship.toml, pmg-docs/ship.toml; wellmed-infrastructure operations/production-deploy.sh, .github/workflows/_reusable-ci*.yml
 
 ---
 

@@ -1,6 +1,7 @@
 <!-- /scope §4: paste into scope.md's ## Skill Sequence. Consider all 18; emit only
      what applies. Collapse an all-N/A cluster to one line. /plan-ceo-review is
-     always YES; /promote is YES when the scope merges a deployable PR. -->
+     always YES; /promote is YES when the scope merges a deployable PR into a repo with a
+     branch ladder (develop → [staging →] main). -->
 
 ### Plan Reviews (run first)
 
@@ -36,7 +37,7 @@
 
 | # | Skill | Apply? | When | Notes |
 |---|-------|--------|------|-------|
-| 16 | /promote | ? | After the scope's PRs merge to develop | Exactly the scope's PRs develop → staging → main (Alex types the main leg). N/A only with no deployable PR |
+| 16 | /promote | ? | After the scope's PRs merge to develop | Exactly the scope's PRs develop → staging → main (Alex types the main leg). N/A with no deployable PR, or only single-branch repos. Chatwoot: whole tip, no deploy proof (D27) |
 | 17 | /document-release | ? | Post-ship | Sync docs with changes |
 | 18 | /retro | ? | End of sprint | Retrospective |
 

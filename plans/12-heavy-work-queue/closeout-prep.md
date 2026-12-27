@@ -222,3 +222,10 @@ Resumed/restarted phases append a SECOND block:
 - §2 code: wellmed-fe package.json (unplanned; PR #592, merged)
 - §11: until lanes update from `develop` (wellmed-fe PR #592), `lint:fail-loud` needs about 19 GB on homelab and can end every pane there again.
 - homelab's `herdr-server.service` restart loop (since 26 December 16:36) fixed on 27 December; no file changed.
+
+---
+
+## Phase 3: AWS on demand (started 2026-12-27T03:22:39Z)
+
+- base: 12.3 ai-skills 5e7f651882e02905770b9c35f03696959954bff7
+- base: 12.3 dev-workbench 8d72d00c42fd72f62ae477b9981d0059f72a82e0

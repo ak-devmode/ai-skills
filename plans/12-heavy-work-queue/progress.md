@@ -29,7 +29,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.2 Tasks 2.1 to 2.6 done (2026-12-26)
-**Next action:** 12.2 Task 2.R: Alex decides on the reframe (review round 2 flagged a cascade)
+**Next action:** 12.2 Task 2.R: read review round 3 of `19e8f87`; Alex decides on the lint and core limits (artifacts/homelab-capacity.md)
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (branch `feature/12-heavy-work-queue`)
 
@@ -161,7 +161,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.2)
 **Last action:** Tasks 2.1 to 2.6 done (2026-12-26); dev-workbench review 12.2-r1 is SHIP, no findings
-**Next action:** Alex's answer on the reframe below, then fix 12.2-r3-01 to 04, review round 3, 2.V; Task 2.7 needs the code merged
+**Next action:** review round 3 of `19e8f87`, full suite on homelab, 2.V; Task 2.7 needs the code merged
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`)
 
@@ -219,6 +219,20 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - **Proposed reframe for 01:** no process stops a job by its number. The job's own process holds a file lock while it lives, watches for
   cancel and timeout, and ends its own group. Deletes `born()`, the `born` file and all signalling by saved number. 02 to 04 are
   one-line corrections and need no new design.
+
+### Session: 2026-12-27
+
+#### Task 2.R: Reframe built ✅ DONE
+- Alex, 2026-12-27: redesign. **Files modified:** scripts/heavy.py, scripts/README.md, scripts/tests/{_heavy,test_heavy,test_heavy_services}.py
+  (`19e8f87`). Without systemd a job's first process holds a lock and ends its own group; `--here` servers are owned by a lock too.
+- 12.2-r3-02 differs from the reviewer's text: files in `node_modules`, `venv` and `site-packages` stay, or packages named
+  `credential-…` would vanish between runs.
+- 36 tests pass on the Mac; 49 on homelab. Four of the five new or extended tests fail on the old code; the fifth (cancel and timeout without a
+  supervisor) passes on both, and guards the new way of stopping.
+
+#### Unplanned: Why homelab ran out of memory on 26 December
+- Asked by Alex. **Files modified:** artifacts/homelab-capacity.md. One front-end lint (about 19 GB, calculated) plus this plan's own trial
+  build (up to 4.8 GB). Slots and limits unchanged.
 
 ### Task Detail
 - **2.1** `heavy.py` reads `$HEAVY_CONFIG`, else dev-workbench's `config/heavy/heavy.toml`, with `ship_lib`'s TOML reader. No file: the

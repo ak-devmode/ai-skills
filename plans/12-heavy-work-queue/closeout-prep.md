@@ -212,3 +212,9 @@ Resumed/restarted phases append a SECOND block:
 - §9 wellmed-backbone `TestSetPatientPhotos_AuditsEveryWriteCall` orders audit rows by a ULID that is random within a millisecond; owner: WellMed
 - §2 ai-skills test: scripts/tests/_heavy.py, fake_ssh.py, test_heavy.py, test_heavy_services.py · code: scripts/heavy.py (review round 1)
 - §9 `port-driver.py` moves repos with submodules or Git LFS without their contents and does not say so; owner: ai-skills
+
+### 2026-12-27
+- §2 code: ai-skills scripts/heavy.py, scripts/README.md; test: scripts/tests/{_heavy,test_heavy,test_heavy_services}.py (`19e8f87`)
+- §2 doc: artifacts/homelab-capacity.md (unplanned)
+- §11: wellmed-fe `lint:fail-loud` starts one worker per two cores at 3.1 GB each, about 19 GB on homelab; it can end every pane there again.
+- §11: homelab's `herdr-server.service` restarts every 5 s since 26 December 16:36; not changed.

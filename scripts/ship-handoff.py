@@ -19,11 +19,14 @@ Exit:   0 pane ready / retry (merge or review) · 1 for Alex (alex, gave-up, tim
         2 usage or unknown repo · 3 refused, nothing opened
 """
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -132,17 +135,35 @@ def write_steward(wt, text):
         raise Refused(f"{STEWARD} shows up in git status of {wt} — /ship would commit it")
 
 
-def attempts(wt):
-    """(path, {pr: count}) — kept in the shared git dir, so it outlives the worktree."""
+def count_handoff(wt, pr, step):
+    """Add `step` to #pr's handoff count: +1 reserves an attempt before anything opens, -1 returns
+    one that launched nothing. Read, checked and replaced under one lock, so two calls cannot take
+    the same attempt and a crash leaves the old file whole. Kept in the shared git dir, so it
+    outlives the worktree. A count or lock that cannot be read or written refuses."""
     common = os.path.join(wt, git(wt, "rev-parse", "--git-common-dir"))
-    path = os.path.join(common, "ship-handoff.json")
-    if not os.path.exists(path):
-        return path, {}
+    path, tmp = os.path.join(common, "ship-handoff.json"), None
     try:
-        with open(path) as f:
-            return path, {str(k): int(v) for k, v in json.load(f).items()}
-    except (ValueError, TypeError, AttributeError) as e:
-        raise Refused(f"{path} unreadable ({e}) — cannot tell how often this PR was handed off")
+        with open(os.path.join(common, "ship-handoff.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)  # released on close
+            seen = {}
+            if os.path.exists(path):
+                with open(path) as f:
+                    seen = {str(k): int(v) for k, v in json.load(f).items()}
+            n = seen.get(str(pr), 0)
+            if step > 0 and n >= MAX_HANDOFFS:
+                raise Refused(f"#{pr} was already handed to /ship {n} times — Alex decides")
+            seen[str(pr)] = max(0, n + step)
+            fd, tmp = tempfile.mkstemp(prefix="ship-handoff.", dir=common)
+            with os.fdopen(fd, "w") as f:
+                json.dump(seen, f)
+            os.replace(tmp, path)
+            tmp = None
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        raise Refused(f"{path} unreadable or not writable ({e}) — cannot tell how often this PR was handed off")
+    finally:
+        if tmp:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
 
 
 def cmd_open(a, cfg):
@@ -151,24 +172,19 @@ def cmd_open(a, cfg):
     if rc or not version_ok(out):
         raise Refused(f"Claude Code {(out or err).strip()[:60] or 'missing'} — /ship needs {'.'.join(map(str, FLOOR))}+")
     check_worktree(cfg, a.repo, wt)
-    path, seen = attempts(wt)
-    n = seen.get(str(a.pr), 0)
-    if n >= MAX_HANDOFFS:
-        raise Refused(f"#{a.pr} was already handed to /ship {n} times — Alex decides")
     write_steward(wt, steward(cfg, a.repo, a.pr))
+    count_handoff(wt, a.pr, +1)
     helper = os.path.join(HERE, "herdr-pane.sh")
     rc, out, err = sh([helper, "helper", "--cwd", wt])
     pane = out.strip()
     if rc or not pane:
+        count_handoff(wt, a.pr, -1)  # nothing launched; past this point the attempt stays spent
         raise Refused(f"no helper pane: {err.strip()[:200]}")
     sh([helper, "name", pane, f"ship {a.repo} #{a.pr}", "--source", "promote"])  # a label; not worth failing on
     sh(["herdr", "pane", "wait-output", pane, "--regex", r"\S", "--timeout", "10000"])  # the shell's prompt
     rc, _, err = sh(["herdr", "pane", "run", pane, f"{a.launcher} --permission-mode auto"])
     if rc:
         raise Refused(f"pane {pane} opened but Claude did not start: {err.strip()[:200]}")
-    seen[str(a.pr)] = n + 1
-    with open(path, "w") as f:
-        json.dump(seen, f)
     print(f"PANE {pane}")
     print(f"TYPE /ship {a.pr}")
     return 0

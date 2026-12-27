@@ -20,7 +20,7 @@ Custom Claude Code skills for the PMG/Kalpa team. Includes our own skills plus a
 | `/md2docx` | Convert markdown to brand-styled `.docx` (Word/Google Docs); `--bilingual` ID/EN contract mode |
 | `/repo-cleanup` | Branch hygiene: classify, prune merged, flag in-flight (current repo) |
 | `/repo-cleanup-all` | Alias for `/repo-cleanup --all` — fleet sweep across a GitHub org/user |
-| `kalpa-*` | Kalpa-specific skills (`kalpa-context`, `kalpa-coding-standards`, `kalpa-generate-api`, `kalpa-migrate`, `kalpa-satu-sehat-fhir`) |
+| `kalpa-*` | Kalpa-specific skills (`kalpa-context`, `kalpa-coding-standards`, `kalpa-satu-sehat-fhir`) |
 
 ### 1.2 gstack skills (installed automatically)
 

@@ -69,8 +69,8 @@ skills from this repo via symlinks), not contract-based.
   read: `/review` uses gstack's `review/checklist.md` (and its engine in
   the full fallback); the lean bundle inlines that checklist read-only.
 - **`kalpa-*`** top-level directories hold the WellMed/Kalpa-project-specific
-  skills (`/kalpa-coding-standards`, `/kalpa-generate-api`, `/kalpa-context`,
-  `/kalpa-migrate`, `/kalpa-satu-sehat-fhir`), flattened from a `kalpa/`
+  skills (`/kalpa-coding-standards`, `/kalpa-context`,
+  `/kalpa-satu-sehat-fhir`), flattened from a `kalpa/`
   container on 2026-08-09 (CLAUDE.md §3.8). `/review` is a top-level skill.
   These are personal-authored skills, not derived from kalpa-docs.
 

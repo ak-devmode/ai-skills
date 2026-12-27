@@ -16,8 +16,8 @@ checkout has moved on (§4.3a), so a later commit on the trunk is never the evid
 
 Usage:
   verify-run.py run      --table FILE --log FILE [--owner UNIT] [--projects DIR] [--range REPO=BASE..REV ...]
-  verify-run.py judged   --log FILE --run-id ID --judge LINE --input FILE
-  verify-run.py finalize --log FILE --run-id ID [--judge LINE] [--table FILE]
+  verify-run.py judged   --log FILE --run-id ID --judge LINE --input FILE [--projects DIR]
+  verify-run.py finalize --log FILE --run-id ID [--judge LINE] [--table FILE] [--projects DIR]
   verify-run.py log-path --scope DIR --unit N.P [--projects DIR]
     log-path    prints the unit's --log: in the scope's declared evidence home, else its artifacts/ (§7.4)
     --table     finalize needs it when the run's scope declares a home: it also appends the public
@@ -61,8 +61,13 @@ def git(path, *args):
 
 # ---------- §7 destination check ---------------------------------------------------
 
+def row_at(r):
+    return f"finish table line {r['_line']}" if "_line" in r else f"pending record of run {r['run_id']}"
+
+
 def refuse_placement(rows, log_path, projects, scope=None):
-    """Return a §10 message if any row's evidence may not be written to log_path."""
+    """Return a §10 message if any row's evidence may not be written to log_path. `rows` are
+    finish-table rows, or a run's pending records."""
     top, slug = vl.destination(log_path)
     public = slug in vl.PUBLIC_REMOTES  # class B: only a known public repo is limited (§7.2); no env output is at stake
     refused = vl.not_private(top, slug)
@@ -71,7 +76,7 @@ def refuse_placement(rows, log_path, projects, scope=None):
             return vl.message(
                 "BLOCK", f"class-A evidence for `{r['check_id']}` refused", "class-A evidence written "
                 "only to a private repo (kalpa-docs scope folder or the product test-suite)",
-                f"destination {log_path} is {refused}", f"finish table line {r['_line']}", "code",
+                f"destination {log_path} is {refused}", row_at(r), "code",
                 "point --log at the product's private scope folder", f"{vl.CONTRACT} §7.1")
         if r["class"] == "B" and public:
             # same repo by git identity (common dir), whichever checkout of it each side is
@@ -81,10 +86,31 @@ def refuse_placement(rows, log_path, projects, scope=None):
                 return vl.message(
                     "BLOCK", f"class-B evidence about another repo refused for `{r['check_id']}`",
                     f"a public repo holds verdicts on its own content only ({top})",
-                    f"row targets {r['repo']}", f"finish table line {r['_line']}", "code",
+                    f"row targets {r['repo']}", row_at(r), "code",
                     "write this verdict log in the target repo's private scope folder",
                     f"{vl.CONTRACT} §7.2")
     return None
+
+
+def require_home(home, log, projects, where):
+    """Raise unless `log` is in the declared evidence home and both are private now (§7.4)."""
+    evidence = vl.private_home(home, projects, where)
+    if os.path.realpath(os.path.dirname(os.path.abspath(log))) != os.path.realpath(evidence):
+        # the gate reads only the declared home: a log anywhere else would never count
+        raise vl.ContractError(vl.message("BLOCK", "--log is not in the scope's declared evidence home",
+                                          f"a file in {evidence}", log, where, "tooling",
+                                          "take --log from `verify-run.py log-path`", f"{vl.CONTRACT} §7.4"))
+    vl.private_file(log, where)
+
+
+def recheck_placement(pending, a):
+    """`run`'s placement checks again, before a later append to its log: an origin, a symlink or the
+    log itself can have changed since. Reads the pending records, so it needs no finish table."""
+    for home in {r["evidence_home"] for r in pending if r.get("evidence_home")}:
+        require_home(home, a.log, a.projects, a.log)
+    refusal = refuse_placement(pending, a.log, a.projects)
+    if refusal:
+        raise vl.ContractError(refusal)
 
 
 # ---------- run --------------------------------------------------------------------
@@ -367,12 +393,8 @@ def cmd_run(a):
     scope = os.path.dirname(os.path.abspath(a.table))
     vl.require_at_matches(a.projects, [r["repo"] for r in rows])
     home = vl.evidence_home(scope)
-    evidence = vl.evidence_dir(scope, a.projects)
-    if home and os.path.realpath(os.path.dirname(os.path.abspath(a.log))) != os.path.realpath(evidence):
-        # the gate reads only the declared home: a log anywhere else would never count
-        raise vl.ContractError(vl.message("BLOCK", "--log is not in the scope's declared evidence home",
-                                          f"a file in {evidence}", a.log, a.table, "tooling",
-                                          "take --log from `verify-run.py log-path`", f"{vl.CONTRACT} §7.4"))
+    if home is not None:
+        require_home(home, a.log, a.projects, a.table)
     refusal = refuse_placement(rows, a.log, a.projects, scope)
     if refusal:
         print(refusal, file=sys.stderr)
@@ -412,7 +434,10 @@ def cmd_run(a):
     if home:
         for r in recs:
             r["evidence_home"] = home  # finalize owes this run a public summary (§7.4)
-    vl.append_verified(a.log, recs)
+    recheck_placement(recs, a)  # the rows ran for minutes, and may have changed the destination
+    os.makedirs(os.path.dirname(os.path.abspath(a.log)), exist_ok=True)
+    with vl.locked(a.log):
+        vl.append_verified(a.log, recs)
     failed = False
     for r in recs:
         pin = r.get("pin") or {}
@@ -478,6 +503,7 @@ def cmd_judged(a):
             "; ".join(problems[:5]), a.input, "tooling",
             f"finalize without a judge: verify-run.py finalize --log {a.log} --run-id {a.run_id} "
             f"--judge 'none malformed judge output'", f"{vl.CONTRACT} §4.4, §4.6"))
+    recheck_placement([r for r in recs if r["run_state"] == "pending"], a)
     out = [{"schema": vl.SCHEMA, "ts": now(), "run_id": a.run_id, "run_state": "judged",
             "unit": recs[0]["unit"], "check_id": it["check_id"], "judge": a.judge,
             "verdict": it["verdict"], "rung_reached": it["rung_reached"], "reason": it["reason"]}
@@ -489,8 +515,10 @@ def cmd_judged(a):
 
 def write_summary(path, final, pending):
     """This run's lines in the public summary (§7.4), replaced whole: safe to repeat, so a failed
-    write is repaired by finalizing again. Every other line is kept as it is. Atomic, so a failed
-    write leaves the old file, then read back."""
+    write is repaired by finalizing again. Every other line is kept as it is. Under the file's lock,
+    so a concurrent finalize keeps its lines too. Atomic, so a failed write leaves the old file,
+    then read back."""
+    path = os.path.realpath(path)
     ours = [json.dumps(
         {"run_id": final["run_id"], "unit": final["unit"], "check_id": cid, "class": pending[cid]["class"],
          "rung_required": pending[cid]["rung_required"], "rung_reached": res["rung_reached"],
@@ -504,19 +532,27 @@ def write_summary(path, final, pending):
         except (ValueError, AttributeError):
             return False  # not a record of any run: kept, never destroyed
 
-    tmp = f"{path}.tmp"
-    try:
+    def merge():
         old = []
         if os.path.exists(path):
             with open(path, encoding="utf-8") as fh:
                 old = [x for x in fh.read().split("\n") if x.strip()]
         text = "".join(x + "\n" for x in [x for x in old if not is_ours(x)] + ours)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
+        tmp = f"{path}.{secrets.token_hex(4)}.tmp"  # unique: no other writer can hold or replace it
+        try:
+            with open(tmp, "x", encoding="utf-8") as fh:
+                fh.write(text)
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
         with open(path, encoding="utf-8") as fh:
-            found = None if fh.read() == text else "different content on read-back"
+            return None if fh.read() == text else "different content on read-back"
+
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with vl.locked(path):
+            found = merge()
     except (OSError, ValueError) as exc:
         found = str(exc)
     if found:
@@ -566,6 +602,7 @@ def cmd_finalize(a):
             f"**Evidence:** line the run used ({recorded or 'none'})", a.table or "no --table", a.log, "tooling",
             "pass the --table the run was given; if its **Evidence:** line changed since, start a new run",
             f"{vl.CONTRACT} §7.4"))
+    recheck_placement(pending.values(), a)
     results = done["results"] if done else {cid: vl.authority(p, judged.get(cid)) for cid, p in pending.items()}
     revs = {p["table_rev"] for p in pending.values()}
     final = done or {"schema": vl.SCHEMA, "ts": now(), "run_id": a.run_id, "run_state": "final",
@@ -604,11 +641,13 @@ def main(argv):
     j.add_argument("--run-id", required=True)
     j.add_argument("--judge", required=True)
     j.add_argument("--input", required=True)
+    j.add_argument("--projects", default=vl.PROJECTS)
     f = sub.add_parser("finalize")
     f.add_argument("--log", required=True)
     f.add_argument("--run-id", required=True)
     f.add_argument("--judge")
     f.add_argument("--table")
+    f.add_argument("--projects", default=vl.PROJECTS)
     g = sub.add_parser("log-path")
     g.add_argument("--scope", required=True)
     g.add_argument("--unit", required=True)
@@ -623,8 +662,11 @@ def main(argv):
                          f"{vl.CONTRACT} §4.6"), file=sys.stderr)
         return vl.EXIT_USAGE
     try:
-        return {"run": cmd_run, "judged": cmd_judged, "finalize": cmd_finalize,
-                "log-path": cmd_log_path}[a.cmd](a)
+        if a.cmd in ("judged", "finalize"):
+            # each reads the run's records, then appends: one at a time, or a read-back sees another's line
+            with vl.locked(a.log):
+                return {"judged": cmd_judged, "finalize": cmd_finalize}[a.cmd](a)
+        return {"run": cmd_run, "log-path": cmd_log_path}[a.cmd](a)
     except vl.ContractError as exc:
         print(exc.msg, file=sys.stderr)
         return vl.EXIT_EVAL

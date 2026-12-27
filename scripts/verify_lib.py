@@ -6,6 +6,8 @@ appender — so the runner and the gate cannot disagree about what a row or a re
 Every rule here is from templates/verify-contracts.md; section numbers are cited inline.
 """
 
+import contextlib
+import fcntl
 import glob
 import json
 import os
@@ -194,10 +196,11 @@ EVIDENCE_PATH = re.compile(r"^[\w-][\w.-]*(/[\w-][\w.-]*)*/?$")  # relative, no 
 
 
 def destination(file_path):
-    """(toplevel or None, 'owner/repo' or None) of the repo a file is, or would be, written into.
+    """(toplevel or None, 'owner/repo' or None) of the repo a file is, or would be, written into:
+    the file's real path, so a symlink is judged by its target.
     A toplevel with None is a repo whose origin could not be read or parsed: unknown, never
     private. Callers go through not_private(), which refuses it. Lower case: GitHub ignores case."""
-    d = os.path.dirname(os.path.abspath(file_path))
+    d = os.path.dirname(os.path.realpath(file_path))
     while not os.path.isdir(d):
         d = os.path.dirname(d)
     top = _git_lines(d, "rev-parse", "--show-toplevel")
@@ -262,6 +265,55 @@ def evidence_dir(scope, projects=None):
     if home is None:
         return os.path.join(scope, "artifacts")
     return private_home(home, projects, os.path.join(scope, "finish-conditions.md"))
+
+
+def private_file(path, where):
+    """The real path of a file about to receive evidence text; raises unless that target is in a
+    private repo (§7.4). Write to the returned path: it no longer goes through a symlink."""
+    real = os.path.realpath(path)
+    why = not_private(*destination(real))
+    if why:
+        raise ContractError(message(
+            "BLOCK", "evidence text refused: its real destination is not a private repo", "a file inside a private "
+            "git repo, symlinks resolved", f"{path} is {real}, {why}", where, "code",
+            "replace the symlink with a real file in the evidence home, or fix the repo's origin",
+            f"{CONTRACT} §7.4"))
+    return real
+
+
+def evidence_file(scope, name, projects=None):
+    """Where to write the evidence file `name` of a scope: checked by private_file when the scope
+    declares a home, else a plain path in artifacts/."""
+    path = os.path.join(evidence_dir(scope, projects), name)
+    return private_file(path, os.path.join(scope, "finish-conditions.md")) if evidence_home(scope) else path
+
+
+@contextlib.contextmanager
+def locked(path):
+    """Hold the exclusive lock of `path` across a read-merge-write. The lock is `<real path>.lock`,
+    one per destination however it is spelled, removed on release so no repo keeps it. A holder
+    unlinks the file, so a waiter that wakes on the unlinked one takes the lock again. A lock that
+    cannot be taken raises: nothing is written without it. Not re-entrant."""
+    lock = os.path.realpath(path) + ".lock"
+    while True:
+        try:
+            fh = open(lock, "a")
+        except OSError as exc:
+            raise ContractError(message("ERROR", "the file's lock could not be taken, nothing was written to it",
+                                        "a writable directory", str(exc), path, "environment",
+                                        "fix the cause, then run the same command again", f"{CONTRACT} §7.4"))
+        with fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            try:
+                current = os.path.samestat(os.fstat(fh.fileno()), os.stat(lock))
+            except FileNotFoundError:
+                current = False
+            if current:
+                try:
+                    yield
+                finally:
+                    os.unlink(lock)
+                return
 
 
 def todo_has_item(scope, finding_id, open_only):

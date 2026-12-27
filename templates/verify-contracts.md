@@ -262,8 +262,8 @@ edited.
 automatic candidate per `inconclusive` / `verified-unreachable` check the judge left
 unnamed, keyed `<check_id minus its p<P>- prefix>-<result>` (`verify_lib.levers`, the one
 implementation). `/closeout` records them through `scripts/lever-candidates.py` in a
-`## Lever candidates` section of the project's `plans/TO-DO.md` (the private one when the scope
-declares an evidence home, §7.4): one item per `lever_id`
+`## Lever candidates` section of the project's `plans/TO-DO.md` (the evidence home's own when the
+scope declares one, §7.4): one item per `lever_id`
 with `Touches:` and a `Sighting: <docs repo>/<scope> · run <run_id> · <date>` line each.
 The same scope and run twice is a no-op. Another run of the same scope adds a line but
 never counts. The same `lever_id` from a **different scope** is the second sighting: the
@@ -536,21 +536,23 @@ its evidence. Its `finish-conditions.md` header then names a home, relative to t
   `closeout-prep.md` stay in the scope folder.
 - **No evidence text in a public file.** A reason, finding, gap, lever, `lever_id` or command output
   read from the home is never copied into the scope folder, the public `TO-DO.md`, an index row, a
-  commit message or a PR. The public side carries the §7.2 fields and a reference: `run_id`,
-  `check_id`, the path in the home. So the lever items (§4.9) go to the `TO-DO.md` beside the home
-  directory (in the home, when it is its repo's root), and `lever-candidates.py` leaves one
-  reference item per scope in the public one. A public scope's own later sighting of a lever that
-  only the private file names is not matched; private scopes count both files.
+  commit message or a PR. The lever items (§4.9) and `/closeout`'s failed-check items go only to
+  `<home>/TO-DO.md`, in the usual format; the public `TO-DO.md` gets nothing, and sightings are never
+  matched across the two files.
 - **Fail closed.** A home outside any git repo, in a public repo, in a repo whose `origin` cannot be
   read or parsed, not a plain relative path, or
   declared twice is a `[BLOCK]` with exit 3 from every script that reads or writes evidence, never a
-  fallback to `artifacts/`. `run` refuses a `--log` outside the declared home. A home that does not
+  fallback to `artifacts/`. `run`, `judged` and `finalize` each check, before they append, that the home is still
+  private and that `--log` is in it. A file is judged by its real path: a symlink out of the private
+  repo is refused, for the log, the judge's answer, the report and the home's `TO-DO.md`. A home that does not
   exist yet is created by the first write; on read the gate blocks (`evidence-home`).
 - **Public summary.** Each `pending` record carries `evidence_home`, so `finalize` requires
   `--table` for that run and appends one line per check, with the §7.2 fields only, to
   `<scope>/artifacts/verify-<unit>-summary.jsonl`. No script gates on it. When that write fails,
   the run is already final: the same `finalize` again rewrites the run's summary lines from its
   records, with no second `final`, no rerun and nothing counted toward the run cap (§4.10).
+- **One writer at a time.** The verdict log, the summary and a lever `TO-DO.md` are each read and
+  written under `<file>.lock`, which is removed afterwards. No lock, no write.
 - **Writer:** `finish-table.py init --evidence PATH`. On an existing table add the one header line
   by hand: it changes no row, so the revision and approval stand. A unit already verified under
   `artifacts/` is then run again.

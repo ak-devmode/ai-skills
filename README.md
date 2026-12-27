@@ -140,7 +140,7 @@ credentials, `tooling` = these scripts), and the exact next command.
 | `⚠ judge: claude-fallback <why>` / `⚠ judge: none <why>` | codex didn't judge, so the verdict is weaker | Set up codex; a later codex verdict clears it |
 | `⚠ judge: review <line>` | The review ran on the Claude fallback | Re-review with codex |
 | `⚠ verify skipped: <reason>` | Someone ran `/plan … --skip-verify "<reason>"` | Nothing, but it stays visible |
-| `⚠ verify failed <ids>` | The scope closed with failing checks (`/closeout`) | The failed checks are in `TO-DO.md` (reasons in the private evidence home, if one is declared) |
+| `⚠ verify failed <ids>` | The scope closed with failing checks (`/closeout`) | The failed checks are in `TO-DO.md` (the private evidence home's own, if one is declared) |
 
 ### 5.4 Advisory vs blocking
 

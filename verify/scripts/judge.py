@@ -403,17 +403,18 @@ def cmd_record(a):
                     else "") +
                    f"verify-run.py finalize --log {p['log']} --run-id {a.run_id} --table {p['table']} --judge 'none malformed judge output'"
                    " — the gate then reports the judge rows NOT-JUDGED, never blocked")
+    raw = vl.evidence_file(a.scope, f"verify-{a.unit}-judge-{a.run_id}.json", a.projects)  # refused before any record lands
     verdicts = os.path.join(tempfile.mkdtemp(prefix="verify-judged-"), "verdicts.json")
     with open(verdicts, "w", encoding="utf-8") as fh:
         json.dump(doc["verdicts"], fh)
     r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "verify-run.py"), "judged", "--log", p["log"],
-                        "--run-id", a.run_id, "--judge", a.judge, "--input", verdicts],
+                        "--run-id", a.run_id, "--judge", a.judge, "--input", verdicts,
+                        "--projects", a.projects],
                        capture_output=True, text=True)
     sys.stdout.write(r.stdout)
     sys.stderr.write(r.stderr)
     if r.returncode != 0:
         return r.returncode
-    raw = os.path.join(p["evidence"], f"verify-{a.unit}-judge-{a.run_id}.json")
     with open(raw, "w", encoding="utf-8") as fh:
         json.dump(dict(doc, judge=a.judge, run_id=a.run_id), fh, indent=2, ensure_ascii=False)
     with open(raw, encoding="utf-8") as fh:
@@ -481,7 +482,7 @@ def cmd_report(a):
     # the checkout(s) the gate read git from (verdict-gate.py READ_PREFIX lines)
     reads = [x[len("read   "):] for x in gate.stdout.splitlines() if x.startswith("read   ")]
     stop = run_cap_line(p["log"], a.unit, a.run_id)
-    out = os.path.join(p["evidence"], f"verify-{a.unit}-report.md")
+    out = vl.evidence_file(a.scope, f"verify-{a.unit}-report.md", a.projects)
     if stop and not gate_line.startswith("verdict: PASS"):
         stop_packet(a, stop, gate_line, out)
     by_pend = {r["check_id"]: r for r in recs if r.get("run_state") == "pending"}   # auto rows too

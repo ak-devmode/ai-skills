@@ -13,12 +13,9 @@ of the *same* scope adds a line but never counts: re-verifying an unfixed gap wo
 otherwise manufacture its own second sighting. The same lever_id from a **different
 scope** flips the item to BUILD NOW. The file is re-read after writing.
 
-A scope with a declared evidence home (§7.4): a candidate's gap, lever and lever_id are evidence
-text, so the item goes to the private TO-DO.md beside the home (shared by the scopes whose homes
-sit there; in the home itself when that is its repo's root). --todo gets one reference item per
-scope: that file's path, and a run_id + check_id line per candidate. Sightings already in --todo
-from public scopes count toward the private item. The reverse is not seen: --todo cannot name a
-private lever_id.
+A scope with a declared evidence home (§7.4) gets its items in `<home>/TO-DO.md` instead: gap, lever
+and lever_id are evidence text. --todo is then neither read nor written. Each read-apply-write holds
+the file's lock, so two closeouts never drop each other's items.
 
 Usage:  lever-candidates.py --scope DIR --todo FILE [--dry-run]
 Output: `private items: <file>` for a declared home, one line per candidate (`new` · `sighting` ·
@@ -28,6 +25,7 @@ Exit:   0 written (or nothing to write) · 2 usage · 3 malformed input / write 
 """
 
 import argparse
+import contextlib
 import datetime
 import json
 import os
@@ -114,71 +112,7 @@ def section(lines):
     return at, end
 
 
-def private_todo(scope):
-    """The private TO-DO.md a declared evidence home's lever items go to, or None without a home."""
-    if not vl.evidence_home(scope):
-        return None
-    home = os.path.realpath(vl.evidence_dir(scope))
-    beside = os.path.join(os.path.dirname(home), "TO-DO.md")
-    # beside the home only while that is still the repo evidence_dir just accepted
-    same = vl.destination(beside)[0] == vl.destination(os.path.join(home, "x"))[0]
-    return beside if same else os.path.join(home, "TO-DO.md")
-
-
-def sightings(text):
-    """{lever_id: [(scope, run)]} recorded in a TO-DO.md's lever section."""
-    lines = text.splitlines()
-    at, end = section(lines)
-    return {} if at is None else {k: v["sightings"] for k, v in parse_items(lines, at + 1, end).items()}
-
-
-def refer(text, cands, label, target):
-    """--todo's text with one item for this scope that points at the private file. It holds the
-    path, run_ids and check_ids only (§7.2): never the gap, the lever or the judge's lever_id."""
-    lines = text.splitlines()
-    if section(lines)[0] is None:
-        lines += ["", HEAD, "", NOTE, ""]
-    at, end = section(lines)
-    head = f"Lever candidates of `{label}` — "
-    item = next((i for i in range(at + 1, end) if re.match(r"- \[[ x]\] ", lines[i]) and lines[i][6:].startswith(head)), None)
-    if item is None:
-        while end > at + 1 and not lines[end - 1].strip():
-            end -= 1
-        lines.insert(end, f"- [ ] {head}text in the private `{target}`")
-        item = end
-    last = item
-    while last + 1 < len(lines) and lines[last + 1].startswith("  "):
-        last += 1
-    have = set(lines[item + 1:last + 1])
-    want = dict.fromkeys(f"      Run {c['run_id']} · check {c['check_id']}" for c in cands)
-    lines[last + 1:last + 1] = [x for x in want if x not in have]
-    return "\n".join(lines) + "\n"
-
-
-def read_text(path):
-    if not os.path.exists(path):
-        return ""
-    with open(path, encoding="utf-8") as fh:
-        return fh.read()
-
-
-def write_checked(path, text):
-    """Write and read back; raises when the file does not hold what was written."""
-    try:
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        found = None if read_text(path) == text else "different content on read-back"
-    except OSError as exc:
-        found = str(exc)
-    if found:
-        raise vl.ContractError(vl.message(
-            "ERROR", "lever-candidate write did not land", "every candidate's sighting in the file", found, path,
-            "tooling", "check nothing else is writing the file, then re-run", f"{vl.CONTRACT} §4.9"))
-
-
-def apply(text, cands, label, today, elsewhere=None):
-    """`elsewhere`: {lever_id: [(scope, run)]} already sighted in another file; counted, not copied."""
+def apply(text, cands, label, today):
     lines = text.splitlines()
     at, end = section(lines)
     if at is None:
@@ -196,10 +130,6 @@ def apply(text, cands, label, today, elsewhere=None):
             ins = end
             while ins > at + 1 and not lines[ins - 1].strip():
                 ins -= 1
-            others = {s for s, _ in (elsewhere or {}).get(c["lever_id"], [])} - {label}
-            if others:
-                new[0] = new[0].replace("** — ", f"** — {BUILD} — ", 1)
-                flipped.append(c["lever_id"])
             lines[ins:ins] = new
             report.append(f"new               {c['lever_id']}  ({c['check_id']}, run {c['run_id']})")
             continue
@@ -207,7 +137,7 @@ def apply(text, cands, label, today, elsewhere=None):
             report.append(f"already recorded  {c['lever_id']}  (run {c['run_id']})")
             continue
         lines.insert(it["last"] + 1, sight)
-        scopes = {s for s, _ in it["sightings"] + (elsewhere or {}).get(c["lever_id"], [])} | {label}
+        scopes = {s for s, _ in it["sightings"]} | {label}
         report.append(f"sighting          {c['lever_id']}  ({len(scopes)} scope(s), run {c['run_id']})")
         if len(scopes) >= 2 and BUILD not in lines[it["at"]]:
             lines[it["at"]] = lines[it["at"]].replace("** — ", f"** — {BUILD} — ", 1)
@@ -226,37 +156,48 @@ def main(argv):
         return vl.EXIT_USAGE if exc.code else vl.EXIT_PASS
     try:
         cands = collect(a.scope)
-        private = private_todo(a.scope)
-        if private and os.path.realpath(a.todo) == os.path.realpath(private):
-            private = None  # --todo already is the private file: one write, nothing to refer to
+        if cands and vl.evidence_home(a.scope):
+            a.todo = vl.evidence_file(a.scope, "TO-DO.md")
+            print(f"private items: {a.todo}")
     except (vl.ContractError, ValueError, KeyError) as exc:
         print(getattr(exc, "msg", f"  [ERROR] cannot read the scope's verdicts: {exc}"), file=sys.stderr)
         return vl.EXIT_EVAL
     if not cands:
         print("lever candidates: none (no inconclusive or unreachable check, no judge-named lever)")
         return vl.EXIT_PASS
+    try:
+        with contextlib.nullcontext() if a.dry_run else vl.locked(a.todo):
+            return record(a, cands)
+    except vl.ContractError as exc:
+        print(exc.msg, file=sys.stderr)
+        return vl.EXIT_EVAL
+
+
+def record(a, cands):
+    """One read-apply-write of a.todo; the caller holds its lock."""
+    text = ""
+    if os.path.exists(a.todo):
+        with open(a.todo, encoding="utf-8") as fh:
+            text = fh.read()
     label = scope_label(a.scope)
-    items = private or a.todo  # the file that gets the text
-    public, text = read_text(a.todo), read_text(items)
-    out, report, flipped = apply(text, cands, label, datetime.date.today().isoformat(),
-                                 sightings(public) if private else None)
-    writes = [(items, text, out)]
-    if private:
-        print(f"private items: {private}")
-        target = os.path.relpath(private, os.path.realpath(vl.PROJECTS))
-        # after the private file, so a reference never names an item that is not there
-        writes.append((a.todo, public, refer(public, cands, label, target)))
+    out, report, flipped = apply(text, cands, label, datetime.date.today().isoformat())
     print("\n".join(report))
     for lid in flipped:
         print(f"SECOND SIGHTING: {lid} — build the lever now")
-    if a.dry_run:
+    if a.dry_run or out == text:
         return vl.EXIT_PASS
-    try:
-        for path, before, after in writes:
-            if after != before:
-                write_checked(path, after)
-    except vl.ContractError as exc:
-        print(exc.msg, file=sys.stderr)
+    with open(a.todo, "w", encoding="utf-8") as fh:
+        fh.write(out)
+    with open(a.todo, encoding="utf-8") as fh:
+        back = fh.read().splitlines()
+    at, end = section(back)
+    items = parse_items(back, at + 1, end) if at is not None else {}
+    missing = [c["lever_id"] for c in cands if (label, c["run_id"]) not in items.get(c["lever_id"], {}).get("sightings", [])]
+    if missing:
+        print(vl.message("ERROR", "lever-candidate write did not land", "every candidate's sighting in the file",
+                         f"missing: {', '.join(missing)}", a.todo, "tooling",
+                         "check nothing else is writing TO-DO.md, then re-run", f"{vl.CONTRACT} §4.9"),
+              file=sys.stderr)
         return vl.EXIT_EVAL
     return vl.EXIT_PASS
 

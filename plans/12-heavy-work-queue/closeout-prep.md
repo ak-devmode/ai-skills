@@ -219,6 +219,6 @@ Resumed/restarted phases append a SECOND block:
 - §2 code: ai-skills scripts/heavy.py; test: scripts/tests/{test_heavy,test_heavy_services}.py (`30acd45`, `baa3591`)
 - §2 config: dev-workbench config/heavy/heavy.toml (`b22fd3e`)
 - §2 doc: artifacts/slot-test.md §4
-- §2 code: wellmed-fe package.json (unplanned; PR #592, open)
-- §11: until wellmed-fe PR #592 lands and lanes update, `lint:fail-loud` needs about 19 GB on homelab and can end every pane there again.
+- §2 code: wellmed-fe package.json (unplanned; PR #592, merged)
+- §11: until lanes update from `develop` (wellmed-fe PR #592), `lint:fail-loud` needs about 19 GB on homelab and can end every pane there again.
 - homelab's `herdr-server.service` restart loop (since 26 December 16:36) fixed on 27 December; no file changed.

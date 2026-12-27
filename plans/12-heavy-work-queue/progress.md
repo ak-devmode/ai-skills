@@ -29,7 +29,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.2 Tasks 2.1 to 2.6 done (2026-12-26)
-**Next action:** 12.2 Task 2.R: 12.2 Task 2.7: merge both branches (needs Alex), then several days of use
+**Next action:** 12.2 Task 2.R: 12.2 Task 2.7: about 2026-12-31, measure the days of use and write artifacts/heavy-week-1.md; then 2.V
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (branch `feature/12-heavy-work-queue`)
 
@@ -161,7 +161,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.2)
 **Last action:** Tasks 2.1 to 2.6 done (2026-12-26); dev-workbench review 12.2-r1 is SHIP, no findings
-**Next action:** Alex's go to push and merge both branches, then Task 2.7, then 2.V; Task 2.7 needs the code merged
+**Next action:** Task 2.7 about 2026-12-31 (what still ran on the Mac, waits, failures, how often used), then 2.V; Task 2.7 needs the code merged
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`)
 
@@ -255,11 +255,16 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - `/verify 12.2` waits for Task 2.7: its `heavy-week-1` row needs days of use, and `/verify` stops after two runs.
 
 #### Unplanned: wellmed-fe lint in one worker
-- **Files modified:** wellmed-fe package.json (branch `fix/lint-one-worker`, PR #592 to `develop`, not merged). CI calls eslint itself, with
+- **Files modified:** wellmed-fe package.json (branch `fix/lint-one-worker`, PR #592 to `develop`, merged 2026-12-27 with `--admin`, on Alex's word). CI calls eslint itself, with
   `--concurrency auto`, and is not affected.
 
 #### Unplanned: herdr on homelab restarted under its service
 - Approved by Alex. `herdr server stop` timed out after 15 s; restarting the service then worked. 38 agents before and after, none was working.
+
+#### Task 2.7: Use it and measure 🔄 STARTED 2026-12-27
+- Merged on Alex's word: dev-workbench PR #12 (`8d72d00`), ai-skills PR #60 (`1ff07d8`). Pulled on the Mac and homelab; one job from each
+  ran from the merged copies with the default settings.
+- Sessions already open keep the skill text they loaded; new ones get the rule. Lanes get the lint fix when they update from `develop`.
 
 ### Task Detail
 - **2.1** `heavy.py` reads `$HEAVY_CONFIG`, else dev-workbench's `config/heavy/heavy.toml`, with `ship_lib`'s TOML reader. No file: the

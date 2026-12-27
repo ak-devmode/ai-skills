@@ -31,14 +31,16 @@ Usage:
   ship.py resume RUN
   ship.py prblock add|set|show PROGRESS.md [--repo R --pr N --unit U --title T | --level L --value V]
   ship.py unlock --config FILE --force [REPO | REPO/LEVEL ...]
-Output: run prints one line per step: `<env> <repo> #<pr> <step> ok|fail|n/a` (step: pick, ci,
-  rerun, update, merge, cd, deploy, backmerge, downpick, script, after), or `<env> <repo> wait <run>` once
-  when a level's lock is held by that run, then `DONE <run>` or
+Output: run prints one line per step: `<env> <repo> #<pr> <step> ok|fail|n/a` (step: pick,
+  pick-own, ci, rerun, update, approve, merge, cd, deploy, backmerge, downpick, script, after; #0 is
+  no PR of this run, e.g. the deploy of a level that already held it all), or
+  `<env> <repo> wait <run>` once when a level's lock is held by that run, then `DONE <run>` or
   `STOP <run>: <reason> — then: ship.py resume <run>`.
 Exit:   0 done / plan ok · 1 STOP · 2 usage
 State:  $SHIP_HOME (default ~/.cache/ship): runs/<run>/{run.json,journal.jsonl,prod-token}, wt/<run>/<repo>.
 """
 import argparse
+import collections
 import contextlib
 import fcntl
 import fnmatch
@@ -223,6 +225,7 @@ class Engine:
         self.approved = set()  # (level, repo, pr, head) the reviewer identity approved this run (D64)
         self.lost = {}  # (unit, operation, its steps so far) -> answers lost to transport (tick)
         self.locks = {}  # (repo, level) -> lock oid; None while the take is in flight. Level None: an older whole-repo lock
+        self._deploying = {}  # (level, repo, tip, since) -> its deploying commits (deploying)
         self.queue = {}  # repo -> (next try, gap, the Busy last seen) while another run holds its level
         self.dpath = os.path.join(self.dir, "deadlines.json")
         try:  # a resume keeps the first deadline of every wait (11.1-r2-13)
@@ -295,14 +298,14 @@ class Engine:
 
     # -- run
     def run(self):
+        self._held = open(os.path.join(self.dir, ".lock"), "a")
+        try:  # one engine per run on this host: a second `resume` must not adopt (11.1-r1-18)
+            fcntl.flock(self._held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:  # the run's state is the other process's: nothing below may write it (11.2-r6-04)
+            self.out(f"STOP {self.run_id}: another ship.py process is driving this run — let it finish "
+                     "or stop it first")
+            return 1
         try:
-            self._held = open(os.path.join(self.dir, ".lock"), "a")
-            try:  # one engine per run on this host: a second `resume` must not adopt (11.1-r1-18)
-                fcntl.flock(self._held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                self.out(f"STOP {self.run_id}: another ship.py process is driving this run — let it finish "
-                         "or stop it first")
-                return 1
             self.journal(event="start", host=socket.gethostname())
             self.rows = scope_rows(self.cfg, self.gh, self.spec["scopes"])
             for r in sorted({row["repo"] for _, _, row in self.rows}):
@@ -367,7 +370,7 @@ class Engine:
                 self.locks[(repo, lv)] = sl.lock_take(self.git(repo), lv, self.run_id, self.spec["owner"],
                                                       self.cfg["lock_hours"])
         except sl.Busy as e:
-            self.release(repo, need)
+            self.free(repo, need)
             self.queued(k, levels[-1], repo, e)
             raise
         self.queue.pop(repo, None)
@@ -416,6 +419,14 @@ class Engine:
             with contextlib.suppress(OSError):
                 self.save_deadlines()
 
+    def free(self, repo, levels=None):
+        """release() that must work: a lock still held after it is a STOP naming it, since a unit that
+        waited or moved on would keep it from every other run (11.2-r6-03)."""
+        self.release(repo, levels)
+        held = [sl.lock_name(*k) for k in self.locks if k[0] == repo and (not levels or k[1] in levels)]
+        if held:
+            raise Stop(f"{', '.join(held)}: this run is done with the lock but it would not release")
+
     def unreleased(self):
         ks = sorted(f"{r}/{lv}" if lv else r for r, lv in self.locks)
         return (f"; the lock on {', '.join(ks)} did not release — ship.py unlock --config {self.cfg['_path']} "
@@ -429,13 +440,13 @@ class Engine:
                 raise Stop(f"gh is logged in as {got or 'nobody'}, {repo} needs {want} — gh auth switch -u {want}")
 
     def deploy_configured(self):
-        """11.2 item 1: every level this run reaches where a repo deploys (cd_workflow not "none")
-        has its full deploy-proof config before anything moves — a missing key STOPs naming it."""
-        to = self.cfg["ladder"].index(self.spec["to"])
+        """11.2 item 1: every level this run writes, by promotion or by a heal, where a repo deploys
+        (cd_workflow not "none") has its full deploy-proof config before anything moves — a missing
+        key STOPs naming it."""
         for r in sorted({row["repo"] for _, _, row in self.rows}):
             if self.rc(r).get("script"):
                 continue  # a scripted repo proves its own deploy (D27)
-            for lv in self.cfg["ladder"][1:to + 1]:
+            for lv in written_levels(self.cfg, self.spec["to"]):
                 if lv in self.rc(r)["levels"] and self.cd_workflow(r, lv):
                     sl.deploy_target(self.cfg, r, lv)
 
@@ -483,10 +494,7 @@ class Engine:
         try:
             st = act(*unit)
             if st == "done":  # merged, proven, or nothing to write: the next run may write this level
-                self.release(unit[-1])
-                held = [sl.lock_name(*k) for k in self.locks if k[0] == unit[-1]]
-                if held:  # never move up still holding this level
-                    raise Stop(f"{', '.join(held)}: the work there is done but the lock would not release")
+                self.free(unit[-1])  # never move up still holding this level
             return st
         except sl.Busy:
             return "wait"
@@ -500,16 +508,29 @@ class Engine:
             self.sleep(sl.RETRY_DELAYS[n - 1])
             return "wait"
 
-    def converge(self):
+    def below(self, repo, lv):
+        """The next level under `lv` that `repo` has, or None."""
         lad = self.cfg["ladder"]
-        for i in range(len(lad) - 1, 0, -1):
-            hi, lo = lad[i], lad[i - 1]
-            rs = [r for r in self.repos() if hi in self.rc(r)["levels"] and lo in self.rc(r)["levels"]]
-            while True:
-                states = [self.tick(self.heal, hi, lo, r) for r in rs]
-                if all(s == "done" for s in states):
-                    break
-                self.sleep(self.cfg["poll_seconds"])
+        return next((x for x in reversed(lad[:lad.index(lv)]) if x in self.rc(repo)["levels"]), None)
+
+    def converge(self):
+        """Heal every downward edge, top first. An edge joins two neighbours among the levels a repo
+        has: one without staging heals main straight into develop (11.2-r8-01). An upper level can
+        advance while a lower edge heals, so passes repeat until one finds every edge closed (r5-03)."""
+        edges = [(hi, self.below(r, hi), r) for hi in reversed(self.cfg["ladder"])
+                 for r in self.repos() if hi in self.rc(r)["levels"]]
+        edges = [e for e in edges if e[1]]
+        while True:
+            for top in reversed(self.cfg["ladder"]):  # repos side by side, levels in turn
+                while not all([self.tick(self.heal, *e) == "done" for e in edges if e[0] == top]):
+                    self.sleep(self.cfg["poll_seconds"])
+            if all(self.contained(*e) for e in edges):
+                return
+
+    def contained(self, hi, lo, repo):
+        g = self.git(repo)
+        g.fetch()
+        return g.ok("merge-base", "--is-ancestor", f"origin/{hi}", f"origin/{lo}")
 
     def publish(self, lv):
         """PR block cells at a level boundary: `ok <merge sha7>` or `landed`."""
@@ -547,29 +568,78 @@ class Engine:
         if not pr:
             todo = self.todo(repo, lv)
             if todo is None:
-                return "done"
-            below = self.cfg["ladder"][self.cfg["ladder"].index(lv) - 1]
+                return self.landed(lv, repo, self.unit, lv, repo)
+            below = self.below(repo, lv)
             tip = [below] if self.spec.get("whole_tip") and below != self.cfg["ladder"][0] else []
             if not self.claim(repo, lv, *tip):  # a whole tip is read while no other run is part-way through it
                 return self.unit(lv, repo)
             self.build(repo, lv, head, todo)
             if g.run("rev-list", "--count", f"origin/{lv}..HEAD").strip() == "0":
-                return "done"  # every pick was net-empty: no PR GitHub would refuse (11.1-r2-10)
+                # every pick was net-empty: no PR GitHub would refuse (11.1-r2-10)
+                return self.landed(lv, repo, self.unit, lv, repo)
             self.check_locks()  # every remote mutation re-checks ownership first (11.1-r3-06)
             n = self.gh.pr_create(rc["slug"], lv, head, f"ship: {', '.join(self.spec['scopes'])} -> {lv} ({run})",
                                   self.pr_body(repo, lv))
             if tip:
-                self.release(repo, tip)
+                self.free(repo, tip)
             pr = self.gh.pr_view(rc["slug"], n)
         elif not self.claim(repo, lv):
             return self.unit(lv, repo)
         return self.drive(lv, repo, pr, "merge", "promote")
 
+    def landed(self, lv, repo, again, *unit, since=None):
+        """Nothing left to write on `lv`: "done" only once what is there is deployed. The commits may
+        be another run's, still deploying (11.2-r6-01), so this waits for the level's lock, observes
+        again (`again(*unit)`), and proves the newest deploying commit. `since` is the commit that
+        brought the content in, when known: then any deploy from it on is proof, and it owes none
+        if it did not itself deploy."""
+        g = self.git(repo)
+        cands = self.deploying(g, lv, repo, since)
+        if not cands or any(self.proven(lv, repo, c) for c in (cands if since else cands[:1])):
+            return "done"
+        if not self.claim(repo, lv):
+            return again(*unit)
+        wf, slug = self.cd_workflow(repo, lv), self.rc(repo)["slug"]
+        if since:  # commits land on `lo` without this lock (driver-merge): one that has deployed is enough
+            sha = next((c for c in cands if self.gh.cd_run(slug, lv, c, wf) == "success"), cands[0])
+        else:
+            sha = cands[0]
+            if self.gh.cd_run(slug, lv, sha, wf) is None:  # pushed under later commits: their run carried it
+                over = g.run("rev-list", "--first-parent", "-n", "20", f"{sha}..origin/{lv}").split()
+                sha = next((c for c in over if self.gh.cd_run(slug, lv, c, wf)), sha)
+        return self.prove(lv, repo, 0, sha)
+
+    def deploying(self, g, lv, repo, since=None):
+        """First-parent commits of `lv` that trigger its CD, newest first, no older than `since`; [] when
+        there is none to prove. Without `since` only the newest is returned. Reads at most 200 commits
+        (20 deploying ones, all `gh run list` shows): a deploy older than that is not in flight."""
+        if not self.cd_workflow(repo, lv):
+            return []
+        tip = g.tip(f"origin/{lv}")
+        key = (lv, repo, tip, since)
+        if key in self._deploying:
+            return self._deploying[key]
+        out, wf = [], self.cd_workflow(repo, lv)
+        if not since or self.deploys(g, lv, repo, f"{since}^1", since):
+            for ln in g.run("rev-list", "--first-parent", "--parents", "-n", "200", tip,
+                            *([f"^{since}^1"] if since else [])).splitlines():
+                c, *parents = ln.split()
+                if not parents or c != tip and not g.run("ls-tree", c, "--", wf):
+                    break  # the branch's root, or older than its CD workflow: neither deployed
+                if self.deploys(g, lv, repo, f"{c}^1", c):
+                    out.append(c)
+                    if not since or len(out) == 20:
+                        break
+        self._deploying[key] = out
+        return out
+
     def todo(self, repo, lv):
         """Plan rows of `repo` not yet on `lv` (None: nothing to ship), develop merge order."""
         if self.spec.get("whole_tip"):
             g = self.git(repo)
-            prev = self.cfg["ladder"][self.cfg["ladder"].index(lv) - 1]
+            prev = self.below(repo, lv)
+            if not prev:
+                raise Stop(f"{repo} has no level below {lv}: there is no whole tip to promote")
             return None if g.ok("merge-base", "--is-ancestor", f"origin/{prev}", f"origin/{lv}") else []
         rows = [u for u in self.plan["units"].get(repo, [])]
         left = [u for u in rows if landed_state(self.git(repo), u, f"origin/{lv}", self.cfg, self.plan) == "absent"]
@@ -591,7 +661,7 @@ class Engine:
         else:
             g.run("checkout", "-q", "--no-track", "-B", head, f"origin/{lv}")
         if self.spec.get("whole_tip"):
-            prev = self.cfg["ladder"][self.cfg["ladder"].index(lv) - 1]
+            prev = self.below(repo, lv)
             g.run("merge", "-q", "--no-ff", "-m", f"ship: {prev} -> {lv} whole tip ({self.run_id})", f"origin/{prev}")
         for u in todo:
             got = pick(g, u, self.cfg, self.plan)
@@ -676,14 +746,16 @@ class Engine:
             self.emit(lv, repo, n, "ci", "ok", ref=head)
             return "ok"
         log = "\n".join(self.gh.failed_log(rc["slug"], r["run_id"]) for r in bad if r.get("run_id"))
-        tries = sum(1 for k in self.seen if f" {repo} #{n} rerun ok@{head}" in k)
         flake = any(re.search(s, log) for s in self.cfg["flake_signatures"])
-        if flake and tries < 2 and all(r.get("run_id") for r in bad):
-            self.check_locks()
-            for rid in sorted({r["run_id"] for r in bad}):
-                self.gh.rerun(rc["slug"], rid)
-            self.emit(lv, repo, n, "rerun", "ok", ref=f"{head}#{tries + 1}")
-            return "wait"
+        if flake and all(r.get("run_id") for r in bad):
+            # GitHub's own attempt number per workflow run: a batch cut off half-way is still charged (11.2-r5-07)
+            at = {rid: self.gh.run_attempt(rc["slug"], rid) for rid in sorted({r["run_id"] for r in bad})}
+            if max(at.values()) <= 2:
+                self.check_locks()
+                for rid in at:
+                    self.gh.rerun(rc["slug"], rid)
+                self.emit(lv, repo, n, "rerun", "ok", ref=f"{head}#{max(at.values())}")
+                return "wait"
         self.emit(lv, repo, n, "ci", "fail", ref=head)
         raise Red(f"{repo} #{n} gating check(s) failed: {', '.join(sorted({r['name'] for r in bad}))}"
                   + (" (flake reruns used up)" if flake else ""))
@@ -799,7 +871,7 @@ class Engine:
 
     def after_merge(self, lv, repo, pr, kind):
         """CD wait + deploy proof for a merge into `lv` (D41/D45/D58)."""
-        rc, n, sha = self.rc(repo), pr["number"], pr["mergeCommit"]
+        n, sha = pr["number"], pr["mergeCommit"]
         self.done = getattr(self, "done", {})
         if kind == "promote":
             self.done[(lv, repo)] = sha
@@ -807,10 +879,16 @@ class Engine:
             return "done"
         g = self.git(repo)
         g.fetch()
-        wf = self.cd_workflow(repo, lv)
         if not self.deploys(g, lv, repo, f"{sha}^1", sha):
             self.emit(lv, repo, n, "deploy", "n/a", ref=sha)
             return "done"
+        return self.prove(lv, repo, n, sha)
+
+    def prove(self, lv, repo, n, sha):
+        """"done" once the CD run of `sha` on `lv` succeeded and the level serves it; #0 is no PR of this run."""
+        if self.proven(lv, repo, sha):
+            return "done"
+        rc, g, wf = self.rc(repo), self.git(repo), self.cd_workflow(repo, lv)
         st = self.gh.cd_run(rc["slug"], lv, sha, wf)
         if st in (None, "pending"):
             return self.wait(("cd", lv, repo, sha), f"{repo} CD for {sha[:8]}")
@@ -858,29 +936,45 @@ class Engine:
         return c if c and c != sha and g.ok("merge-base", "--is-ancestor", sha, c) else None
 
     def heal(self, hi, lo, repo):
-        """One downward edge: `merge -X ours origin/hi` into lo via a PR, hotfixes contained."""
-        rc = self.rc(repo)
-        head = f"ship/{self.run_id}/heal-{hi}-{lo}"
-        pr = self.gh.pr_find(rc["slug"], head)
+        """One downward edge: `merge -X ours origin/hi` into lo via a PR, hotfixes contained. Done only
+        when `hi`'s tip as fetched now is contained in `lo` and that deploy is proven (D55): `hi` can
+        advance while a heal lands or the run is stopped, and then the next round heals the rest
+        (11.2-r5-03, r6-02). Round 2 on have a numbered branch, since a merged PR keeps its head."""
+        rc, rnd = self.rc(repo), 1
+        while True:
+            name = f"{hi}-{lo}" + (f"-{rnd}" if rnd > 1 else "")
+            head = f"ship/{self.run_id}/heal-{name}"
+            pr = self.gh.pr_find(rc["slug"], head)
+            if not pr or pr["state"] != "MERGED":
+                break
+            self.emit(lo, repo, pr["number"], "backmerge", "ok", ref=pr["mergeCommit"])
+            if not self.proven(lo, repo, pr["mergeCommit"]):
+                if not self.claim(repo, lo):
+                    return self.heal(hi, lo, repo)
+                st = self.after_merge(lo, repo, pr, "heal")
+                if st != "done":
+                    return st
+            rnd += 1
         if pr and pr["state"] == "CLOSED":
             raise Stop(f"{repo} heal PR #{pr['number']} was closed by hand")
-        if pr and pr["state"] == "MERGED":
-            self.emit(lo, repo, pr["number"], "backmerge", "ok", ref=pr["mergeCommit"])
-            if not self.proven(lo, repo, pr["mergeCommit"]) and not self.claim(repo, lo):
-                return self.heal(hi, lo, repo)
-            return self.after_merge(lo, repo, pr, "heal")
         g = self.git(repo)
         g.fetch()
         ll.reset()
         if not pr:
             top = g.tip(f"origin/{hi}")  # pinned: another run may move the shared ref while this one judges
             if g.ok("merge-base", "--is-ancestor", top, f"origin/{lo}"):
-                return "done"
+                by = self.brought(g, top, lo)  # another run's heal, or this one's: its deploy is owed (D55)
+                return self.landed(lo, repo, self.heal, hi, lo, repo, since=by) if by else "done"
             if not self.claim(repo, lo):
                 return self.heal(hi, lo, repo)
             self.clean(g)
-            down = self.gh.pr_find(rc["slug"], f"ship/{self.run_id}/down-{hi}-{lo}")
+            down = self.gh.pr_find(rc["slug"], f"ship/{self.run_id}/down-{name}")
             if down:  # an earlier tick or run opened it: carry it before the heal is judged again
+                if down["state"] == "OPEN":  # `hi` may have dropped a hotfix since it was built (11.2-r5-02)
+                    back = resurrects(g, down["headRefOid"], f"origin/{lo}", top)
+                    if back:
+                        raise Stop(f"{repo}: down-pick #{down['number']} is stale: it would {back} — close it, merge that "
+                                   "edge by hand, then resume")
                 st = self.downpick(hi, lo, repo, down)
                 if st != "done":
                     return st
@@ -890,7 +984,7 @@ class Engine:
                 raise Stop(f"{repo}: {lost_reason(g, lost)} even after down-pick #{down['number']} — merge that "
                            "edge by hand, then resume")
             if lost:
-                return self.downpick(hi, lo, repo, self.open_downpick(g, hi, top, lo, repo, lost))
+                return self.downpick(hi, lo, repo, self.open_downpick(g, hi, top, lo, repo, lost, name))
             self.check_locks()
             ok, err = g.push(f"HEAD:refs/heads/{head}")
             if not ok:
@@ -903,7 +997,19 @@ class Engine:
         elif not self.claim(repo, lo):
             return self.heal(hi, lo, repo)
         st = self.drive(lo, repo, pr, "backmerge", "heal")
-        return st
+        return self.heal(hi, lo, repo) if st == "done" else st  # merged and proven: observe `hi` again
+
+    @staticmethod
+    def brought(g, top, lo):
+        """The commit on `lo`'s own line that merged `top` in; None when `top` is on that line itself."""
+        line = g.run("rev-list", "--first-parent", "--reverse", f"origin/{lo}", f"^{top}").split()
+        # first-parent history can leave `top` by a side: the first commit there that contains it
+        lo_i, hi_i = 0, len(line)
+        while lo_i < hi_i:  # containment never ends once begun, so it can be bisected
+            mid = (lo_i + hi_i) // 2
+            lo_i, hi_i = (lo_i, mid) if g.ok("merge-base", "--is-ancestor", top, line[mid]) else (mid + 1, hi_i)
+        c = line[lo_i] if lo_i < len(line) else None
+        return None if c and g.ok("merge-base", "--is-ancestor", top, f"{c}^1") else c
 
     def heal_merge(self, g, hi, top, lo, repo):
         """Merge `hi` at `top` into HEAD with -X ours; the hotfixes that merge would drop (contain)."""
@@ -916,13 +1022,13 @@ class Engine:
                            f"{sl.clip(p.stdout + p.stderr, 200)}")
         return contain(g, f"origin/{lo}", top, g.tip("HEAD"), f"origin/{self.cfg['ladder'][0]}")
 
-    def open_downpick(self, g, hi, high, lo, repo, lost):
+    def open_downpick(self, g, hi, high, lo, repo, lost, name):
         """The PR that cherry-picks the hotfixes the heal would drop onto `lo` (11.2-fix2 item 1).
         First the lost commits alone, then with the other hotfixes on their files (a hotfix amended
         or partly reverted later needs its neighbours). A set is taken only when it picks cleanly,
         brings back nothing `hi` has since dropped, and makes the heal lossless; else STOP. A branch
         already pushed (killed before its PR existed) is built on, so a later hotfix joins it."""
-        rc, head = self.rc(repo), f"ship/{self.run_id}/down-{hi}-{lo}"
+        rc, head = self.rc(repo), f"ship/{self.run_id}/down-{name}"
         low, first = f"origin/{lo}", f"origin/{self.cfg['ladder'][0]}"
         base, why = f"origin/{head}" if g.tip(f"origin/{head}") else low, []
         for shas in down_sets(g, low, high, first, [c for c, _ in lost]):
@@ -992,6 +1098,12 @@ class Engine:
 # ---------------------------------------------------------------- git decisions
 
 
+def written_levels(cfg, to):
+    """The levels a run to `to` can write: promotions up to it, and heals into every level below the top."""
+    lad = cfg["ladder"]
+    return lad[:max(lad.index(to) + 1, len(lad) - 1)]
+
+
 LOCKFILES = {"go.sum", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb",
              "composer.lock", "Cargo.lock", "poetry.lock", "uv.lock", "Gemfile.lock"}
 
@@ -1033,10 +1145,10 @@ def landed_state(g, u, target, cfg=None, plan=None):
     if not ke[0] - before[0]:
         return "absent"
     part = f"{len(ke[0])} of {len(ke[0]) + len(ke[1])} edits"
-    need = prereq_of(g, u, target, files_of(g, m), cfg, plan) if cfg else None
-    if need:
-        raise Stop(f"#{u['pr']} ({m[:10]}) {need} (only {part} of it are on {target})")
-    raise Stop(f"#{u['pr']} ({m[:10]}) is partly on {target}: {part} — a partial or reverted landing; resolve by hand")
+    pre = prereq_of(g, u, target, files_of(g, m), cfg, plan) if cfg else None
+    # adding that scope does not clear this STOP: every PR is judged against the target first (11.2-r7-01)
+    raise Stop(f"#{u['pr']} ({m[:10]}) is partly on {target}: {part} — a partial or reverted landing; resolve by hand"
+               + (f" ({pre[0]}{', scope ' + pre[1] if pre[1] else ''})" if pre else ""))
 
 
 def pick(g, u, cfg, plan):
@@ -1112,12 +1224,12 @@ def pick_own(g, u):
 def merge_extras(g, mc, source):
     """What merge `mc` holds that the PR's own commits do not say, one phrase per file; [] when it only
     combined its conflicts. `git merge-tree` redoes the merge: every hunk from that tree to mc's must
-    lie inside a conflict block, and no block may settle on nothing or on one side alone when the
-    side given up is the PR's (not on `source`, its base) — its commits would bring that back.
+    lie inside a conflict block, and no block may give up an edit of a side that is the PR's (not on
+    `source`, its base) — its commits would bring that back (gives_up).
     Anything not provably a resolution (binary, mode, modify/delete, octopus) counts as an edit."""
     if g.ok("rev-parse", "-q", "--verify", f"{mc}^3"):
         return ["is an octopus merge"]
-    p = g.run("-c", "merge.conflictStyle=merge", "merge-tree", "--write-tree", f"{mc}^1", f"{mc}^2", check=False)
+    p = g.run("-c", "merge.conflictStyle=diff3", "merge-tree", "--write-tree", f"{mc}^1", f"{mc}^2", check=False)
     if p.returncode not in (0, 1) or not p.stdout.split():
         raise Stop(f"git merge-tree --write-tree failed on {mc[:10]} (needs git >= 2.38): "
                    f"{sl.clip(p.stderr or p.stdout, 160)}")
@@ -1130,65 +1242,90 @@ def merge_extras(g, mc, source):
         except UnicodeDecodeError:
             out.append(f"edits {f} beyond its conflicts")
             continue
-        blocks, start, mid = [], None, None  # 1-based lines of <<<<<<<, =======, >>>>>>>
+        blocks, start, bar, mid = [], None, None, None  # 1-based lines of <<<<<<<, |||||||, =======, >>>>>>>
         for n, ln in enumerate(old, 1):
             if ln.startswith("<<<<<<< "):
-                start, mid = n, None
-            elif ln == "=======" and start:
+                start, bar, mid = n, None, None
+            elif ln.startswith("||||||| ") and start:
+                bar = bar or n
+            elif ln == "=======" and bar:
                 mid = mid or n
             elif ln.startswith(">>>>>>> ") and mid:
-                blocks.append((start, mid, n))
-                start = mid = None
+                blocks.append((start, bar, mid, n))
+                start = bar = mid = None
         gone, added, inside = set(), {}, []
         for h in re.split(r"^(?=@@ -)", diff, flags=re.M)[1:]:
             at, count = re.match(r"@@ -(\d+)(?:,(\d+))? ", h).groups()
             at, count = int(at), int(count or 1)
             gone |= set(range(at, at + count))
             added[at] = [x[1:] for x in h.split("\n")[1:] if x.startswith("+")]
-            inside.append(any(s <= at and at + max(count, 1) - 1 <= e for s, _, e in blocks))
+            inside.append(any(s <= at and at + max(count, 1) - 1 <= e for s, _, _, e in blocks))
         if not inside or not all(inside):
             out.append(f"edits {f} beyond its conflicts")
             continue
-        for s, m, e in blocks:
+        for s, b, m, e in blocks:
             got = [x for n in range(s, e + 1) for x in ([] if n in gone else [old[n - 1]]) + added.get(n, [])]
-            one, two = old[s:m - 1], old[m:e - 1]
-            if ours and one != got and got in (two, []) or theirs and two != got and got in (one, []):
+            one, base, two = old[s:b - 1], old[b:m - 1], old[m:e - 1]
+            if ours and gives_up(base, one, two, got) or theirs and gives_up(base, two, one, got):
                 out.append(f"drops the PR's side of a conflict in {f}")
                 break
     return out
 
 
+def gives_up(base, mine, other, got):
+    """Does resolving a conflict block to `got` give up part of what `mine` changed in `base`? Every
+    line it added must be there and every line it removed gone. One other shape passes: a rewrite,
+    where no changed line of either side survives and there is a new line for each of mine. Anything
+    between (some of mine kept, some not) cannot be told from a discarded edit (11.2-r5-01)."""
+    base, mine, other, got = map(collections.Counter, (base, mine, other, got))
+    added, removed = mine - base, base - mine
+    if any(got[x] > mine[x] for x in removed):
+        return True
+    missing = added - got
+    if not missing:
+        return False
+    kept = got & (added | (other - base))
+    new = got - (base | mine | other)
+    return bool(kept) or sum(new.values()) < sum(missing.values())
+
+
 def prereq_of(g, u, base, files, cfg, plan):
-    """`needs #N (<subject>) from develop, not in this run — add scope S to the run` for the
-    latest unlisted develop PR in base..M^1 touching `files`, or None (prerequisite closure)."""
+    """(`possible prerequisite #N (<subject>) from develop, not in this run`, its scope or None) for the
+    latest unlisted develop PR in base..M^1 touching `files`, or None. Possible: sharing a file does
+    not prove the PR is needed."""
     files = {f for f in files if f}
     if not files:
         return None
     listed = {x["merge"] for xs in plan["units"].values() for x in xs}
-    # no pathspec: `log -- <files>` hides a PR merge that is TREESAME to its feature side
-    for ln in g.run("log", "--first-parent", "--format=%H %s", f"{base}..{u['merge']}^1").splitlines()[:500]:
-        sha, subj = ln.split(" ", 1)
-        if sha in listed or not files & set(g.run("diff", "--name-only", f"{sha}^1", sha).split()):
+    # One log of the whole range, each commit against its first parent. No pathspec: `log -- <files>`
+    # hides a PR merge that is TREESAME to its feature side. No cut-off: the PR may be old (11.2-r7-04).
+    log = g.run("log", "--first-parent", "--diff-merges=first-parent", "--name-only", "--format=%x00%H %s",
+                f"{base}..{u['merge']}^1")
+    for entry in log.split("\0")[1:]:
+        top, *names = entry.split("\n")
+        sha, subj = top.split(" ", 1)
+        if sha in listed or not files & set(names):
             continue
         num = sl.PR_MERGE.search(subj)
-        scope = find_scope(cfg, num.group(1)) if num else None
-        return (f"needs {'#' + num.group(1) if num else sha[:10]} ({subj[:60]}) from {cfg['ladder'][0]}, not in "
-                f"this run — add {('scope ' + scope) if scope else 'its scope'} to the run")
+        return (f"possible prerequisite {'#' + num.group(1) if num else sha[:10]} ({subj[:60]}) from "
+                f"{cfg['ladder'][0]}, not in this run", find_scope(cfg, u["repo"], num.group(1)) if num else None)
     return None
 
 
 def prereq_reason(g, u, files, cfg, plan):
-    """Name the unlisted develop PR the failed pick most likely needs (prerequisite closure)."""
-    need = prereq_of(g, u, "HEAD", files, cfg, plan)
-    if need:
-        return f"#{u['pr']} does not pick cleanly onto the target ({', '.join(files[:4])}): it {need}"
-    return f"#{u['pr']} does not pick cleanly onto the target ({', '.join(files[:4]) or 'no file named'}) — resolve by hand"
+    """A failed pick, with the unlisted develop PR it may need (prerequisite closure)."""
+    why = f"#{u['pr']} does not pick cleanly onto the target ({', '.join(files[:4]) or 'no file named'})"
+    pre = prereq_of(g, u, "HEAD", files, cfg, plan)
+    if pre:
+        return f"{why}: {pre[0]} — add {'scope ' + pre[1] if pre[1] else 'its scope'} to the run, or resolve by hand"
+    return f"{why} — resolve by hand"
 
 
-def find_scope(cfg, num):
-    for p in glob.glob(os.path.join(cfg["_docs"], cfg["plans"], "*", "progress.md")):
+def find_scope(cfg, repo, num):
+    """The scope whose PR block lists `repo` #num: a PR number alone repeats across repos (11.2-r7-02)."""
+    for p in sorted(glob.glob(os.path.join(cfg["_docs"], cfg["plans"], "*", "progress.md"))):
         parsed = sl.prblock_parse(open(p).read())
-        if parsed and any(r["pr"] == int(num) for r in parsed[1]):
+        if parsed and any(r["repo"] == repo and r["pr"] == int(num) for r in parsed[1]):
             return os.path.basename(os.path.dirname(p))
     return None
 
@@ -1249,14 +1386,25 @@ def down_pick(g, shas, lower, higher):
         got = cherry(g, c, *(["-m", "1"] if g.ok("rev-parse", "-q", "--verify", f"{c}^2") else []))
         if isinstance(got, str):
             return f"conflicts in {got} (picking {c[:10]}, {subject(g, c)})"
-    tip = g.tip("HEAD")  # by sha: landed_lib may cache by the name it is given
-    for c in shas:
+    back = resurrects(g, g.tip("HEAD"), lower, higher)
+    return f"would {back}" if back else None
+
+
+def resurrects(g, tip, lower, higher):
+    """What the picks in lower..tip would bring back onto `lower` though `higher` no longer has it, or
+    None. Judged on what the branch holds, so picks an earlier run pushed count too."""
+    tip, lower, higher = (g.run("rev-parse", "--verify", f"{x}^{{commit}}") for x in (tip, lower, higher))
+    # by sha: landed_lib may cache by the name it is given
+    picked = [sl.PICKED.findall(g.run("log", "-1", "--format=%B", x))
+              for x in g.run("rev-list", "--reverse", "--no-merges", f"{lower}..{tip}").split()]
+    for c in dict.fromkeys(src[-1] for src in picked if src):
         got, hi, lo = (ll.kept_edits(g.path, f"{c}^1", c, x) for x in (tip, higher, lower))
         if got is None or hi is None or lo is None:
             raise Stop(f"hotfix {c[:10]}: its edits could not be read against the down-pick (git failed)")
         back = got[0] - hi[0] - lo[0]
         if back:
-            return f"would bring back {len(back)} edit(s) of {c[:10]} in {', '.join(files_of(g, c))} that {higher} dropped"
+            return (f"bring back {len(back)} edit(s) of {c[:10]} in {', '.join(files_of(g, c))} "
+                    f"that the level above dropped")
     return None
 
 
@@ -1343,7 +1491,7 @@ def make_plan(cfg, gh, spec, rows, gitf, out=None):
             continue
         if pr["baseRefName"] != first:
             raise Stop(f"{row['repo']} #{row['pr']} merged into {pr['baseRefName']}, not {first}")
-        u = {"pr": row["pr"], "merge": pr["mergeCommit"], "scope": scope, "title": row["title"] or pr.get("title", "")}
+        u = {"repo": row["repo"], "pr": row["pr"], "merge": pr["mergeCommit"], "scope": scope, "title": row["title"] or pr.get("title", "")}
         units.setdefault(row["repo"], []).append(u)
     repos = sorted({r["repo"] for _, _, r in rows}, key=lambda r: (tier_of(cfg, r), r))
     for r in repos:
@@ -1372,7 +1520,7 @@ def make_plan(cfg, gh, spec, rows, gitf, out=None):
                 raise Stop(f"{r} {lv}: lock state unreadable ({why}) — fix gh access, then re-plan")
             if locked:
                 raise Stop(f"{r}: branch {lv} is locked — unlock it on GitHub first")
-        writes = [None, *cfg["ladder"][:cfg["ladder"].index(spec["to"]) + 1]]
+        writes = [None, *written_levels(cfg, spec["to"])]
         for lv, (_, info) in sl.lock_list(gitf(r)).items():
             if lv in writes and info.get("run") != spec.get("run"):
                 if not sl.lock_live(info):
@@ -1681,7 +1829,7 @@ def init(docs, project, paths, gh, org=None, account=None, check=False, out=prin
         rc = cfg["repos"][name]
         if rc.get("script"):
             continue  # a scripted repo proves its own deploy (D27)
-        for lv in cfg["ladder"][1:]:  # the engine proves deploys past the first level (Engine.deploy_configured)
+        for lv in written_levels(cfg, cfg["ladder"][-1]):  # what Engine.deploy_configured requires
             lvc = (rc.get("levels") or {}).get(lv)
             if lvc is None or lvc.get("cd_workflow", rc.get("cd_workflow")) in (None, "", "none"):
                 continue
@@ -1742,15 +1890,20 @@ def exit_on_signals():
         signal.signal(s, leave)
 
 
-def stay_awake():
+def stay_awake(out=say):
     """Keep a Mac from idle-sleeping while a run or resume drives (2026-12-23: scope 179's
     backmerge merged on GitHub at 21:48, but the MBA idle-slept on battery and the engine's gh
     call came back at 22:50 — subprocess timeouts run on a clock that stops during sleep).
-    caffeinate -w exits with this process; a lid close still sleeps. No-op off macOS."""
-    if sys.platform == "darwin" and shutil.which("caffeinate"):
-        with contextlib.suppress(OSError):
-            subprocess.Popen(["caffeinate", "-is", "-w", str(os.getpid())],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    caffeinate -w exits with this process; a lid close still sleeps. No-op off macOS. Without it the
+    run goes on, since a sleep only delays it, but says so; caffeinate's own errors reach stderr."""
+    if sys.platform != "darwin":
+        return
+    try:
+        if not shutil.which("caffeinate"):
+            raise OSError("caffeinate is not on PATH")
+        subprocess.Popen(["caffeinate", "-is", "-w", str(os.getpid())], stdout=subprocess.DEVNULL)
+    except OSError as e:
+        out(f"warning: this Mac may idle-sleep during the run and stall it: {e}")
 
 
 def main(argv=None, gh=None, host=None, ask=None, out=say):
@@ -1849,7 +2002,7 @@ def main(argv=None, gh=None, host=None, ask=None, out=say):
             with open(os.path.join(home(), "runs", spec["run"], "run.json"), "w") as fh:
                 json.dump(spec, fh, indent=1)
             out(f"run {spec['run']}")
-        stay_awake()
+        stay_awake(out)
         return Engine(cfg, spec, gh, host, ask=ask, out=out).run()
     except Stop as e:
         out(f"STOP: {e}")

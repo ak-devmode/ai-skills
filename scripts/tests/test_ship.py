@@ -26,7 +26,7 @@ ship = load("ship.py")
 sl = ship.sl  # the ship_lib ship.py imported: one Stop class for engine and tests
 Stop = sl.Stop
 
-LINE = re.compile(r"^(develop|staging|main) [\w-]+ #\d+ (pick|ci|rerun|update|approve|merge|cd|deploy|backmerge|downpick|script|after) "
+LINE = re.compile(r"^(develop|staging|main) [\w-]+ #\d+ (pick|pick-own|ci|rerun|update|approve|merge|cd|deploy|backmerge|downpick|script|after) "
                   r"(ok|fail|n/a)$")
 
 
@@ -110,6 +110,9 @@ class FakeGH:
 
     def failed_log(self, slug, run_id):
         return self.flake_log
+
+    def run_attempt(self, slug, run_id):
+        return 1 + self.reruns.count((slug, run_id))
 
     def rerun(self, slug, run_id):
         if self.rerun_rc:
@@ -400,6 +403,7 @@ class Picks(Fixture):
         text = self.read("svc", "staging", "a.txt")
         self.assertIn("line 5 pr2\n", text)
         self.assertNotIn("rider", text)
+        self.assertIn("staging svc #2 pick-own ok", self.steps())
         self.assertEqual(self.read("svc", "staging", "b.txt"), "pr2")
         self.assertNotIn("rider.txt", git(bare, "ls-tree", "--name-only", "staging").split())
         m = self.gh.prs[("org/svc", 2)]["mergeCommit"]
@@ -481,6 +485,47 @@ class Picks(Fixture):
                 git(t, "commit", "-qm", "merge")
                 self.assertEqual(ship.merge_extras(sl.Git(t), git(t, "rev-parse", "HEAD").strip(), "b"), want)
 
+    def test_a_block_that_keeps_only_part_of_the_prs_side_is_refused(self):
+        """11.2-r5-01: judged line by line against the block's base, not only when a whole side is kept."""
+        gives = ship.gives_up
+        base = ["a", "b"]
+        for name, mine, other, got, want in (
+                ("all of mine and theirs", ["a", "b", "m1", "m2"], ["a", "b", "t"], ["a", "b", "m1", "m2", "t"], False),
+                ("half of mine", ["a", "b", "m1", "m2"], ["a", "b", "t"], ["a", "b", "m1", "t"], True),
+                ("half of mine and a new line", ["a", "m1", "m2"], ["a", "t"], ["a", "m1", "t", "new"], True),
+                ("a line mine removed is back", ["a"], ["a", "b", "t"], ["a", "b", "t"], True),
+                ("only theirs plus a new line", ["a", "b", "m"], ["a", "b", "t"], ["a", "b", "t", "new"], True),
+                ("both rewritten into one", ["a", "m"], ["a", "t"], ["a", "m and t"], False),
+                ("two of mine rewritten into one", ["m1", "m2"], ["t1", "t2"], ["new"], True),
+                ("a repeated line lost once", ["a", "b", "x", "x"], ["a", "b", "t"], ["a", "b", "x", "t"], True)):
+            with self.subTest(name):
+                self.assertEqual(gives(base, mine, other, got), want)
+
+    def test_a_partly_discarded_block_is_an_extra_on_a_real_merge(self):
+        t = tempfile.mkdtemp(dir=self.t)
+
+        def put(*lines):
+            with open(os.path.join(t, "a.txt"), "w") as f:
+                f.write("\n".join(["top", *lines, "end"]) + "\n")
+        git(t, "init", "-q", "-b", "a")
+        put("mid")
+        git(t, "add", ".")
+        git(t, "commit", "-qm", "base")
+        git(t, "checkout", "-qb", "b")
+        put("develop")
+        git(t, "commit", "-qam", "b")
+        git(t, "checkout", "-q", "a")
+        put("pr one", "pr two")
+        git(t, "commit", "-qam", "a")
+        for got, want in ((("pr one", "pr two", "develop"), []),
+                          (("pr one", "develop"), ["drops the PR's side of a conflict in a.txt"])):
+            with self.subTest(got):
+                git(t, "checkout", "-q", "--detach", "a")
+                subprocess.run(["git", "-C", t, "merge", "-q", "b"], capture_output=True)
+                put(*got)
+                git(t, "commit", "-qam", "merge")
+                self.assertEqual(ship.merge_extras(sl.Git(t), git(t, "rev-parse", "HEAD"), "b"), want)
+
     def test_prod_prompt_names_a_pr_picked_commit_by_commit(self):
         self.resolved_pr()
         self.answer = "yes"
@@ -509,7 +554,7 @@ class Picks(Fixture):
     def test_own_commits_that_conflict_too_stop_and_leave_nothing(self):
         self.resolved_pr(("a.txt", "line 5 rider + pr2\n", "line 5 final\n"))
         self.assertEqual(self.run_to("staging", "s1"), 1)
-        self.assertIn("#2 does not pick cleanly onto the target (a.txt): it needs #3", self.stop())
+        self.assertIn("#2 does not pick cleanly onto the target (a.txt): possible prerequisite #3", self.stop())
         self.assertEqual(self.gh.merges, [])
 
     def test_already_landed_by_x_provenance_or_full_containment_is_skipped(self):
@@ -570,8 +615,10 @@ class Picks(Fixture):
         self.scope("s0", [("svc", 1)])
         self.scope("s1", [("svc", 2)])
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
-        self.assertIn("needs #1", self.stop())
-        self.assertIn("add scope s0 to the run (only 1 of 2 edits of it are on origin/staging)", self.stop())
+        self.assertIn("partly on origin/staging: 1 of 2 edits — a partial or reverted landing; resolve by hand "
+                      "(possible prerequisite #1 (", self.stop())
+        self.assertIn("not in this run, scope s0)", self.stop())
+        self.assertNotIn("add scope", self.stop())  # adding it does not clear this stop (11.2-r7-01)
 
     def test_prerequisite_closure_stop_names_the_unlisted_pr_and_scope(self):
         self.repo("svc")
@@ -581,8 +628,41 @@ class Picks(Fixture):
         self.scope("s0", [("svc", 1)])
         self.scope("s1", [("svc", 2)])
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
-        self.assertIn("needs #1", self.stop())
-        self.assertIn("add scope s0", self.stop())
+        self.assertIn("possible prerequisite #1 (", self.stop())
+        self.assertIn("add scope s0 to the run, or resolve by hand", self.stop())
+
+    def test_the_named_scope_is_the_one_of_that_repo(self):  # 11.2-r7-02
+        self.repo("svc")
+        self.repo("other")
+        self.config({"svc": "", "other": ""})
+        self.feature("svc", 1, [("new.txt", "", "x=1\n")])
+        self.feature("svc", 2, [("new.txt", "x=1\n", "x=2\n")])
+        self.scope("a-other", [("other", 1)])  # another repo's PR with the same number
+        self.scope("s1", [("svc", 2)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
+        self.assertIn("add its scope to the run", self.stop())
+        self.scope("s0", [("svc", 1)])
+        self.out.clear()
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
+        self.assertIn("add scope s0 to the run", self.stop())
+
+    def test_an_old_prerequisite_behind_hundreds_of_commits_is_found(self):  # 11.2-r7-04
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("new.txt", "", "x=1\n")])
+        w = self.src["svc"]
+        git(w, "fetch", "-q", "origin")
+        tip = git(w, "rev-parse", "origin/develop")
+        stream = "".join(f"commit refs/heads/filler\ncommitter t <t@t> {1700000000 + i} +0000\ndata 1\nf\n"
+                         + (f"from {tip}\n" if not i else "") + f"M 100644 inline z.txt\ndata {len(str(i))}\n{i}\n"
+                         for i in range(520))
+        subprocess.run(["git", "-C", w, "fast-import", "--quiet"], input=stream, text=True, check=True)
+        git(w, "push", "-q", "origin", "filler:refs/heads/develop")
+        self.feature("svc", 2, [("new.txt", "x=1\n", "x=2\n")])
+        self.scope("s0", [("svc", 1)])
+        self.scope("s1", [("svc", 2)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 1)
+        self.assertIn("possible prerequisite #1 (", self.stop())
 
     def test_go_mod_closure_stops_when_producer_commit_is_not_on_target(self):
         self.repo("lib", {"go.mod": "module example.com/kh/lib\n\ngo 1.22\n", "l.go": "package lib\n"})
@@ -841,6 +921,74 @@ class Heals(Fixture):
         self.assertIn("block 6 hot", text)
         self.assertNotIn("bad", text)
 
+    def test_an_open_down_pick_the_higher_level_reverted_since_is_not_merged(self):
+        """11.2-r5-02: the run dies with the down PR open, then staging drops the hotfix."""
+        hot, = self.stranded(("block 6\n", "block 6 hot\n"))
+        real = self.gh.pr_create
+
+        def call(slug, base, head, *a):
+            n = real(slug, base, head, *a)
+            if "/down-" in head:
+                raise Crash()
+            return n
+        self.gh.pr_create = call
+        with self.assertRaises(Crash):
+            self.run_to("main", "s1")
+        self.gh.pr_create = real
+        self.hotfix("svc", "staging", "n.txt", "block 6 hot\n", "block 6\n", "drop it")
+        run = os.listdir(os.path.join(self.t, "ship", "runs"))[0]
+        self.assertEqual(self.ship("resume", run), 1)
+        self.assertIn("is stale: it would bring back 1 edit(s) of " + hot[:10] + " in n.txt", self.stop())
+        self.assertEqual(self.downs()[0]["state"], "OPEN")
+        self.assertNotIn("block 6 hot", self.read("svc", "develop", "n.txt"))
+
+    def closed(self, *edges):
+        bare = self.gh.remotes["org/svc"]
+        for hi, lo in edges:
+            self.assertEqual(subprocess.run(["git", "-C", bare, "merge-base", "--is-ancestor", hi, lo]).returncode, 0,
+                             (hi, lo))
+
+    def advance(self, when, level="main"):
+        """Push one hotfix to `level` inside the first merge into `when` that comes from a heal."""
+        def hook(slug, base, n):
+            if base == when and "/heal-" in self.gh.prs[(slug, n)]["headRefName"]:
+                self.gh.on_merge = None
+                self.hotfix("svc", level, "a.txt", "line 9\n", "line 9 late\n", "late")
+        self.gh.on_merge = hook
+
+    def test_a_higher_tip_that_moves_during_its_heal_is_healed_again(self):  # 11.2-r5-03
+        for when in ("staging", "develop"):  # during its own heal, and during the edge below
+            with self.subTest(when):
+                self.tearDown()
+                self.setUp()
+                self.advance(when)
+                self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+                self.assertIsNone(self.gh.on_merge)
+                self.closed(("main", "staging"), ("staging", "develop"))
+                self.assertIn("line 9 late", self.read("svc", "develop", "a.txt"))
+
+    def test_a_resume_after_a_merged_heal_observes_the_higher_tip_again(self):  # 11.2-r6-02
+        self.gh.crash_on = None
+
+        def hook(slug, base, n):
+            if "/heal-main-" in self.gh.prs[(slug, n)]["headRefName"]:
+                self.gh.on_merge = None
+                raise Crash()
+        self.gh.on_merge = hook
+        with self.assertRaises(Crash):
+            self.run_to("main", "s1")
+        self.hotfix("svc", "main", "a.txt", "line 9\n", "line 9 late\n", "late")
+        run = os.listdir(os.path.join(self.t, "ship", "runs"))[0]
+        self.assertEqual(self.ship("resume", run), 0, self.out)
+        self.closed(("main", "staging"), ("staging", "develop"))
+
+    def test_a_repo_without_staging_heals_main_into_develop(self):  # 11.2-r8-01
+        self.config({"svc": ""}, levels=("develop", "main"))
+        self.hotfix("svc", "main", "a.txt", "line 25\n", "line 25 hot\n")
+        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        self.closed(("main", "develop"))
+        self.assertIn("line 25 hot", self.read("svc", "develop", "a.txt"))
+
     def test_down_pick_conflict_stops_naming_commit_and_files(self):
         hot, = self.stranded(("block 1\n", "block 1 hot\n"))
         self.assertEqual(self.run_to("main", "s1"), 1)
@@ -1042,6 +1190,24 @@ class Gates(Fixture):
         self.gh.flake_log = "ECONNRESET"
         self.assertEqual(self.run_to("staging", "s1"), 1)
         self.assertEqual(len(self.gh.reruns), 2)
+        self.assertIn("flake reruns used up", self.stop())
+
+    def test_a_rerun_batch_cut_off_half_way_is_still_charged(self):
+        """11.2-r5-07: run 7 is re-run, run 8's answer is lost; each resume does the same again."""
+        self.gh.checks_of["org/svc"] = [{"name": "test", "state": "FAILURE", "run_id": r} for r in ("7", "8")]
+        self.gh.flake_log, real = "ECONNRESET", self.gh.rerun
+
+        def rerun(slug, rid):
+            if rid == "8":
+                raise sl.Stop("gh run rerun: denied")
+            real(slug, rid)
+        self.gh.rerun = rerun
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        run = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+        for _ in range(3):
+            self.out.clear()
+            self.assertEqual(self.ship("resume", run), 1)
+        self.assertEqual(self.gh.reruns, [("org/svc", "7")] * 2)
         self.assertIn("flake reruns used up", self.stop())
 
     def test_moved_pr_base_updates_branch_and_rewaits(self):
@@ -1832,6 +1998,29 @@ class LockQueue(LockFixture):
         self.assertIn("svc/staging", str(cm.exception))
         self.assertEqual(eng.tick(lambda *u: "done", "staging", "svc"), "done")
         self.assertEqual(self.held(), {})
+
+    def test_a_wait_that_cannot_let_go_of_a_lock_stops(self):  # 11.2-r6-03
+        eng = self.engine()
+        sl.lock_take(self.g, "main", "other", "bob", 12)  # staging is taken, then main is refused
+        with mock.patch.object(sl, "lock_release", lambda *a: False), self.assertRaises(Stop) as cm:
+            self.wants(eng, "staging", "main")
+        self.assertIn("svc/staging", str(cm.exception))
+        self.assertIn("would not release", str(cm.exception))
+
+    def test_a_refused_second_resume_leaves_the_runs_wait_clock(self):  # 11.2-r6-04
+        sl.lock_take(self.g, "staging", "other", "bob", 12)
+        eng = self.engine()
+        self.wants(eng, "staging")
+        with open(eng.dpath) as fh:
+            before = fh.read()
+        self.assertIn("staging", before)
+        import fcntl
+        with open(os.path.join(eng.dir, ".lock"), "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(self.engine().run(), 1)
+        self.assertIn("another ship.py process is driving this run", self.stop())
+        with open(eng.dpath) as fh:
+            self.assertEqual(fh.read(), before)
 
     def test_a_waiting_unit_holds_nothing(self):
         sl.lock_take(self.g, "main", "other", "bob", 12)
@@ -2997,6 +3186,7 @@ class DeployConfigEngine(Fixture):
         self.config({"svc": 'cd_workflow = ".github/workflows/cd.yml"\nhost = "app"\n'
                             'upstream_conf = "/opt/wellmed/nginx/upstream-svc.conf"'}, deploy=False,
                     extra='[deploy.roles.app]\nflock = "/var/lock/wellmed-nginx-edit.lock"\nnginx_pid = "/run/nginx.pid"\n'
+                          '[deploy.hosts.develop]\napp = "i-0c1d2e3f4a5b6c7d8"\n'
                           '[deploy.hosts.staging]\napp = "i-0a52f9a2780aaf5fb"')
         self.scope("1-a", [("svc", 7)])
         self.answer = "yes"
@@ -3006,6 +3196,107 @@ class DeployConfigEngine(Fixture):
         self.assertIn("[deploy.hosts.main] app", self.stop())
         self.assertEqual(git(self.gh.remotes["org/svc"], "rev-parse", "staging"), before)
         self.assertEqual(self.host.reads, [])
+
+
+class HealTargets(Fixture):
+    """11.2-r5-04: a heal writes every level below the top, so each needs its deploy config."""
+
+    def test_a_heal_only_level_without_deploy_config_stops_before_anything_moves(self):
+        self.repo("svc", {"a.txt": "a\n", ".github/workflows/cd.yml":
+                          "on:\n  push:\n    branches: [develop, staging, main]\njobs: {}\n"})
+        self.feature("svc", 7, [("b.txt", "", "pr7\n")])
+        self.config({"svc": 'cd_workflow = ".github/workflows/cd.yml"\nhost = "app"\n'
+                            'upstream_conf = "/opt/wellmed/nginx/upstream-svc.conf"'}, deploy=False,
+                    extra='[deploy.roles.app]\nflock = "/var/lock/wellmed-nginx-edit.lock"\nnginx_pid = "/run/nginx.pid"\n'
+                          '[deploy.hosts.staging]\napp = "i-0a52f9a2780aaf5fb"\n'
+                          '[deploy.hosts.main]\napp = "i-0d9ed74d870f96048"')
+        self.scope("1-a", [("svc", 7)])
+        self.assertEqual(self.run_to("main", "1-a"), 1)
+        self.assertIn("[deploy.hosts.develop] app", self.stop())
+        self.assertEqual((self.gh.merges, self.host.reads), ([], []))
+
+    def test_the_levels_a_run_writes(self):
+        cfg = {"ladder": ["develop", "staging", "uat", "main"]}
+        self.assertEqual(ship.written_levels(cfg, "staging"), ["develop", "staging", "uat"])
+        self.assertEqual(ship.written_levels(cfg, "main"), cfg["ladder"])
+
+
+class NothingLeftToWrite(LockFixture):
+    """11.2-r6-01: the content is on the level, by another run's merge. That is not a deploy."""
+    CD = "on:\n  push:\n    branches: [develop, staging, main]\njobs: {}\n"
+
+    def setUp(self):
+        super().setUp()
+        self.config({"svc": 'cd_workflow = ".github/workflows/cd.yml"'})
+        w = self.w
+        git(w, "fetch", "-q", "origin")
+        git(w, "checkout", "-q", "--detach", "origin/main")
+        self.write("svc", ".github/workflows/cd.yml", self.CD)
+        git(w, "add", "-A")
+        git(w, "commit", "-qm", "cd")
+        for lv in ("staging", "main"):
+            git(w, "push", "-q", "origin", f"HEAD:refs/heads/{lv}")
+        bare_merge(self.gh.remotes["org/svc"], "develop", "main", "Merge main into develop")
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)  # the other run: it lands #1
+        self.out.clear()
+        self.gh.merges.clear()
+        self.tip = git(self.gh.remotes["org/svc"], "rev-parse", "staging")
+
+    def test_a_deployed_level_is_proven_and_done(self):
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+        self.assertEqual(self.gh.merges, [])
+        self.assertIn("staging svc #0 cd ok", self.steps())
+        self.assertIn("staging svc #0 deploy ok", self.steps())
+
+    def test_a_failed_deploy_of_it_stops(self):
+        self.gh.cd = "failure"
+        self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertIn(f"svc staging CD failed for {self.tip[:8]}", self.stop())
+
+    def test_a_level_serving_something_else_is_not_done(self):
+        self.host.obs = lambda env, rc: {"flock": True, "complete": rec("sha-0000000"), "upstreams": [
+            {"name": "blue", "file_mtime": 1, "worker_start": 2, "image": "r/x:sha-0000000", "healthy": True}]}
+        cfg = ship.load_config(self.cfg)
+        eng = ship.Engine(cfg, {"run": "r", "owner": "a", "scopes": ["s1"]}, self.gh, self.host,
+                          out=self.out.append, sleep=lambda s: None)
+        eng.claim("svc", "staging")
+        self.assertEqual(eng.landed("staging", "svc", self.fail), "wait")
+        eng.release()
+
+    def test_it_waits_for_the_run_that_holds_the_level(self):
+        oid = sl.lock_take(self.g, "staging", "other", "bob", 12)
+        cfg = ship.load_config(self.cfg)
+        eng = ship.Engine(cfg, {"run": "r", "owner": "a", "scopes": ["s1"]}, self.gh, self.host,
+                          out=self.out.append, sleep=lambda s: None)
+
+        def act(lv, repo):
+            return eng.landed(lv, repo, act, lv, repo)
+        self.assertEqual(eng.tick(act, "staging", "svc"), "wait")
+        self.assertIn("staging svc wait other", self.out)
+        sl.lock_release(self.g, "staging", oid)
+        eng.queue.clear()
+        self.assertEqual(eng.tick(act, "staging", "svc"), "done")
+        self.assertEqual(self.held(), {})
+
+    def test_a_commit_pushed_under_later_ones_is_proven_by_their_run(self):
+        w = self.w
+        git(w, "fetch", "-q", "origin")
+        git(w, "checkout", "-q", "--detach", "origin/staging")
+        for i in range(2):
+            self.edit("svc", "a.txt", f"line {i}\n", f"line {i} x\n")
+            git(w, "commit", "-qam", f"c{i}")
+        git(w, "push", "-q", "origin", "HEAD:refs/heads/staging")
+        tip = git(w, "rev-parse", "HEAD")
+        g = sl.Git(w)
+        g.fetch()
+        eng = ship.Engine(ship.load_config(self.cfg), {"run": "r", "owner": "a", "scopes": ["s1"]}, self.gh, self.host,
+                          out=self.out.append, sleep=lambda s: None)
+        with mock.patch.object(eng, "deploying", lambda *a: [git(w, "rev-parse", "HEAD^")]), \
+                mock.patch.object(self.gh, "cd_run", lambda slug, lv, sha, wf: "success" if sha == tip else None):
+            eng.claim("svc", "staging")
+            self.assertEqual(eng.landed("staging", "svc", self.fail), "done")
+            eng.release()
+        self.assertIn("staging svc #0 deploy ok", self.steps())
 
 
 class WorkflowProof(Fixture):
@@ -3184,6 +3475,14 @@ class CommitFromHealth(unittest.TestCase):
                                              "worker_start": None, "version": "3f9c2e1", "healthy": True}])
         self.assertEqual(calls, [(8082, "/health")])  # no pgrep, no docker ps
         self.assertTrue(sl.judge_proof(obs, self.SHA, False, nginx=False)[0])
+
+    def test_host_serve_port_reads_the_completion_record_too(self):  # 11.2-r5-05
+        asked = []
+        self.ns["read_complete"] = lambda name, region: asked.append((name, region)) or ({"tag": "x"}, "")
+        obs, _ = self.run_main({"port": 8082, "health": "/health", "version": "version",
+                                "complete": {"name": "/w/hq/DEPLOY_STATE", "region": "r1"}})
+        self.assertEqual((obs["complete"], obs["complete_err"]), ({"tag": "x"}, ""))
+        self.assertEqual(asked, [("/w/hq/DEPLOY_STATE", "r1")])
 
     def test_host_version_behind_the_nginx_upstream(self):  # wellmed-fe: PM2 behind upstream.conf
         obs, calls = self.run_main({"pidfile": "/nonexistent", "health": "/api/health", "version": "version"},
@@ -3535,7 +3834,8 @@ class ConfigFix(Clocked):
         self.out.clear()
         self.assertEqual(self.init("hq", check=True), 1, self.out)  # reported until Alex sets it by hand
         with open(os.path.join(self.docs, "ship.toml"), "a") as fh:
-            fh.write('[repos.hq]\ncd_workflow = ".github/workflows/cd.yml"\n'
+            fh.write('[repos.hq]\ncd_workflow = ".github/workflows/cd.yml"\nhost = "hq"\nserve_port = 8082\n'
+                     '[deploy.hosts.develop]\nhq = "i-0a52f9a2780aaf5fb"\n'
                      '[repos.hq.levels.staging]\ncd_workflow = "none"\n[repos.hq.levels.main]\ncd_workflow = "none"\n')
         self.out.clear()
         self.assertEqual(self.init("hq", check=True), 0, self.out)
@@ -3586,8 +3886,7 @@ class ConfigFix(Clocked):
 
 
 class InitDeployDrift(Clocked):
-    """11.2 item 5: init reports every deploying repo/level (cd_workflow not "none", past the
-    first ladder level — the engine proves deploys from there) whose deploy proof is unconfigured,
+    """11.2 item 5: init reports every deploying repo/level (cd_workflow not "none") whose deploy proof is unconfigured,
     and never writes deploy config itself."""
 
     FE, init, written = ConfigFix.FE, ConfigFix.init, ConfigFix.written
@@ -3598,7 +3897,7 @@ class InitDeployDrift(Clocked):
     def configure(self, **repo):
         cfg = self.written()
         cfg["repos"]["fe"].update(repo)
-        cfg["deploy"] = {"hosts": {"staging": {"fe": "i-05ec70f5ace28410a"}, "main": {"fe": "i-0d9ed74d870f96048"}},
+        cfg["deploy"] = {"hosts": {"develop": {"fe": "i-0c1d2e3f4a5b6c7d8"}, "staging": {"fe": "i-05ec70f5ace28410a"}, "main": {"fe": "i-0d9ed74d870f96048"}},
                          "roles": {"fe": {"flock": "/opt/wellmed/.host.lock", "nginx_pid": "/run/nginx.pid"}}}
         with open(os.path.join(self.docs, "ship.toml"), "w") as fh:
             fh.write(sl.toml_dumps(cfg, ship.HEADER))
@@ -3607,6 +3906,7 @@ class InitDeployDrift(Clocked):
         self.repo("fe", dict(self.FE))
         self.assertEqual(self.init("fe"), 0, self.out)
         self.assertEqual(self.unconfigured(), [
+            "drift deploy proof unconfigured: fe develop ([repos.fe] host, [repos.fe] upstream_conf or serve_port)",
             "drift deploy proof unconfigured: fe staging ([repos.fe] host, [repos.fe] upstream_conf or serve_port)",
             "drift deploy proof unconfigured: fe main ([repos.fe] host, [repos.fe] upstream_conf or serve_port)"])
         w = self.written()
@@ -3614,7 +3914,7 @@ class InitDeployDrift(Clocked):
         self.assertNotIn("host", w["repos"]["fe"])
         self.out.clear()
         self.assertEqual(self.init("fe", check=True), 1, self.out)
-        self.assertEqual(len(self.unconfigured()), 2, self.out)
+        self.assertEqual(len(self.unconfigured()), 3, self.out)
 
     def test_workflow_proof_is_quiet_and_kept(self):  # 11.2-fix2 item 5
         self.repo("fe", dict(self.FE))
@@ -3650,7 +3950,8 @@ class InitDeployDrift(Clocked):
             fh.write(sl.toml_dumps(cfg, ship.HEADER))
         self.out.clear()
         self.init("fe", check=True)
-        self.assertEqual([u.split(" (")[0] for u in self.unconfigured()], ["drift deploy proof unconfigured: fe staging"])
+        self.assertEqual([u.split(" (")[0] for u in self.unconfigured()],
+                         [f"drift deploy proof unconfigured: fe {lv}" for lv in ("develop", "staging")])
         cfg["repos"]["fe"]["script"] = "./deploy.sh"
         with open(os.path.join(self.docs, "ship.toml"), "w") as fh:
             fh.write(sl.toml_dumps(cfg, ship.HEADER))
@@ -4086,12 +4387,23 @@ class StayAwake(unittest.TestCase):
         with mock.patch.object(ship.sys, "platform", "darwin"), \
                 mock.patch.object(ship.shutil, "which", return_value="/usr/bin/caffeinate"), \
                 mock.patch.object(ship.subprocess, "Popen") as po:
-            ship.stay_awake()
+            ship.stay_awake(self.fail)
         self.assertEqual(po.call_args[0][0], ["caffeinate", "-is", "-w", str(os.getpid())])
+
+    def test_a_mac_that_cannot_hold_off_sleep_says_so_and_goes_on(self):  # 11.2-r7-03
+        for which, err in ((None, None), ("/usr/bin/caffeinate", OSError("no processes left"))):
+            out = []
+            with self.subTest(which), mock.patch.object(ship.sys, "platform", "darwin"), \
+                    mock.patch.object(ship.shutil, "which", return_value=which), \
+                    mock.patch.object(ship.subprocess, "Popen", side_effect=err):
+                ship.stay_awake(out.append)
+            self.assertEqual(len(out), 1)
+            self.assertIn("may idle-sleep", out[0])
+            self.assertIn("not on PATH" if err is None else "no processes left", out[0])
 
     def test_linux_spawns_nothing(self):
         with mock.patch.object(ship.sys, "platform", "linux"), mock.patch.object(ship.subprocess, "Popen") as po:
-            ship.stay_awake()
+            ship.stay_awake(self.fail)
         po.assert_not_called()
 
 

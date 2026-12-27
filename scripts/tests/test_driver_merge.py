@@ -13,6 +13,7 @@ import io
 import json
 import re
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -31,7 +32,10 @@ def review(rid, login, sha, state="APPROVED"):
 
 
 def jq(expr, doc):
-    """The real jq, as `gh --jq` runs it: the filter itself is what these tests are about."""
+    """The real jq, as `gh --jq` runs it: the filter itself is what these tests are about. No jq
+    installed skips the test, named, rather than failing on FileNotFoundError (CLAUDE.md §6)."""
+    if not shutil.which("jq"):
+        raise unittest.SkipTest("jq not installed: the gh --jq approval filter needs the real jq")
     return subprocess.run(["jq", "-r", expr], input=json.dumps(doc), capture_output=True, text=True, check=True).stdout
 
 

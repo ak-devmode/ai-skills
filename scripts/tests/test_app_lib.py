@@ -5,6 +5,7 @@ gh whose first approval POST loses its answer. driver-merge's side is in test_dr
 """
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -58,6 +59,8 @@ class Identity(unittest.TestCase):
             if cmd[1:3] == ["pr", "view"]:
                 return 0, json.dumps({"number": 5, "state": "OPEN", "headRefOid": SHA}), ""
             if "--jq" in cmd:
+                if not shutil.which("jq"):  # named skip, not FileNotFoundError (CLAUDE.md §6)
+                    raise unittest.SkipTest("jq not installed: the gh --jq approval filter needs the real jq")
                 p = subprocess.run(["jq", "-r", cmd[cmd.index("--jq") + 1]], input=json.dumps(reviews),
                                    capture_output=True, text=True, check=True)
                 return 0, p.stdout, ""

@@ -267,6 +267,8 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - Merged on Alex's word: dev-workbench PR #12 (`8d72d00`), ai-skills PR #60 (`1ff07d8`). Pulled on the Mac and homelab; one job from each
   ran from the merged copies with the default settings.
 - Sessions already open keep the skill text they loaded; new ones get the rule. Lanes get the lint fix when they update from `develop`.
+- On Alex's word, homelab's wellmed-fe checkout and lanes a3 and a5 updated from `develop` (a5: local merge commit `e92c6549`, not pushed).
+  Lanes a1, a2, a4 and a6 have uncommitted work and still have the old lint.
 
 ### Task Detail
 - **2.1** `heavy.py` reads `$HEAVY_CONFIG`, else dev-workbench's `config/heavy/heavy.toml`, with `ship_lib`'s TOML reader. No file: the

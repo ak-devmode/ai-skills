@@ -29,9 +29,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.2 Tasks 2.1 to 2.6 and 2.R done; `heavy` merged and in use since 2026-12-27
-**Next action:** `/plan 12.3` (AWS on demand) can start now, once Alex says go: its status is still Draft, and its first step is the setup
-  script for Alex to run. Separately, 12.2 Task 2.7: about 2026-12-31, measure the days of use and write artifacts/heavy-week-1.md; then 2.V
-**Open blockers:** none
+**Next action:** 12.3 Task 3.1: Alex runs `bash ~/cc/heavy-aws-setup.sh`; then 3.2. After 12.3 comes 12.4, then 12.2's measuring (Task 2.7) and 2.V
+**Open blockers:** 12.3 Task 3.1 (Alex)
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
 ---
@@ -46,6 +45,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-26) Alex: land 12.1, start 12.2 (flips it to Ready to execute).
 - (2026-12-26) Containers get their label and limit from a per-job Docker socket, not design.md §4's `docker` wrapper: testcontainers bypasses a wrapper, and one mechanism covers both.
 - (2026-12-25) Alex: 12.1 runs reduced. #34/#35 (2026-11-28/29) had already bounded the gate, which the scope missed; what is left is the evidence and the regression test.
+- (2026-12-27) Alex: run the remaining phases now. Measuring `heavy` (12.2 Task 2.7) comes at the end, to validate the effort; it blocks nothing.
 
 ---
 
@@ -285,3 +285,31 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
   `--db` and `--mq` start theirs the same way.
 - Private Go modules: the versions the module graph names are copied into the runner's download cache; `GOPRIVATE` and
   `GOVCS=…:off` then make a missing one fail without a public lookup.
+
+---
+
+## Plan 12.3: AWS on demand
+
+### Resume Context (Plan 12.3)
+**Last action:** Task 3.1's template, command and settings written and checked (2026-12-27)
+**Next action:** Alex runs `bash ~/cc/heavy-aws-setup.sh`; then Task 3.2
+**Open blockers:** Task 3.1 (Alex); starting a machine needs Alex's yes each time
+**Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-aws (code) · ~/Projects/dev-workbench.worktrees/heavy-aws (settings), both on
+  `feature/12-heavy-aws`
+
+### Session: 2026-12-27
+
+#### Phase 0: Pre-flight ✅ DONE
+- Repo Graph: both repos read "diverged" only for uncommitted files outside this plan (scope 11's review notes; one line in dev-workbench's
+  settings.json). Nothing in them touches 12.3. Status set to Ready to execute on Alex's word.
+
+#### Task 3.1: One-time setup ⏸️ WAITING_HUMAN
+- **Files modified:** ai-skills scripts/heavy-vm.yaml, scripts/heavy_vm.py (`setup`), scripts/tests/test_heavy_vm.py (`221c9fa`); dev-workbench
+  config/heavy/heavy.toml `[aws]` (`edead9d`); `~/cc/heavy-aws-setup.sh`.
+- One CloudFormation stack. It has its own network, since the account has no default one. Its machine role is narrower than AWS's standard
+  one, which can read every stored parameter in the account.
+- Checked: AWS's template validation, cfn-lint, 5 tests with a stand-in AWS, and that Alex's login may do each step. Nothing was created.
+- Account, machine and cap are proposals in the private config; Alex accepts them by running the script.
+
+### Task Detail
+- **3.2** uses the configured machine type, not a small one: the group has one launch setting, and changing it would need Alex twice.

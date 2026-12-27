@@ -229,3 +229,9 @@ Resumed/restarted phases append a SECOND block:
 
 - base: 12.3 ai-skills 5e7f651882e02905770b9c35f03696959954bff7
 - base: 12.3 dev-workbench 8d72d00c42fd72f62ae477b9981d0059f72a82e0
+
+### 2026-12-27
+- §2 code: ai-skills scripts/heavy_vm.py; config: scripts/heavy-vm.yaml; test: scripts/tests/test_heavy_vm.py (`221c9fa`)
+- §2 config: dev-workbench config/heavy/heavy.toml (`edead9d`)
+- §6: CLAUDE.md, scope.md, artifacts/design.md, 12.4 plan
+- §11: Repo Graph check read "diverged" for unrelated uncommitted files only.

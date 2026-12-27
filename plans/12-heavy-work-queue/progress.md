@@ -91,6 +91,8 @@ separator before the first row (`/promote` refuses a block missing a ladder leve
 | Repo | PR | Unit | Title | develop | staging | main |
 |---|---|---|---|---|---|---|
 | ai-skills | #58 | 12.1 | test: [verdict-gate] memory and time ceilings on a large scope | - | - | - |
+| ai-skills | #60 | 12.2 | feature: [scope 12.2] heavy: big tests and builds run on homelab through one queue | - | - | - |
+| dev-workbench | #12 | 12.2 | feature: heavy: homelab's slots and limits | - | - | - |
 <!-- ship:prblock:end -->
 
 ---

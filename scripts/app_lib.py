@@ -76,10 +76,23 @@ def steady(http=None):
     return lambda *a: retrying(lambda: (http or github_http)(*a), lambda r: r[0] == 0 or r[0] >= 500)
 
 
-def approvals_args(slug, n, sha):
-    """gh args listing the ids of an App's approvals of `sha`: did a post whose answer was lost land?"""
+def approvals_args(slug, n, sha, bot):
+    """gh args listing the ids of `bot`'s approvals of `sha`: did a post whose answer was lost land?
+    `bot` is the promote App's own login (bot_login): another bot's approval proves nothing."""
     return ("api", "--paginate", f"repos/{slug}/pulls/{n}/reviews", "--jq",
-            f'.[] | select(.state == "APPROVED" and .commit_id == "{sha}" and .user.type == "Bot") | .id')
+            f'.[] | select(.state == "APPROVED" and .commit_id == {json.dumps(sha)} '
+            f'and .user.login == {json.dumps(bot)}) | .id')
+
+
+def bot_login(app_dir=None, token=None):
+    """The login the promote App reviews under, `<app slug>[bot]`, from app.json. A `token` minted
+    here names its own app_dir (/ship's `[reviewer] app_dir`). No slug raises AppError: without the
+    identity nothing can say whose approval was read."""
+    app_dir = app_dir or next((d for (d, _), (t, _) in _TOKENS.items() if token and t == token), APP_DIR)
+    app = load_meta(app_dir).get("slug")
+    if not isinstance(app, str) or not app.strip():
+        raise AppError(f"reviewer identity: {app_dir}/app.json has no `slug` — the App's own approvals cannot be told apart")
+    return f"{app.strip()}[bot]"
 
 
 def load_meta(app_dir):

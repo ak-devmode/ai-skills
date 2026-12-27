@@ -523,3 +523,9 @@ Source: ~/Projects/wellmed/kalpa-iris/iris-docs/plans/archive/10-satu-sehat/prog
 Touches: scripts/repo-graph-check.py · scripts/packet.py · /plan §5.6.1
 - [ ] **`repo-graph-check.py` reads the main checkout, not the herdr worktree the scope runs in.** `main()` defaults `projects` to `~/Projects` (line 125), so a scope built in `~/.herdr/worktrees/<repo>/<branch>` is classified against the primary checkout's HEAD — a different branch — and reads as drifted or unchanged for the wrong reason. Fix: resolve each repo to the worktree the scope folder sits in (same rule as `/verify` `verify-contracts.md` §3.2.1), falling back to `~/Projects`.
 - [ ] **`packet.py`'s one-way staleness check hard-codes `plans/` as the bookkeeping path** (line 811). In kalpa-iris the plans dir is `iris-docs/plans/`, so every progress or index commit while a lane is parked counts as "paths outside plans/ moved" and refuses the packet as stale. Fix: take the plans dir from `resolve-plans-dir.sh` (relative to the repo root) instead of the literal.
+
+## heavy work queue (Plan 12.2)
+Source: plans/12-heavy-work-queue/progress.md
+Touches: ai-skills, dev-workbench · scripts/heavy.py · config/heavy/heavy.toml
+
+- [ ] About 2026-12-31: measure the first days of `heavy` and run `/verify 12.2`. Start with `/plan 12.2`; its Resume Context says where the numbers are.

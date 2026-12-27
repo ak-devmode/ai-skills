@@ -7,9 +7,9 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 <!-- plans-index:begin -->
 | # | Status | Folder | Description | Created by |
 |---|---|---|---|---|
-| 12 | 🔄 In progress (2026-12-25) — 12.1 done, 12.2 next | `12-heavy-work-queue/` | Adds one command, `heavy`, that runs any big test or build on homelab2026 with the caller's exact files and returns its output and exit code, so the MBA stops slowing down when several agents work at once. Each run gets its own throwaway Postgres and RabbitMQ. When Alex asks, or homelab is full or unreachable, an AWS machine starts after a yes, deletes itself when idle, and stays under a monthly cap kept in private config. `/verify` then runs its checks through the same queue. It starts by fixing the `verdict-gate.py` memory growth that once starved homelab. | Alex |
+| 12 | 🔄 In progress (2026-12-25) — 12.1 done, 12.2 merged and in use | `12-heavy-work-queue/` | Adds one command, `heavy`, that runs any big test or build on homelab2026 with the caller's exact files and returns its output and exit code, so the MBA stops slowing down when several agents work at once. Each run gets its own throwaway Postgres and RabbitMQ. When Alex asks, or homelab is full or unreachable, an AWS machine starts after a yes, deletes itself when idle, and stays under a monthly cap kept in private config. `/verify` then runs its checks through the same queue. It starts by fixing the `verdict-gate.py` memory growth that once starved homelab. | Alex |
 | 12.1 | ✅ Done (2026-12-25) — growth already fixed by #34/#35; evidence and regression test added | `12-heavy-work-queue/` | Phase 1 — verdict-gate.py stops eating memory: cause, bound and a regression test. | Alex |
-| 12.2 | 🔄 In progress (2026-12-26) | `12-heavy-work-queue/` | Phase 2 — heavy on homelab: queue, limits, reattach, own database per run, MBA fallback; sessions told to use it, then measured. | Alex |
+| 12.2 | 🔄 In progress (2026-12-26) — merged and in use since 2026-12-27; measure about 2026-12-31, then /verify | `12-heavy-work-queue/` | Phase 2 — heavy on homelab: queue, limits, reattach, own database per run, MBA fallback; sessions told to use it, then measured. | Alex |
 | 12.3 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 3 — AWS on demand: ask first, delete when idle, monthly cap, settings in private config. | Alex |
 | 12.4 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 4 — /verify through the queue, always on a clean copy of the reviewed commit. | Alex |
 <!-- plans-index:end -->
@@ -28,10 +28,10 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
-**Last action:** 12.2 Tasks 2.1 to 2.6 done (2026-12-26)
-**Next action:** 12.2 Task 2.R: 12.2 Task 2.7: about 2026-12-31, measure the days of use and write artifacts/heavy-week-1.md; then 2.V
+**Last action:** 12.2 Tasks 2.1 to 2.6 and 2.R done; `heavy` merged and in use since 2026-12-27
+**Next action:** 12.2 Task 2.7: about 2026-12-31, measure the days of use and write artifacts/heavy-week-1.md; then 2.V
 **Open blockers:** none
-**Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (branch `feature/12-heavy-work-queue`)
+**Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
 ---
 
@@ -162,10 +162,13 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 ## Plan 12.2: heavy on homelab, MBA as fallback
 
 ### Resume Context (Plan 12.2)
-**Last action:** Tasks 2.1 to 2.6 done (2026-12-26); dev-workbench review 12.2-r1 is SHIP, no findings
-**Next action:** Task 2.7 about 2026-12-31 (what still ran on the Mac, waits, failures, how often used), then 2.V; Task 2.7 needs the code merged
+**Last action:** Tasks 2.1 to 2.6 and 2.R done; both branches merged 2026-12-27 (ai-skills #60, dev-workbench #12)
+**Next action:** Task 2.7 about 2026-12-31 (what still ran on the Mac, waits, failures, how often used), then 2.V (`/verify 12.2`, no run used yet).
+  Jobs sent through `heavy`: homelab `~/.cache/heavy/log.jsonl`. Work still run on the Mac: Bash calls in `~/.claude/projects/*/*.jsonl` since
+  2026-12-27. Compare with scope.md §1.2. Before 2.V, check that lanes a1, a2, a4 and a6 of wellmed-fe on homelab have the one-worker lint
 **Open blockers:** none
-**Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`)
+**Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`); both clean and merged,
+  kept for fixes the measuring turns up
 
 ### Session: 2026-12-26
 

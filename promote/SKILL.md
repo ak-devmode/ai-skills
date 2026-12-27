@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.7.0
+version: 0.7.1
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -196,6 +196,7 @@ whole tip instead of picks. Pass them only when Alex asks.
 `<env> <repo> #<pr> <step> ok|fail|n/a` (steps: pick, pick-own, ci, rerun, update, approve, merge, cd, deploy,
 backmerge, downpick, script, after). `pick-own` = a source PR picked as its own commits after its `-m 1`
 pick conflicted; `downpick` = a hotfix the heal would drop, cherry-picked down in its own PR first.
+`#0` = no PR of this run: the level already held it all and its latest deploy was proven.
 One line has no PR: `<env> <repo> wait <run>` = that run holds the level, printed once when the wait starts. Do not summarise them into prose. The prod prompt is the
 first thing a `--to main` run prints; if Alex has not answered it, say so, then wait again.
 

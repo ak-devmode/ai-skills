@@ -523,3 +523,10 @@ Source: ~/Projects/wellmed/kalpa-iris/iris-docs/plans/archive/10-satu-sehat/prog
 Touches: scripts/repo-graph-check.py · scripts/packet.py · /plan §5.6.1
 - [ ] **`repo-graph-check.py` reads the main checkout, not the herdr worktree the scope runs in.** `main()` defaults `projects` to `~/Projects` (line 125), so a scope built in `~/.herdr/worktrees/<repo>/<branch>` is classified against the primary checkout's HEAD — a different branch — and reads as drifted or unchanged for the wrong reason. Fix: resolve each repo to the worktree the scope folder sits in (same rule as `/verify` `verify-contracts.md` §3.2.1), falling back to `~/Projects`.
 - [ ] **`packet.py`'s one-way staleness check hard-codes `plans/` as the bookkeeping path** (line 811). In kalpa-iris the plans dir is `iris-docs/plans/`, so every progress or index commit while a lane is parked counts as "paths outside plans/ moved" and refuses the packet as stale. Fix: take the plans dir from `resolve-plans-dir.sh` (relative to the repo root) instead of the literal.
+
+## /promote engine — deferred at 11.2 review round 3 (Alex, 2026-12-27)
+Source: plans/11-ship-skill-engine/artifacts/review-11.2-r13.md
+Touches: scripts/ship.py · scripts/tests/test_ship.py
+- [ ] **11.2-r13-01 (blocking, fail-open): cut the own-commit fallback (`pick-own`).** Third round of the same class (r5-01 → r10-01 → r13-01): a conflict resolution that discarded an edit can be replayed by `pick_own` and stamped as landed (r13: blank lines count as replacement work). It fired in 0 of 14 live runs. Proposed: a conflicting `-m 1` pick STOPs and names the conflict (D36 net change), instead of another patch.
+- [ ] **11.2-r13-02: the `since` deploy path lacks the descendant-run fallback.** A heal M pushed together with a docs-only Q gets CD on Q only; `deploying(..., since=M)` waits for M's run until timeout.
+- [ ] **11.2-r13-03: `test_ship.py:4224` reads the real `~/.config/promote/app.json` through `bot_login()`.** Fails on a fresh clone; stub `bot_login()` beside the gh stub.

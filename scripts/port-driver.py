@@ -10,7 +10,7 @@ the two hashes must match. Nothing on the source is changed, so a failed move le
 usable where it was.
 
 Every file and git step is an `op_*` function that runs on whichever machine holds the data (this
-file is piped over ssh), so `--from` a remote machine is the same code as `--to` one. Only opening
+file and snapshot_lib.py are piped over ssh), so `--from` a remote machine is the same code as `--to` one. Only opening
 panes differs between the Herdr terminal program (`herdr`) and the Herdr app (`herdr-app` + `hc`).
 
 What never moves: .env and other secret-looking untracked files (listed), ignored files, scratch
@@ -27,7 +27,6 @@ Exit: 0 ok · 1 blocked or failed (reason printed) · 2 usage · 5 Alex must tru
 """
 
 import argparse
-import base64
 import glob
 import hashlib
 import json
@@ -41,26 +40,16 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import snapshot_lib  # noqa: E402
+from snapshot_lib import Stop, git, is_secret, move_refs, secrets_in, trees, untracked  # noqa: E402
+
 STATE = os.path.expanduser("~/.config/herdr/ports")
-SECRET = re.compile(r"(^|/)(\.env(\..*)?|[^/]*(credential|secret)[^/]*|id_(rsa|ed25519)[^/]*|[^/]*\.(pem|key|p12|pfx))$", re.I)
-SECRET_DIR = re.compile(r"(^|/)secrets/", re.I)
 SHELL_JOB = re.compile(r"shell-snapshots/")
 HOME = os.path.expanduser("~")
 
 
-class Stop(Exception):
-    pass
-
-
 # ---------- ops: run on the machine that holds the data, JSON in, JSON out -----------------
-
-def git(path, *args, env=None, check=True):
-    p = subprocess.run(["git", "-C", path, "-c", "core.hooksPath=/dev/null", *args], capture_output=True,
-                       text=True, env={**os.environ, **(env or {})})
-    if check and p.returncode:
-        raise Stop(f"git {args[0]} failed in {path}: {(p.stderr or p.stdout).strip()[:300]}")
-    return p.stdout.strip("\n") if p.returncode == 0 else None
-
 
 def encode(path):
     return re.sub(r"[^A-Za-z0-9]", "-", path)
@@ -78,30 +67,6 @@ def on_disk(path):
     return out
 
 
-def is_secret(rel):
-    return bool(SECRET.search(rel) or SECRET_DIR.search(rel))
-
-
-def untracked(path):
-    return [f for f in (git(path, "ls-files", "-z", "--others", "--exclude-standard") or "").split("\0") if f]
-
-
-def trees(path, leave=()):
-    """(working-tree hash, staged hash) without touching the real index."""
-    staged = git(path, "write-tree")
-    tmp = os.path.join(git(path, "rev-parse", "--absolute-git-dir"), f"port-index-{os.getpid()}")
-    env = {"GIT_INDEX_FILE": tmp}
-    try:
-        git(path, "read-tree", staged, env=env)
-        git(path, "add", "-A", env=env)
-        for f in leave:
-            git(path, "update-index", "--force-remove", "--", f, env=env)
-        return git(path, "write-tree", env=env), staged
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-
-
 def repo_state(path):
     top = git(path, "rev-parse", "--show-toplevel", check=False)
     if not top:
@@ -115,7 +80,7 @@ def repo_state(path):
             "branch": git(top, "symbolic-ref", "--short", "-q", "HEAD", check=False) or None,
             "head": git(top, "rev-parse", "HEAD"), "dirty": dirty, "busy": busy,
             "unpushed": int(git(top, "rev-list", "--count", "HEAD", "--not", "--remotes") or 0),
-            "secrets": [f for f in untracked(top) if is_secret(f)]}
+            "secrets": secrets_in(top)}
 
 
 def transcript_of(sid):
@@ -231,7 +196,7 @@ def op_status(ids):
 
 
 def op_snapshot(path, ref):
-    leave = [f for f in untracked(path) if is_secret(f)]
+    leave = secrets_in(path)
     wip, staged = trees(path, leave)
     head = git(path, "rev-parse", "HEAD")
     for name, tree in (("wip", wip), ("staged", staged)):
@@ -251,7 +216,7 @@ def landed(path):
 
 
 def op_mark(path, wip=None):
-    leave = [f for f in untracked(path) if is_secret(f)]
+    leave = secrets_in(path)
     for name, tree in (("wip", wip or trees(path, leave)[0]), ("all", trees(path)[0])):
         git(path, "update-ref", f"{landed(path)}/{name}", git(path, "commit-tree", tree, "-m", "port-driver landed"))
     return True
@@ -366,24 +331,8 @@ def op_answered(folder, nonce):
 
 # ---------- machines -----------------------------------------------------------------------
 
-class Host:
-    def __init__(self, name):
-        self.name = name               # None = this machine
-
-    def argv(self, cmd):
-        return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", self.name, cmd] if self.name else ["bash", "-c", cmd]
-
-    def op(self, fn, **kw):
-        blob = base64.b64encode(json.dumps([fn, kw]).encode()).decode()
-        with open(os.path.abspath(__file__), "rb") as src:
-            p = subprocess.run(self.argv(f"python3 - _op {blob}"), stdin=src, capture_output=True, text=True, timeout=300)
-        try:
-            out = json.loads(p.stdout.splitlines()[-1])
-        except (ValueError, IndexError):
-            raise Stop(f"{self.name or 'this machine'}: {fn} gave no answer: {p.stderr.strip()[-300:]}") from None
-        if "stop" in out:
-            raise Stop(out["stop"])
-        return out["ok"]
+class Host(snapshot_lib.Host):
+    main = os.path.abspath(__file__)
 
 
 def pipe(src, a, dst, b):
@@ -396,17 +345,6 @@ def pipe(src, a, dst, b):
 
 def ref_of(port, repo):
     return f"refs/ported/{port}/{hashlib.sha1(repo['path'].encode()).hexdigest()[:8]}"
-
-
-def move_refs(src, dst, repo, ref):
-    if dst.name:
-        cmd = ["git", "-C", repo["path"], "-c", "core.hooksPath=/dev/null", "push", "-q", "--no-verify", "-f",
-               f"{dst.name}:{repo['to_main']}", f"{ref}/*:{ref}/*"]
-    else:
-        cmd = ["git", "-C", repo["to_main"], "fetch", "-q", "--no-tags", f"{src.name}:{repo['path']}", f"+{ref}/*:{ref}/*"]
-    p = subprocess.run(cmd, capture_output=True, text=True)
-    if p.returncode:
-        raise Stop(f"{repo['path']}: sending commits failed: {p.stderr.strip()[:300]}")
 
 
 # ---------- the two Herdrs -----------------------------------------------------------------
@@ -968,13 +906,9 @@ def cmd_go(a):
 
 
 def main(argv):
-    if argv[:1] == ["_op"]:
-        fn, kw = json.loads(base64.b64decode(argv[1]))
-        try:
-            print(json.dumps({"ok": globals()[fn](**kw)}))
-        except (Stop, OSError) as exc:
-            print(json.dumps({"stop": str(exc)}))
-        return 0
+    served = snapshot_lib.serve(argv, globals())
+    if served is not None:
+        return served
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("plan")

@@ -1,6 +1,6 @@
 ---
 name: concurrency
-version: 0.12.0
+version: 0.13.0
 description: |
   ONE responsibility: map what can run in parallel and what cannot, against a
   clear set of rules — re-derived from repo ground truth on every run, never
@@ -254,10 +254,11 @@ Per partition, in this order (syntax authority: `herdr --skill`):
    quiet or failures-only flags and pipe through `| tail -40`; grep logs instead of
    printing them; read files by line range; never dump a full suite, diff or lint
    report."
-   Every brief whose lane may start a container also carries: "Start test containers with
-   `docker run -d --rm --name <scope>-<task>-<what> …` and `docker stop <name>` them before you
-   signal done. Remove one started without `--rm` with `docker rm -fv <name>`. Name each
-   container literally, no `$(…)` or variables."
+   Every brief whose lane tests, builds or lints also carries: "Run anything over 30 seconds, and
+   every test that needs Postgres or RabbitMQ, through `~/Projects/ai-skills/scripts/heavy.py
+   [--db 16] [--mq] -- <command>`. Start no test containers yourself. A last line `THE QUEUE
+   FAILED` (exit 75) is no test result: run it again. If your call times out, run the same command again to rejoin the
+   job." The full rule is `/plan` §6.3.1.
    A brief never contains the driver registration (`dispatch-log.py --status driver`) or
    `--driver`: a lane neither registers, merges nor posts (Alex 97).
 

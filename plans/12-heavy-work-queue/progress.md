@@ -29,7 +29,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.2 Tasks 2.1 to 2.6 and 2.R done; `heavy` merged and in use since 2026-12-27
-**Next action:** 12.2 Task 2.7: about 2026-12-31, measure the days of use and write artifacts/heavy-week-1.md; then 2.V
+**Next action:** `/plan 12.3` (AWS on demand) can start now, once Alex says go: its status is still Draft, and its first step is the setup
+  script for Alex to run. Separately, 12.2 Task 2.7: about 2026-12-31, measure the days of use and write artifacts/heavy-week-1.md; then 2.V
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
@@ -164,7 +165,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 ### Resume Context (Plan 12.2)
 **Last action:** Tasks 2.1 to 2.6 and 2.R done; both branches merged 2026-12-27 (ai-skills #60, dev-workbench #12)
 **Next action:** Task 2.7 about 2026-12-31 (what still ran on the Mac, waits, failures, how often used), then 2.V (`/verify 12.2`, no run used yet).
-  Jobs sent through `heavy`: homelab `~/.cache/heavy/log.jsonl`. Work still run on the Mac: Bash calls in `~/.claude/projects/*/*.jsonl` since
+  Jobs sent through `heavy`: homelab `~/.cache/heavy/log.jsonl` (skip the trial jobs from before the merge: `at` earlier than 2026-12-27T03:00Z). Work still run on the Mac: Bash calls in `~/.claude/projects/*/*.jsonl` since
   2026-12-27. Compare with scope.md §1.2. Before 2.V, check that lanes a1, a2, a4 and a6 of wellmed-fe on homelab have the one-worker lint
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`); both clean and merged,

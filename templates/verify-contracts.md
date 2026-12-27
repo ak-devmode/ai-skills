@@ -262,7 +262,8 @@ edited.
 automatic candidate per `inconclusive` / `verified-unreachable` check the judge left
 unnamed, keyed `<check_id minus its p<P>- prefix>-<result>` (`verify_lib.levers`, the one
 implementation). `/closeout` records them through `scripts/lever-candidates.py` in a
-`## Lever candidates` section of the project's `plans/TO-DO.md`: one item per `lever_id`
+`## Lever candidates` section of the project's `plans/TO-DO.md` (the private one when the scope
+declares an evidence home, §7.4): one item per `lever_id`
 with `Touches:` and a `Sighting: <docs repo>/<scope> · run <run_id> · <date>` line each.
 The same scope and run twice is a no-op. Another run of the same scope adds a line but
 never counts. The same `lever_id` from a **different scope** is the second sighting: the
@@ -507,7 +508,8 @@ verdict.
 7.1 **Class-A evidence** (URLs, screenshots, command output from a product env) is written
 only to the product's private location — its kalpa-docs scope folder or the test-suite
 repo. `verify-run.py` refuses to write a class-A record into a repo whose `origin` remote is
-on its public denylist, or into a directory that is not in a git repo (fail closed).
+on its public denylist, whose `origin` cannot be read or parsed to an owner/repo, or into a
+directory that is not in a git repo (fail closed).
 
 7.2 **Public repos hold class-B verdicts on their own content only.** A public summary of a
 class-A run may carry these fields and no others: `run_id` · `unit` · `check_id` · `class` ·
@@ -530,15 +532,25 @@ its evidence. Its `finish-conditions.md` header then names a home, relative to t
 - **One resolver**, `verify_lib.evidence_dir`: the declared directory, else `<scope>/artifacts`.
   `verify-run.py log-path --scope DIR --unit N.P` prints the unit's `--log` from it.
 - **What moves there:** the verdict log, the judge's answers (`verify-<unit>-judge-<run_id>.json`)
-  and `verify-<unit>-report.md`. The review log (§6), test plans, the feature-map handoff and
+  `verify-<unit>-report.md` and the feature-map handoff (§8.3). The review log (§6), test plans and
   `closeout-prep.md` stay in the scope folder.
-- **Fail closed.** A home outside any git repo, in a public repo, not a plain relative path, or
+- **No evidence text in a public file.** A reason, finding, gap, lever, `lever_id` or command output
+  read from the home is never copied into the scope folder, the public `TO-DO.md`, an index row, a
+  commit message or a PR. The public side carries the §7.2 fields and a reference: `run_id`,
+  `check_id`, the path in the home. So the lever items (§4.9) go to the `TO-DO.md` beside the home
+  directory (in the home, when it is its repo's root), and `lever-candidates.py` leaves one
+  reference item per scope in the public one. A public scope's own later sighting of a lever that
+  only the private file names is not matched; private scopes count both files.
+- **Fail closed.** A home outside any git repo, in a public repo, in a repo whose `origin` cannot be
+  read or parsed, not a plain relative path, or
   declared twice is a `[BLOCK]` with exit 3 from every script that reads or writes evidence, never a
   fallback to `artifacts/`. `run` refuses a `--log` outside the declared home. A home that does not
   exist yet is created by the first write; on read the gate blocks (`evidence-home`).
 - **Public summary.** Each `pending` record carries `evidence_home`, so `finalize` requires
   `--table` for that run and appends one line per check, with the §7.2 fields only, to
-  `<scope>/artifacts/verify-<unit>-summary.jsonl`. No script reads it, and it gates nothing.
+  `<scope>/artifacts/verify-<unit>-summary.jsonl`. No script gates on it. When that write fails,
+  the run is already final: the same `finalize` again rewrites the run's summary lines from its
+  records, with no second `final`, no rerun and nothing counted toward the run cap (§4.10).
 - **Writer:** `finish-table.py init --evidence PATH`. On an existing table add the one header line
   by hand: it changes no row, so the revision and approval stand. A unit already verified under
   `artifacts/` is then run again.
@@ -560,7 +572,8 @@ verdict (date + rung) · file.
 a header with status and last evidence, then exactly four H2s: `Sub-features` ·
 `How to get to it` (user's point of view) · `Driving it with <cli>` · `Gotchas`.
 
-8.3 **Maintenance handoff** — `artifacts/feature-map-handoff-<unit>.md` in the scope folder
+8.3 **Maintenance handoff** — `artifacts/feature-map-handoff-<unit>.md` in the scope folder, or
+`feature-map-handoff-<unit>.md` in the declared evidence home (§7.4)
 (template `templates/feature-map-handoff.md.template`): result exactly
 `clean | changed | blocked` plus the change list (feature · add/update/retire · what ·
 evidence). `/closeout` never edits the test-suite; the handoff is applied in that repo or

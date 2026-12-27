@@ -1,6 +1,6 @@
 ---
 name: verify
-version: 0.11.0
+version: 0.11.1
 description: |
   Independent verification of a unit of scoped work. A deterministic runner executes
   every finish-condition row the unit owns and records evidence; a judge from the
@@ -151,11 +151,14 @@ judge rows **NOT-JUDGED**, which is never a block (`verify-contracts.md` §5.4.3
 
 3.7 **Finalize.** `$S/verify-run.py finalize --log $LOG --run-id $RUN --table $TABLE` (add
 `--judge 'none <reason>'` when §3.6 did not record). This applies the authority rule and
-writes the one `final` line, plus the public summary when the table declares an evidence home.
+writes the one `final` line, plus the public summary when the table declares an evidence home. If
+only the summary write failed, run the same command again: it rewrites the summary, not the verdict.
 
 3.8 **Gate and report.** `$V/judge.py report --scope $SCOPE --unit $UNIT --run-id $RUN --mode "$MODE"`
 writes `verify-$UNIT-report.md` beside `$LOG` and prints the gate verdict. A declared home is in
-another repo: commit the evidence there, and the summary with the scope. Advisory mode is
+another repo: commit the evidence there, and the summary with the scope. Nothing you write in the
+public repo (`progress.md`, a commit message, a PR) quotes it: name the check, the run and the
+report's path (`verify-contracts.md` §7.4). Advisory mode is
 the default until five scopes pass cleanly: blocks are reported, the unit is not held.
 Its exit status is the gate's — `1` blocked, `3` the gate itself errored (the report says
 `GATE ERROR` and stderr carries the cause); report a `3`, never read it as a pass.

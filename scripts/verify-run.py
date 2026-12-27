@@ -64,14 +64,14 @@ def git(path, *args):
 def refuse_placement(rows, log_path, projects, scope=None):
     """Return a §10 message if any row's evidence may not be written to log_path."""
     top, slug = vl.destination(log_path)
-    public = slug in vl.PUBLIC_REMOTES
+    public = slug in vl.PUBLIC_REMOTES  # class B: only a known public repo is limited (§7.2); no env output is at stake
+    refused = vl.not_private(top, slug)
     for r in rows:
-        if r["class"] == "A" and (top is None or public):
-            why = "a directory outside any git repo" if top is None else f"public repo {slug}"
+        if r["class"] == "A" and refused:
             return vl.message(
                 "BLOCK", f"class-A evidence for `{r['check_id']}` refused", "class-A evidence written "
                 "only to a private repo (kalpa-docs scope folder or the product test-suite)",
-                f"destination {log_path} is in {why}", f"finish table line {r['_line']}", "code",
+                f"destination {log_path} is {refused}", f"finish table line {r['_line']}", "code",
                 "point --log at the product's private scope folder", f"{vl.CONTRACT} §7.1")
         if r["class"] == "B" and public:
             # same repo by git identity (common dir), whichever checkout of it each side is
@@ -487,9 +487,50 @@ def cmd_judged(a):
     return vl.EXIT_PASS
 
 
+def write_summary(path, final, pending):
+    """This run's lines in the public summary (§7.4), replaced whole: safe to repeat, so a failed
+    write is repaired by finalizing again. Every other line is kept as it is. Atomic, so a failed
+    write leaves the old file, then read back."""
+    ours = [json.dumps(
+        {"run_id": final["run_id"], "unit": final["unit"], "check_id": cid, "class": pending[cid]["class"],
+         "rung_required": pending[cid]["rung_required"], "rung_reached": res["rung_reached"],
+         "result": res["result"], "judge": final["judge"], "ts": final["ts"], "sha": pending[cid]["sha"]},
+        ensure_ascii=False, sort_keys=True)
+        for cid, res in final["results"].items()]  # §7.2: these fields and no others
+
+    def is_ours(line):
+        try:
+            return json.loads(line).get("run_id") == final["run_id"]
+        except (ValueError, AttributeError):
+            return False  # not a record of any run: kept, never destroyed
+
+    tmp = f"{path}.tmp"
+    try:
+        old = []
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
+                old = [x for x in fh.read().split("\n") if x.strip()]
+        text = "".join(x + "\n" for x in [x for x in old if not is_ours(x)] + ours)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+        with open(path, encoding="utf-8") as fh:
+            found = None if fh.read() == text else "different content on read-back"
+    except (OSError, ValueError) as exc:
+        found = str(exc)
+    if found:
+        raise vl.ContractError(vl.message(
+            "ERROR", "the public summary was not written", f"run {final['run_id']}'s §7.2 lines in the file",
+            found, path, "environment", "fix the cause, then run the same finalize again: the run is final and "
+            "keeps its verdict, only the summary is rewritten", f"{vl.CONTRACT} §7.4"))
+    print(f"public summary: {path}")
+
+
 def cmd_finalize(a):
     recs = run_records(a.log, a.run_id)
-    if any(r["run_state"] == "final" for r in recs):
+    done = next((r for r in recs if r["run_state"] == "final"), None)
+    if done and not any(r.get("evidence_home") for r in recs):
         raise vl.ContractError(vl.message("ERROR", "run is already final", "one final record per run",
                                           f"run {a.run_id} already finalized", a.log, "tooling",
                                           "start a new run to change the verdict", f"{vl.CONTRACT} §4.1"))
@@ -502,10 +543,12 @@ def cmd_finalize(a):
         if r["run_state"] == "judged":
             judged[r["check_id"]] = r  # latest judged record per check wins
     lines = {r["judge"] for r in judged.values()}
-    if len(lines) > 1:
+    if done:
+        judge = done["judge"]
+    elif len(lines) > 1:
         raise vl.ContractError(vl.message("ERROR", "judged records disagree on the judge", "one judge per run",
                                           ", ".join(sorted(lines)), a.log, "tooling", "start a new run", DOCS))
-    if lines:
+    elif lines:
         judge = lines.pop()
     elif a.judge and a.judge.startswith("none "):
         judge = a.judge
@@ -523,20 +566,17 @@ def cmd_finalize(a):
             f"**Evidence:** line the run used ({recorded or 'none'})", a.table or "no --table", a.log, "tooling",
             "pass the --table the run was given; if its **Evidence:** line changed since, start a new run",
             f"{vl.CONTRACT} §7.4"))
-    results = {cid: vl.authority(p, judged.get(cid)) for cid, p in pending.items()}
+    results = done["results"] if done else {cid: vl.authority(p, judged.get(cid)) for cid, p in pending.items()}
     revs = {p["table_rev"] for p in pending.values()}
-    final = {"schema": vl.SCHEMA, "ts": now(), "run_id": a.run_id, "run_state": "final",
+    final = done or {"schema": vl.SCHEMA, "ts": now(), "run_id": a.run_id, "run_state": "final",
              "unit": next(iter(pending.values()))["unit"], "judge": judge, "table_rev": max(revs),
              "results": results}
-    vl.append_verified(a.log, [final])
+    if done:
+        print(f"already final: {a.run_id} keeps its verdict; rewriting its public summary only")
+    else:
+        vl.append_verified(a.log, [final])
     if recorded:
-        summary = os.path.join(scope, "artifacts", f"verify-{final['unit']}-summary.jsonl")
-        vl.append_verified(summary, [
-            {"run_id": a.run_id, "unit": final["unit"], "check_id": cid, "class": pending[cid]["class"],
-             "rung_required": pending[cid]["rung_required"], "rung_reached": res["rung_reached"],
-             "result": res["result"], "judge": judge, "ts": final["ts"], "sha": pending[cid]["sha"]}
-            for cid, res in results.items()])  # §7.2: these fields and no others
-        print(f"public summary: {summary}")
+        write_summary(os.path.join(scope, "artifacts", f"verify-{final['unit']}-summary.jsonl"), final, pending)
     for cid, res in results.items():
         print(f"{res['result']:<21} {cid}  rung {res['rung_reached']}  ({res['reason']})")
     print(f"final: {a.run_id}  judge: {judge}")

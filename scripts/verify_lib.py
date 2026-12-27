@@ -188,13 +188,15 @@ def gate_mode(scope_dir):
 
 # ---------- §7 where a unit's verify evidence lives ----------------------------------
 
-PUBLIC_REMOTES = {"ak-devmode/ai-skills", "garrytan/gstack"}  # §7.1 denylist
+PUBLIC_REMOTES = {"ak-devmode/ai-skills", "garrytan/gstack"}  # §7.1 denylist, lower case
 EVIDENCE_LINE = re.compile(r"^\*\*Evidence:\*\*[ \t]*(.*?)[ \t]*$", re.M)
 EVIDENCE_PATH = re.compile(r"^[\w-][\w.-]*(/[\w-][\w.-]*)*/?$")  # relative, no `.`-led part, so no `..`
 
 
 def destination(file_path):
-    """(toplevel or None, 'owner/repo' or None) of the repo a file is, or would be, written into."""
+    """(toplevel or None, 'owner/repo' or None) of the repo a file is, or would be, written into.
+    A toplevel with None is a repo whose origin could not be read or parsed: unknown, never
+    private. Callers go through not_private(), which refuses it. Lower case: GitHub ignores case."""
     d = os.path.dirname(os.path.abspath(file_path))
     while not os.path.isdir(d):
         d = os.path.dirname(d)
@@ -203,7 +205,17 @@ def destination(file_path):
         return None, None
     url = (_git_lines(top[0], "remote", "get-url", "origin") or [""])[0]
     m = re.search(r"[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
-    return os.path.realpath(top[0]), (m.group(1) if m else None)
+    return os.path.realpath(top[0]), (m.group(1).lower() if m else None)
+
+
+def not_private(top, slug):
+    """Why a destination() may not hold private evidence, or None when it may. Fails closed: no
+    repo and an unresolved origin are refusals, distinct from a resolved public one."""
+    if top is None:
+        return "outside any git repo"
+    if slug is None:
+        return f"in {top}, whose `origin` remote could not be resolved to an owner/repo"
+    return f"in public repo {slug}" if slug in PUBLIC_REMOTES else None
 
 
 def evidence_home(scope):
@@ -226,23 +238,26 @@ def evidence_home(scope):
 
 def private_home(home, projects, where):
     """The directory a declared `home` names under the projects root; raises unless it is a plain
-    relative path inside a git repo that is not public. `where` is the file that declares it."""
+    relative path inside a git repo whose origin resolves and is not public. `where` is the file
+    that declares it."""
     path = os.path.join(projects or PROJECTS, home)
-    top, slug = destination(os.path.join(path, "x")) if EVIDENCE_PATH.match(home) else (None, None)
-    if top is None or slug in PUBLIC_REMOTES:
-        why = "not a plain relative path" if not EVIDENCE_PATH.match(home) else \
-            f"{path} is " + ("outside any git repo" if top is None else f"in public repo {slug}")
+    if EVIDENCE_PATH.match(home):
+        why = not_private(*destination(os.path.join(path, "x")))
+        why = why and f"{path} is {why}"
+    else:
+        why = "not a plain relative path"
+    if why:
         raise ContractError(message(
             "BLOCK", "the scope's evidence home is not a private repo", "a directory inside a private git repo, "
             "as a path relative to the projects root", why if home else "empty", where, "code",
-            "point **Evidence:** at a private repo that is cloned here", f"{CONTRACT} §7.4"))
+            "point **Evidence:** at a private repo that is cloned here, with an `origin` remote", f"{CONTRACT} §7.4"))
     return path
 
 
 def evidence_dir(scope, projects=None):
     """The one resolver of where a scope's verdict logs, judge answers and verify reports live
-    (§7.4): the declared private home, else `<scope>/artifacts`. A home outside any git repo or in
-    a public one raises — never a fallback to artifacts/. The directory may not exist yet."""
+    (§7.4): the declared private home, else `<scope>/artifacts`. A home outside any git repo, in a
+    public one or in one whose origin is unresolved raises — never a fallback to artifacts/. The directory may not exist yet."""
     home = evidence_home(scope)
     if home is None:
         return os.path.join(scope, "artifacts")

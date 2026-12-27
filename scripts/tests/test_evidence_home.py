@@ -73,7 +73,7 @@ class Base(unittest.TestCase):
     def gate(self, *extra):
         return self.sh("verdict-gate.py", "--scope", self.scope, "--unit", "9.1", *extra)
 
-    def verify(self):
+    def verify(self, levers=()):
         """The whole /verify chain, taking the log from log-path. Returns (log, run id, report call)."""
         p = self.log_path()
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -87,12 +87,12 @@ class Base(unittest.TestCase):
         with open(p.stdout.split("prompt: ")[1].split()[0]) as fh:
             self.assertIn(log, fh.read())  # the judge is sent to the real log
         with open(log) as fh:
-            ids = [json.loads(x)["check_id"] for x in fh]
+            ids = [r["check_id"] for r in map(json.loads, fh) if (r["run_id"], r["run_state"]) == (rid, "pending")]
         answer = os.path.join(self.tmp.name, "answer.json")
         with open(answer, "w") as fh:
             json.dump({"verdicts": [{"check_id": c, "verdict": "pass", "rung_reached": 5, "reason": "SECRET-REASON"}
                                     for c in ids],
-                       "findings": [], "nit_checks": [], "lever_candidates": [], "feature_map": "n/a"}, fh)
+                       "findings": [], "nit_checks": [], "lever_candidates": list(levers), "feature_map": "n/a"}, fh)
         p = self.sh(JUDGE, "record", *unit, "--judge", "codex gpt-test", "--input", answer)
         self.assertEqual(p.returncode, 0, p.stderr)
         p = self.sh("verify-run.py", "finalize", "--log", log, "--run-id", rid, "--table", self.table)
@@ -193,6 +193,147 @@ class TestDeclared(Base):
         os.remove(os.path.join(self.home, f"verify-9.1-judge-{rid}.json"))
         p = self.sh("lever-candidates.py", "--scope", self.scope, "--todo", todo)
         self.assertIn(f"judge output for run {rid} is missing", p.stderr)
+
+
+class TestLeverText(Base):
+    """Gap, lever and lever_id are judge text: private file only, with a public reference."""
+    LEVER = {"lever_id": "secret-tenant-probe", "check_id": "live", "gap": "SECRET-GAP https://x.internal",
+             "lever": "SECRET-LEVER"}
+
+    def setUp(self):
+        super().setUp()
+        self.write_table(PRIVATE_ROWS, HOME)
+        self.todo = os.path.join(self.projects, "pub", "plans", "TO-DO.md")
+        self.private = os.path.join(os.path.dirname(self.home), "TO-DO.md")
+        self.write_todo("# TO-DO\n\n- [ ] unrelated\n")
+
+    def write_todo(self, text):
+        with open(self.todo, "w") as fh:
+            fh.write(text)
+
+    def read(self, path):
+        with open(path) as fh:
+            return fh.read()
+
+    def lc(self, *extra, todo=None):
+        p = self.sh("lever-candidates.py", "--scope", self.scope, "--todo", todo or self.todo, *extra)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p
+
+    def test_text_goes_private_and_the_public_file_gets_a_reference(self):
+        _, rid, _ = self.verify([self.LEVER])
+        self.lc()
+        private, public = self.read(self.private), self.read(self.todo)
+        self.assertIn("**`secret-tenant-probe`** — SECRET-LEVER · gap: SECRET-GAP", private)
+        self.assertIn("- [ ] unrelated", public)
+        self.assertIn("- [ ] Lever candidates of `pub/9-x` — text in the private "
+                      "`docs/verify-evidence/pub/TO-DO.md`", public)
+        self.assertIn(f"      Run {rid} · check live", public)
+        for text in ("SECRET", "internal", "secret-tenant-probe"):
+            self.assertNotIn(text, public)
+        self.lc()  # a rerun changes neither file
+        self.assertEqual((self.read(self.private), self.read(self.todo)), (private, public))
+        _, again, _ = self.verify([self.LEVER])
+        self.lc()
+        public = self.read(self.todo)
+        self.assertEqual(public.count("Lever candidates of"), 1)
+        self.assertIn(f"Run {again} · check live", public)
+
+    def test_dry_run_writes_neither_file(self):
+        self.verify([self.LEVER])
+        before = self.read(self.todo)
+        self.lc("--dry-run")
+        self.assertEqual(self.read(self.todo), before)
+        self.assertFalse(os.path.exists(self.private))
+
+    def test_a_public_sighting_from_another_scope_counts(self):
+        self.verify([self.LEVER])
+        self.write_todo("## Lever candidates\n\n- [ ] **`secret-tenant-probe`** — x · gap: y\n"
+                        "      Touches: pub · c\n      Sighting: pub/8-y · run 8.1-z · 2026-01-01\n")
+        self.assertIn("SECOND SIGHTING: secret-tenant-probe", self.lc().stdout)
+        self.assertIn("BUILD NOW", self.read(self.private))
+
+    def test_a_todo_that_is_the_private_file_keeps_the_items(self):
+        self.verify([self.LEVER])
+        self.lc(todo=self.private)
+        self.assertIn("SECRET-LEVER", self.read(self.private))
+        self.assertNotIn("Lever candidates of", self.read(self.private))
+
+    def test_a_home_that_is_its_repo_root_keeps_the_file_inside(self):
+        self.write_table(PRIVATE_ROWS, "docs")
+        self.verify([self.LEVER])
+        self.lc()
+        self.assertIn("SECRET-LEVER", self.read(os.path.join(self.projects, "docs", "TO-DO.md")))
+        self.assertFalse(os.path.exists(os.path.join(self.projects, "TO-DO.md")))
+
+
+class TestSummaryRepair(Base):
+    def test_a_failed_summary_write_is_repaired_by_finalizing_again(self):
+        self.write_table(PRIVATE_ROWS, HOME)
+        self.verify()  # an earlier run, whose lines must survive the repair
+        summary = os.path.join(self.artifacts, "verify-9.1-summary.jsonl")
+        with open(summary) as fh:
+            earlier = fh.read()
+        os.remove(summary)
+        os.makedirs(summary)  # a directory in its place: the summary write fails, the log's does not
+        log = self.log_path().stdout.strip()
+        rid = self.start(log).stdout.split("run_id: ")[1].split()[0]
+        args = ("verify-run.py", "finalize", "--log", log, "--run-id", rid, "--table", self.table,
+                "--judge", "none test")
+        p = self.sh(*args)
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        self.assertIn("public summary was not written", p.stderr)
+        with open(log) as fh:
+            before = fh.read()
+        self.assertIn('"run_state": "final"', before.splitlines()[-1])
+        os.rmdir(summary)
+        with open(summary, "w") as fh:
+            fh.write(earlier)
+        p = self.sh(*args)
+        self.assertEqual(p.returncode, 1, p.stderr)  # the verdict's own exit: `jr` was not judged
+        self.assertIn("already final", p.stdout)
+        with open(summary) as fh:
+            text = fh.read()
+        self.assertTrue(text.startswith(earlier))
+        mine = [json.loads(x) for x in text[len(earlier):].splitlines()]
+        final = json.loads(before.splitlines()[-1])
+        self.assertEqual({r["check_id"]: r["result"] for r in mine},
+                         {c: r["result"] for c, r in final["results"].items()})
+        for r in mine:
+            self.assertEqual((set(r), r["run_id"], r["ts"]), (SUMMARY_FIELDS, rid, final["ts"]))
+        self.sh(*args)  # and again: nothing changes
+        with open(summary) as fh:
+            self.assertEqual(fh.read(), text)
+        with open(log) as fh:
+            self.assertEqual(fh.read(), before)  # no second final, no rerun
+
+
+class TestUnresolvedOrigin(Base):
+    ORIGINS = (("no origin", None), ("unparseable", "nonsense"),
+               ("public in another case", "git@github.com:AK-devmode/AI-Skills.git"))
+
+    def set_origin(self, repo, url):
+        path = os.path.join(self.projects, repo)
+        if git(path, "remote"):
+            git(path, "remote", "remove", "origin")
+        if url:
+            git(path, "remote", "add", "origin", url)
+
+    def test_refused_as_a_home_and_for_class_a(self):
+        for name, url in self.ORIGINS:
+            with self.subTest(name):
+                self.set_origin("docs", url)
+                self.write_table(PRIVATE_ROWS, HOME)
+                p = self.log_path()
+                self.assertEqual(p.returncode, 3, p.stdout)
+                self.assertIn("in public repo" if "public" in name else "could not be resolved", p.stderr)
+                self.write_table(PRIVATE_ROWS)
+                log = os.path.join(self.projects, "docs", "verify-9.1.jsonl")
+                p = self.start(log)
+                self.assertEqual(p.returncode, 1, p.stdout)
+                self.assertIn("class-A evidence for `live` refused", p.stderr)
+                self.assertFalse(os.path.exists(log))
+                self.set_origin("docs", "git@github.com:acme/docs.git")
 
 
 class TestRefusedHomes(Base):

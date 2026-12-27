@@ -31,7 +31,7 @@ The five to six is calculated from section 3, not tested under load.
 | Claude session, mostly idle | about 80 MB (36 sessions: 2.9 GB, half of it swapped) |
 | Claude session, working | 150 to 200 MB |
 | Codex review | 0.6 to 0.95 GB |
-| wellmed-fe `lint:fail-loud` | 3.3 GB with 1 worker (76 s), 6.3 GB with 2 (55 s); `auto` is 6 workers here, about 19 GB (calculated) |
+| wellmed-fe `lint:fail-loud` | 3.2 to 3.3 GB with 1 worker (76 to 81 s); 6.3 GB with 2 (55 s) in one run, stopped at the 7,000 MB limit in another; 4.7 GB with 2 capped at 2,500 MB of heap each (70 s); `auto` is 6 workers here, about 19 GB (calculated) |
 | wellmed-fe `settings` tests | 1.8 GB with 1 worker, 2.4 with 2, 3.3 with 4; the default here is 11, about 7 GB (calculated) |
 | wellmed-fe build | 5.2 GB |
 | All Go tests: backbone / consultation / cashier | 3.3 / 1.7 / 1.2 GB |
@@ -47,11 +47,12 @@ about 15%, seven at most.
 ## 4. What follows
 
 1. `lint:fail-loud` cannot run on homelab as written, not even through `heavy`: it would hit the 7,000 MB limit.
-   `--concurrency 2` fits.
-2. Tools that start one worker per core size themselves for 12 cores. Giving each `heavy` job 4 cores would bring the
-   lint to 2 workers and the tests to 3.
+   Two workers do not fit reliably either. One worker does: wellmed-fe PR #592.
+2. Tools that start one worker per core size themselves for 12 cores. Each `heavy` job
+   now gets 4 cores of its own (Alex, 2026-12-27), which brings `auto` to 2 workers and the tests to 3.
 3. Slots (3) and limits (7,000 / 11,000 MB) stay. They did not cause this, and the week of use will show if they are too high.
-4. Since the kill, `herdr-server.service` has failed and restarted every 5 s (11,882 times by 09:55 on 27 December). Another
+4. **Fixed 27 December, about 10:20:** herdr was restarted under its service and all 38 agents came back. Before that,
+   `herdr-server.service` had failed and restarted every 5 s since the kill (11,882 times by 09:55). Another
    herdr server started one second after the kill, outside the service (the Mac's herdr reconnected and started it, while the
-   service waits 5 s), so the service can never start its own. Agents
-   now run outside the group that `systemd-oomd` watches.
+   service waits 5 s), so the service could never start its own. All panes
+   are again in the one group that `systemd-oomd` watches, so another kill would take all of them again.

@@ -29,7 +29,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.2 Tasks 2.1 to 2.6 done (2026-12-26)
-**Next action:** 12.2 Task 2.R: Alex decides whether review stops after round 3 (2 findings open), and on the lint and core limits (artifacts/homelab-capacity.md)
+**Next action:** 12.2 Task 2.R: 12.2 Task 2.R: commit the 4-core limit, review it, then 2.V
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (branch `feature/12-heavy-work-queue`)
 
@@ -161,7 +161,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.2)
 **Last action:** Tasks 2.1 to 2.6 done (2026-12-26); dev-workbench review 12.2-r1 is SHIP, no findings
-**Next action:** Alex's answer on review round 3 below, then dispose 12.2-r4-01 and 02, 2.V; Task 2.7 needs the code merged
+**Next action:** commit and review the 4-core limit (both repos), then 2.V; Task 2.7 needs the code merged
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`)
 
@@ -240,6 +240,18 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 #### Unplanned: Why homelab ran out of memory on 26 December
 - Asked by Alex. **Files modified:** artifacts/homelab-capacity.md. One front-end lint (about 19 GB, calculated) plus this plan's own trial
   build (up to 4.8 GB). Slots and limits unchanged.
+
+#### Task 2.R: Alex's answers, 2026-12-27
+- Review round 3: both findings rejected as accepted limits; outcomes accepted by Alex.
+- Each `heavy` job gets 4 of homelab's 12 cores: yes. In progress (new `cores` setting in heavy.toml).
+- Lint limit: yes, and a PR to `develop`. Alex approved 2 workers; the PR uses 1, because 2 hit the 7,000 MB limit when re-run.
+
+#### Unplanned: wellmed-fe lint in one worker
+- **Files modified:** wellmed-fe package.json (branch `fix/lint-one-worker`, PR #592 to `develop`, not merged). CI calls eslint itself, with
+  `--concurrency auto`, and is not affected.
+
+#### Unplanned: herdr on homelab restarted under its service
+- Approved by Alex. `herdr server stop` timed out after 15 s; restarting the service then worked. 38 agents before and after, none was working.
 
 ### Task Detail
 - **2.1** `heavy.py` reads `$HEAVY_CONFIG`, else dev-workbench's `config/heavy/heavy.toml`, with `ship_lib`'s TOML reader. No file: the

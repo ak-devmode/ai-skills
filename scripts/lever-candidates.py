@@ -48,14 +48,20 @@ def collect(scope):
     table = vl.parse_table(os.path.join(scope, "finish-conditions.md"))
     by_id = {r["check_id"]: r for r in table["rows"]}
     units = sorted({r["owner"].split("/")[0] for r in table["rows"]})
+    evidence = vl.evidence_dir(scope)
+    if units and vl.evidence_home(scope) and not os.path.isdir(evidence):
+        # reading none would report "no candidates" when there may be some
+        raise vl.ContractError(vl.message(
+            "BLOCK", "the declared evidence home does not exist", "the directory the **Evidence:** line names",
+            f"no {evidence}", table["path"], "environment", "pull the repo that holds it", f"{vl.CONTRACT} §7.4"))
     out = []
     for u in units:
-        recs = vl.read_jsonl(os.path.join(scope, "artifacts", f"verify-{u}.jsonl"))
+        recs = vl.read_jsonl(os.path.join(evidence, f"verify-{u}.jsonl"))
         finals = [r for r in recs if r.get("run_state") == "final"]
         if not finals:
             continue
         final = finals[-1]
-        raw_path = os.path.join(scope, "artifacts", f"verify-{u}-judge-{final['run_id']}.json")
+        raw_path = os.path.join(evidence, f"verify-{u}-judge-{final['run_id']}.json")
         raw = {}
         if os.path.exists(raw_path):
             with open(raw_path, encoding="utf-8") as fh:

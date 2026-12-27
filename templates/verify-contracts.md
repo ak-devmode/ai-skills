@@ -75,6 +75,7 @@ Optional `**Predates gate:** <N.P>, …` names phases already started (Done or i
 progress) when the table was created (self-heal on a running scope); they own no rows, `verdict-gate.py` reports them
 `predates-gate` and `plans-index.py validate` accepts their Done — a scope already in
 flight is never asked to reconcile verification after the fact (Alex, 2026-09-29).
+Optional `**Evidence:** <path>` names the private evidence home of a scope in a public repo (§7.4).
 **Writer in practice:** `scripts/finish-table.py` (`init` with the standard rows per
 phase, `add` with the revision bump) — never typed by hand.
 
@@ -155,6 +156,7 @@ verdict from its output file, `--finalize` writes `final`. Every write is follow
 read-back of the last line (the `dispatch-log.py` pattern); a write that didn't land exits
 non-zero. No hand-written JSON.
 **Readers:** `verdict-gate.py`, `/verify`, `/closeout`.
+A table that declares a private evidence home (§7.4) keeps this log there instead.
 
 Append-only: a failed run is never deleted, it is superseded.
 
@@ -179,7 +181,7 @@ was not run) ·
 `deployed_version` (class A: what the env reported;
 else `null`) · `command` · `exit_code` (`null` if not run) · `duration_s` · `output_sha256` ·
 `output_tail` (last 40 lines, at most 4000 chars — the evidence the judge reads) · `result` ·
-`reason`.
+`reason` · `evidence_home` (only when the table declares one, §7.4).
 
 4.3a **Rows run at the reviewed head** (lever `pinned-sha-runner`, Alex 2026-12-20). A unit
 verified after its repo moved on — merged, then other units landed on the trunk — would
@@ -516,6 +518,30 @@ or a tenant name. One exception: a verdict may name the product suite's own test
 the one its adapter's allowlist admits for that env, which `env --json` returns as `tenant`
 (§9.1). It names no other tenant. No script checks tenant names: a scope that keeps
 class-A evidence carries a finish row that does.
+
+7.4 **A public scope declares a private evidence home** (Alex, 2026-12-27). A scope folder in a
+public repo whose rows are class A, or class B about another repo, has nowhere legal in itself for
+its evidence. Its `finish-conditions.md` header then names a home, relative to the projects root:
+
+```
+**Evidence:** wellmed/kalpa-docs/verify-evidence/ai-skills/11-ship-skill-engine
+```
+
+- **One resolver**, `verify_lib.evidence_dir`: the declared directory, else `<scope>/artifacts`.
+  `verify-run.py log-path --scope DIR --unit N.P` prints the unit's `--log` from it.
+- **What moves there:** the verdict log, the judge's answers (`verify-<unit>-judge-<run_id>.json`)
+  and `verify-<unit>-report.md`. The review log (§6), test plans, the feature-map handoff and
+  `closeout-prep.md` stay in the scope folder.
+- **Fail closed.** A home outside any git repo, in a public repo, not a plain relative path, or
+  declared twice is a `[BLOCK]` with exit 3 from every script that reads or writes evidence, never a
+  fallback to `artifacts/`. `run` refuses a `--log` outside the declared home. A home that does not
+  exist yet is created by the first write; on read the gate blocks (`evidence-home`).
+- **Public summary.** Each `pending` record carries `evidence_home`, so `finalize` requires
+  `--table` for that run and appends one line per check, with the §7.2 fields only, to
+  `<scope>/artifacts/verify-<unit>-summary.jsonl`. No script reads it, and it gates nothing.
+- **Writer:** `finish-table.py init --evidence PATH`. On an existing table add the one header line
+  by hand: it changes no row, so the revision and approval stand. A unit already verified under
+  `artifacts/` is then run again.
 
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: closeout
-version: 1.8.0
+version: 1.8.1
 effort: high
 description: |
   Local repo self-heal after a /plan run. Consumes closeout-prep.md and leaves the
@@ -199,7 +199,8 @@ and proceed. The summary's §1 will surface this prominently.
 not run in dry-run."
 
 5.6 **Step 3a — Verification verdict** (scope 5). Runs in ledger-less mode too: the
-verdict lives in `finish-conditions.md` and `artifacts/verify-*.jsonl`, not in the ledger.
+verdict lives in `finish-conditions.md` and `artifacts/verify-*.jsonl`
+(or the table's declared `**Evidence:**` home, `verify-contracts.md` §7.4), not in the ledger.
 
 5.6.1 **No `finish-conditions.md`:** the scope predates the gate. Log
 `verify: n/a — no finish table` and move on. Do not self-heal at closeout: every phase

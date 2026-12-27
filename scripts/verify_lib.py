@@ -186,6 +186,69 @@ def gate_mode(scope_dir):
     return GATE_MODE
 
 
+# ---------- §7 where a unit's verify evidence lives ----------------------------------
+
+PUBLIC_REMOTES = {"ak-devmode/ai-skills", "garrytan/gstack"}  # §7.1 denylist
+EVIDENCE_LINE = re.compile(r"^\*\*Evidence:\*\*[ \t]*(.*?)[ \t]*$", re.M)
+EVIDENCE_PATH = re.compile(r"^[\w-][\w.-]*(/[\w-][\w.-]*)*/?$")  # relative, no `.`-led part, so no `..`
+
+
+def destination(file_path):
+    """(toplevel or None, 'owner/repo' or None) of the repo a file is, or would be, written into."""
+    d = os.path.dirname(os.path.abspath(file_path))
+    while not os.path.isdir(d):
+        d = os.path.dirname(d)
+    top = _git_lines(d, "rev-parse", "--show-toplevel")
+    if not top:
+        return None, None
+    url = (_git_lines(top[0], "remote", "get-url", "origin") or [""])[0]
+    m = re.search(r"[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
+    return os.path.realpath(top[0]), (m.group(1) if m else None)
+
+
+def evidence_home(scope):
+    """The path finish-conditions.md's `**Evidence:**` line declares (§7.4), or None without one.
+    A repeated line raises; an empty value is returned as declared, and evidence_dir refuses it."""
+    table = os.path.join(scope, "finish-conditions.md")
+    if not os.path.isfile(table):
+        return None
+    with open(table, encoding="utf-8") as fh:
+        found = EVIDENCE_LINE.findall(fh.read())
+    if not found:
+        return None
+    if len(found) != 1:
+        raise ContractError(message(
+            "BLOCK", "the scope declares more than one evidence home", "one line `**Evidence:** <path relative to "
+            "the projects root>`", " · ".join(found), table, "code",
+            "fix the **Evidence:** line", f"{CONTRACT} §7.4"))
+    return found[0].rstrip("/")
+
+
+def private_home(home, projects, where):
+    """The directory a declared `home` names under the projects root; raises unless it is a plain
+    relative path inside a git repo that is not public. `where` is the file that declares it."""
+    path = os.path.join(projects or PROJECTS, home)
+    top, slug = destination(os.path.join(path, "x")) if EVIDENCE_PATH.match(home) else (None, None)
+    if top is None or slug in PUBLIC_REMOTES:
+        why = "not a plain relative path" if not EVIDENCE_PATH.match(home) else \
+            f"{path} is " + ("outside any git repo" if top is None else f"in public repo {slug}")
+        raise ContractError(message(
+            "BLOCK", "the scope's evidence home is not a private repo", "a directory inside a private git repo, "
+            "as a path relative to the projects root", why if home else "empty", where, "code",
+            "point **Evidence:** at a private repo that is cloned here", f"{CONTRACT} §7.4"))
+    return path
+
+
+def evidence_dir(scope, projects=None):
+    """The one resolver of where a scope's verdict logs, judge answers and verify reports live
+    (§7.4): the declared private home, else `<scope>/artifacts`. A home outside any git repo or in
+    a public one raises — never a fallback to artifacts/. The directory may not exist yet."""
+    home = evidence_home(scope)
+    if home is None:
+        return os.path.join(scope, "artifacts")
+    return private_home(home, projects, os.path.join(scope, "finish-conditions.md"))
+
+
 def todo_has_item(scope, finding_id, open_only):
     """True when a TO-DO item line (`- [ ] …`, or also `- [x] …` unless open_only) opens
     with the marker `[review <finding_id>]` followed by the work left, in the project's TO-DO.md — or, when not open_only, its

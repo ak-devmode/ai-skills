@@ -57,10 +57,12 @@ def progress_file(scope):
     return found[0] if found else None
 
 
-def paths(scope, unit):
-    art = os.path.join(scope, "artifacts")
+def paths(scope, unit, projects=None):
+    """Every file of a unit. `art` is the scope's own artifacts/ (review log, test plans);
+    `evidence` holds what verify writes, and is a private repo's when the table declares one (§7.4)."""
+    art, evidence = os.path.join(scope, "artifacts"), vl.evidence_dir(scope, projects)
     return {"progress": progress_file(scope), "table": os.path.join(scope, "finish-conditions.md"), "art": art,
-            "log": os.path.join(art, f"verify-{unit}.jsonl"), "ledger": os.path.join(scope, "closeout-prep.md"),
+            "evidence": evidence, "log": os.path.join(evidence, f"verify-{unit}.jsonl"), "ledger": os.path.join(scope, "closeout-prep.md"),
             "review": os.path.join(art, f"review-{unit}.jsonl"), "scope_md": os.path.join(scope, "scope.md")}
 
 
@@ -102,7 +104,7 @@ def cell(s):
 # ---------- prepare ----------------------------------------------------------------
 
 def cmd_prepare(a):
-    p = paths(a.scope, a.unit)
+    p = paths(a.scope, a.unit, a.projects)
     table = vl.parse_table(p["table"])
     pend, _ = pending_of(p["log"], a.run_id)
     if not pend:
@@ -382,7 +384,7 @@ def retry_prompt(prompt, problems):
 
 
 def cmd_record(a):
-    p = paths(a.scope, a.unit)
+    p = paths(a.scope, a.unit, a.projects)
     pend, _ = pending_of(p["log"], a.run_id)
     ids = [r["check_id"] for r in pend]
     try:
@@ -399,7 +401,7 @@ def cmd_record(a):
                    "known checks, per verify/schemas/judge-output.schema.json", "; ".join(problems[:6]), a.input,
                    (f"re-run the judge once on {retry} (verify/SKILL.md §3.6); if it is refused again: " if retry
                     else "") +
-                   f"verify-run.py finalize --log {p['log']} --run-id {a.run_id} --judge 'none malformed judge output'"
+                   f"verify-run.py finalize --log {p['log']} --run-id {a.run_id} --table {p['table']} --judge 'none malformed judge output'"
                    " — the gate then reports the judge rows NOT-JUDGED, never blocked")
     verdicts = os.path.join(tempfile.mkdtemp(prefix="verify-judged-"), "verdicts.json")
     with open(verdicts, "w", encoding="utf-8") as fh:
@@ -411,7 +413,7 @@ def cmd_record(a):
     sys.stderr.write(r.stderr)
     if r.returncode != 0:
         return r.returncode
-    raw = os.path.join(p["art"], f"verify-{a.unit}-judge-{a.run_id}.json")
+    raw = os.path.join(p["evidence"], f"verify-{a.unit}-judge-{a.run_id}.json")
     with open(raw, "w", encoding="utf-8") as fh:
         json.dump(dict(doc, judge=a.judge, run_id=a.run_id), fh, indent=2, ensure_ascii=False)
     with open(raw, encoding="utf-8") as fh:
@@ -438,7 +440,7 @@ def run_cap_line(log, unit, run_id):
             "run, or stop here (verify/SKILL.md §3.9)")
 
 
-def stop_packet(a, stop, gate_line):
+def stop_packet(a, stop, gate_line, report):
     """Scope 10 §4.2: the run-cap STOP with a gate that is not a clean PASS needs Alex, so it
     writes a packet (outbox in the repo this runs in; the driver POSTs; the inline question
     stands without a queue URL). One-way: nothing else can decide it. A clean PASS is the
@@ -447,7 +449,7 @@ def stop_packet(a, stop, gate_line):
         pid = packet_emit.emit(
             os.getcwd(), a.unit, f"{a.unit}: verify run cap reached",
             ["Stop here and accept the gate as reported", "One more run", "Propose a reframe of the failing check"],
-            f"{stop}\n\nGate: {gate_line.replace('verdict: ', '')}\nReport: {a.scope}/artifacts/verify-{a.unit}-report.md\n\n"
+            f"{stop}\n\nGate: {gate_line.replace('verdict: ', '')}\nReport: {report}\n\n"
             "Lineage: verify runs of this unit, counted from the verdict log.\n"
             "Recommendation: stop here unless the failure is a new defect rather than a repeat — a repeat means a reframe.",
             pid=packet_emit.stable_id("vf", a.unit, a.run_id))
@@ -458,13 +460,13 @@ def stop_packet(a, stop, gate_line):
 
 
 def cmd_report(a):
-    p = paths(a.scope, a.unit)
+    p = paths(a.scope, a.unit, a.projects)
     pend, recs = pending_of(p["log"], a.run_id)
     final = next((r for r in recs if r.get("run_state") == "final"), None)
     if final is None:
         return err(f"run {a.run_id} is not final", "a finalized run", "no final record", p["log"],
                    f"verify-run.py finalize --log {p['log']} --run-id {a.run_id} ...")
-    raw_path = os.path.join(p["art"], f"verify-{a.unit}-judge-{a.run_id}.json")
+    raw_path = os.path.join(p["evidence"], f"verify-{a.unit}-judge-{a.run_id}.json")
     raw = {}
     if os.path.exists(raw_path):
         with open(raw_path, encoding="utf-8") as fh:
@@ -479,8 +481,9 @@ def cmd_report(a):
     # the checkout(s) the gate read git from (verdict-gate.py READ_PREFIX lines)
     reads = [x[len("read   "):] for x in gate.stdout.splitlines() if x.startswith("read   ")]
     stop = run_cap_line(p["log"], a.unit, a.run_id)
+    out = os.path.join(p["evidence"], f"verify-{a.unit}-report.md")
     if stop and not gate_line.startswith("verdict: PASS"):
-        stop_packet(a, stop, gate_line)
+        stop_packet(a, stop, gate_line, out)
     by_pend = {r["check_id"]: r for r in recs if r.get("run_state") == "pending"}   # auto rows too
     lines = [f"# Verify report — unit {a.unit}", "", *([f"**{a.mode}**", ""] if a.mode else []),
              f"**Run:** `{a.run_id}` · **Judge:** {final['judge']} · **Table revision:** {final['table_rev']}",
@@ -513,7 +516,6 @@ def cmd_report(a):
     blocked = [x.split(None, 2)[1:] for x in gate.stdout.splitlines() if x.startswith("BLOCK  ")]
     lines += ["## 5. Gate blocks", ""] + ([f"- `{b[0]}` — {b[1] if len(b) > 1 else ''}" for b in blocked]
                                          or ["None."]) + [""]
-    out = os.path.join(p["art"], f"verify-{a.unit}-report.md")
     with open(out, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines))
     print(f"report: {out}\n{gate_line}" + (f"\n{marker}" if marker else "") + (f"\n{stop}" if stop else ""))

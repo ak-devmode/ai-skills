@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """verify-run.py — the deterministic runner, and the only writer of the verdict log.
 
-Approach: three subcommands, one per run state (templates/verify-contracts.md §4).
+Approach: one subcommand per run state (templates/verify-contracts.md §4).
 `run` executes each owned finish-table row's command in its declared repo / dir / env
 with its timeout and appends one `pending` record per row — resolved context, SHA, exit
 code, output hash and tail — so the judge reads evidence instead of a claim. `judged`
@@ -17,7 +17,11 @@ checkout has moved on (§4.3a), so a later commit on the trunk is never the evid
 Usage:
   verify-run.py run      --table FILE --log FILE [--owner UNIT] [--projects DIR] [--range REPO=BASE..REV ...]
   verify-run.py judged   --log FILE --run-id ID --judge LINE --input FILE
-  verify-run.py finalize --log FILE --run-id ID [--judge LINE]
+  verify-run.py finalize --log FILE --run-id ID [--judge LINE] [--table FILE]
+  verify-run.py log-path --scope DIR --unit N.P [--projects DIR]
+    log-path    prints the unit's --log: in the scope's declared evidence home, else its artifacts/ (§7.4)
+    --table     finalize needs it when the run's scope declares a home: it also appends the public
+                summary to <scope>/artifacts/verify-<unit>-summary.jsonl (§7.2 fields only)
     --owner     plan (`5.1`) or unit (`5.1/1.3`); omitted = every row (closeout)
     --input     JSON list (or JSONL) of {check_id, verdict, rung_reached, reason}
     --judge     `codex <model>` · `claude-fallback <reason>` · `claude-lean <reason>` · `none <reason>`; finalize
@@ -43,7 +47,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import verify_lib as vl  # noqa: E402
 
 DOCS = f"{vl.CONTRACT} §4"
-PUBLIC_REMOTES = {"ak-devmode/ai-skills", "garrytan/gstack"}  # §7.1 denylist
 TAIL_LINES, TAIL_CHARS = 40, 4000
 
 
@@ -58,23 +61,10 @@ def git(path, *args):
 
 # ---------- §7 destination check ---------------------------------------------------
 
-def destination(log_path):
-    """(toplevel or None, 'owner/repo' or None) of the repo the log is written into."""
-    d = os.path.dirname(os.path.abspath(log_path))
-    while not os.path.isdir(d):
-        d = os.path.dirname(d)
-    rc, top = git(d, "rev-parse", "--show-toplevel")
-    if rc != 0:
-        return None, None
-    _, url = git(top, "remote", "get-url", "origin")
-    m = re.search(r"[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
-    return os.path.realpath(top), (m.group(1) if m else None)
-
-
 def refuse_placement(rows, log_path, projects, scope=None):
     """Return a §10 message if any row's evidence may not be written to log_path."""
-    top, slug = destination(log_path)
-    public = slug in PUBLIC_REMOTES
+    top, slug = vl.destination(log_path)
+    public = slug in vl.PUBLIC_REMOTES
     for r in rows:
         if r["class"] == "A" and (top is None or public):
             why = "a directory outside any git repo" if top is None else f"public repo {slug}"
@@ -376,6 +366,13 @@ def cmd_run(a):
         return vl.EXIT_EVAL
     scope = os.path.dirname(os.path.abspath(a.table))
     vl.require_at_matches(a.projects, [r["repo"] for r in rows])
+    home = vl.evidence_home(scope)
+    evidence = vl.evidence_dir(scope, a.projects)
+    if home and os.path.realpath(os.path.dirname(os.path.abspath(a.log))) != os.path.realpath(evidence):
+        # the gate reads only the declared home: a log anywhere else would never count
+        raise vl.ContractError(vl.message("BLOCK", "--log is not in the scope's declared evidence home",
+                                          f"a file in {evidence}", a.log, a.table, "tooling",
+                                          "take --log from `verify-run.py log-path`", f"{vl.CONTRACT} §7.4"))
     refusal = refuse_placement(rows, a.log, a.projects, scope)
     if refusal:
         print(refusal, file=sys.stderr)
@@ -412,6 +409,9 @@ def cmd_run(a):
             recs.append(execute(r, a.projects, run_id, unit, table["revision"], bases, scope, pins, head))
     finally:
         pins.close()
+    if home:
+        for r in recs:
+            r["evidence_home"] = home  # finalize owes this run a public summary (§7.4)
     vl.append_verified(a.log, recs)
     failed = False
     for r in recs:
@@ -515,16 +515,37 @@ def cmd_finalize(a):
                                           a.judge or "nothing", a.log, "tooling",
                                           f"verify-run.py finalize --log {a.log} --run-id {a.run_id} "
                                           "--judge 'none <why the judge did not run>'", f"{vl.CONTRACT} §4.6"))
+    recorded = next((p["evidence_home"] for p in pending.values() if p.get("evidence_home")), None)
+    scope = os.path.dirname(os.path.abspath(a.table)) if a.table else None
+    if recorded != (vl.evidence_home(scope) if scope else None):
+        raise vl.ContractError(vl.message(
+            "ERROR", "finalize cannot place this run's public summary", "--table naming the finish table whose "
+            f"**Evidence:** line the run used ({recorded or 'none'})", a.table or "no --table", a.log, "tooling",
+            "pass the --table the run was given; if its **Evidence:** line changed since, start a new run",
+            f"{vl.CONTRACT} §7.4"))
     results = {cid: vl.authority(p, judged.get(cid)) for cid, p in pending.items()}
     revs = {p["table_rev"] for p in pending.values()}
     final = {"schema": vl.SCHEMA, "ts": now(), "run_id": a.run_id, "run_state": "final",
              "unit": next(iter(pending.values()))["unit"], "judge": judge, "table_rev": max(revs),
              "results": results}
     vl.append_verified(a.log, [final])
+    if recorded:
+        summary = os.path.join(scope, "artifacts", f"verify-{final['unit']}-summary.jsonl")
+        vl.append_verified(summary, [
+            {"run_id": a.run_id, "unit": final["unit"], "check_id": cid, "class": pending[cid]["class"],
+             "rung_required": pending[cid]["rung_required"], "rung_reached": res["rung_reached"],
+             "result": res["result"], "judge": judge, "ts": final["ts"], "sha": pending[cid]["sha"]}
+            for cid, res in results.items()])  # §7.2: these fields and no others
+        print(f"public summary: {summary}")
     for cid, res in results.items():
         print(f"{res['result']:<21} {cid}  rung {res['rung_reached']}  ({res['reason']})")
     print(f"final: {a.run_id}  judge: {judge}")
     return vl.EXIT_FAIL if any(r["result"] != "pass" for r in results.values()) else vl.EXIT_PASS
+
+
+def cmd_log_path(a):
+    print(os.path.join(vl.evidence_dir(a.scope, a.projects), f"verify-{a.unit}.jsonl"))
+    return vl.EXIT_PASS
 
 
 # ---------- entry ------------------------------------------------------------------
@@ -547,6 +568,11 @@ def main(argv):
     f.add_argument("--log", required=True)
     f.add_argument("--run-id", required=True)
     f.add_argument("--judge")
+    f.add_argument("--table")
+    g = sub.add_parser("log-path")
+    g.add_argument("--scope", required=True)
+    g.add_argument("--unit", required=True)
+    g.add_argument("--projects", default=vl.PROJECTS)
     try:
         a = ap.parse_args(argv)
     except SystemExit as exc:
@@ -557,7 +583,8 @@ def main(argv):
                          f"{vl.CONTRACT} §4.6"), file=sys.stderr)
         return vl.EXIT_USAGE
     try:
-        return {"run": cmd_run, "judged": cmd_judged, "finalize": cmd_finalize}[a.cmd](a)
+        return {"run": cmd_run, "judged": cmd_judged, "finalize": cmd_finalize,
+                "log-path": cmd_log_path}[a.cmd](a)
     except vl.ContractError as exc:
         print(exc.msg, file=sys.stderr)
         return vl.EXIT_EVAL

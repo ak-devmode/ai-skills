@@ -19,13 +19,15 @@ Extra rows: JSONL, one object per row with the §3.2 columns. Defaults: class B,
 
 Usage:
   finish-table.py init --scope DIR [--phase SPEC ...] [--rows FILE] [--test-plan-owner N.P]
-                       [--predates N.P,...] [--by NAME] [--dry-run]
+                       [--predates N.P,...] [--evidence PATH] [--by NAME] [--dry-run]
   finish-table.py add  --scope DIR --rows FILE --change TEXT [--replace] [--by NAME] [--dry-run]
     --replace   a row whose check_id already exists replaces that row in place (an amended
                 deliverable); without it a duplicate check_id is refused
     --predates  phases already started (Done or in progress) before the table existed;
                 verdict-gate.py and plans-index.py validate exempt them (Alex, 2026-09-29:
                 running scopes are never asked to reconcile verify)
+    --evidence  the private evidence home of a scope in a public repo, relative to ~/Projects
+                (verify-contracts.md §7.4); written as the `**Evidence:**` header line
 Output: the written table's path, revision and row count (or the table, with --dry-run).
 Exit:   0 written · 2 usage · 3 refused (table exists for init, missing for add, or the
         result would not parse — nothing written)
@@ -197,6 +199,9 @@ def cmd_init(a):
     text = text.replace("{{SCOPE_SLUG}}", name).replace("{{SCOPE_PATH}}", os.path.join(a.scope, "scope.md"))
     if predates:
         text = text.replace("**Revision:** 1\n", f"**Revision:** 1\n**Predates gate:** {', '.join(predates)}\n", 1)
+    if a.evidence is not None:
+        vl.private_home(a.evidence, a.projects, "--evidence")  # refuse before anything is written
+        text = text.replace("**Revision:** 1\n", f"**Revision:** 1\n**Evidence:** {a.evidence}\n", 1)
     sep = "|---|---|---|---|---|---|---|---|---|---|---|---|\n"
     text = text.replace(sep, sep + "".join(render_row(r) + "\n" for r in rows), 1)
     change = "Created" + (f"; {', '.join(predates)} predate the gate" if predates else "")
@@ -278,6 +283,7 @@ def main(argv):
     sub.choices["init"].add_argument("--phase", action="append", default=[])
     sub.choices["init"].add_argument("--test-plan-owner")
     sub.choices["init"].add_argument("--predates")
+    sub.choices["init"].add_argument("--evidence", metavar="PATH")
     sub.choices["add"].add_argument("--change", required=True)
     sub.choices["add"].add_argument("--replace", action="store_true")
     ap_ = sub.add_parser("approve")

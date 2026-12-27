@@ -125,7 +125,8 @@ read-only context, so the author's model never grades its own work.
 
 ### 5.2 Reading a verdict
 
-`/verify <N.P>` writes `plans/<scope>/artifacts/verify-<N.P>-report.md`. It leads with the
+`/verify <N.P>` writes `plans/<scope>/artifacts/verify-<N.P>-report.md` (or in the private evidence
+home the finish table declares). It leads with the
 gate verdict and the judge line, then one row per check (result, rung reached/required,
 reason), then findings and lever candidates. Every block names what was expected, what
 was found, where, the **cause** (`code` = your change, `environment` = env, network or

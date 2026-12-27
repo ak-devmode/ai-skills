@@ -204,7 +204,8 @@ verdict lives in `finish-conditions.md` and `artifacts/verify-*.jsonl`
 
 **With a declared home, no evidence text goes into a public file** — not the scope folder, the
 public `TO-DO.md`, the index row, or a proposed commit message. The directory (`$SCOPE/artifacts` without a
-declared home) is resolved, never built by hand; a non-zero exit is a stop:
+declared home) is resolved, never built by hand. `log-path` also refuses a `TO-DO.md` or handoff file there
+that links out of the private repo, so run it for each unit before writing; a non-zero exit is a stop:
 ```bash
 LOG=$(~/Projects/ai-skills/scripts/verify-run.py log-path --scope "$SCOPE" --unit <unit>) && HOME_DIR=$(dirname "$LOG")
 ```

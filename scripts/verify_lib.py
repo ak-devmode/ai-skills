@@ -288,6 +288,13 @@ def evidence_file(scope, name, projects=None):
     return private_file(path, os.path.join(scope, "finish-conditions.md")) if evidence_home(scope) else path
 
 
+def refuse_public_scratch(scope, path):
+    """Raise when scratch that quotes evidence (a judge prompt) would land in a repo that is not
+    private, for a scope with a declared home. Outside any git repo is fine: nothing commits it."""
+    if evidence_home(scope) and destination(path)[0]:
+        private_file(path, os.path.join(scope, "finish-conditions.md"))
+
+
 @contextlib.contextmanager
 def locked(path):
     """Hold the exclusive lock of `path` across a read-merge-write. The lock is `<real path>.lock`,

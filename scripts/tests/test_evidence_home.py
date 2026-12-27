@@ -239,6 +239,15 @@ class TestLeverText(Base):
         self.assertEqual(read(self.todo), before)
         self.assertEqual(tree(os.path.join(self.projects, "pub")), files)
 
+    def test_an_unwritable_todo_is_a_diagnosed_error(self):
+        self.verify([self.LEVER])
+        with open(self.private, "w") as fh:
+            fh.write("# TO-DO\n")
+        os.chmod(self.private, 0o444)
+        p = self.lc()
+        self.assertEqual(p.returncode, 3, p.stderr)
+        self.assertIn("did not land", p.stderr)
+
     def test_dry_run_writes_neither_file(self):
         self.verify([self.LEVER])
         before = read(self.todo)
@@ -294,6 +303,27 @@ class TestRealDestination(Base):
             os.remove(os.path.join(self.home, name))
             for why, _ in self.each_target(name):
                 self.assert_refused(self.sh(JUDGE, *args), why)
+
+    def test_log_path_refuses_what_closeout_writes_by_hand(self):
+        for name in ("TO-DO.md", "feature-map-handoff-9.1.md"):
+            for why, _ in self.each_target(name):
+                self.assert_refused(self.log_path(), why)
+
+    def test_judge_prompt_and_retry(self):
+        log, rid, _ = self.verify()
+        unit = ("--scope", self.scope, "--unit", "9.1", "--run-id", rid)
+        public = os.path.join(self.projects, "pub", "work")
+        self.assert_refused(self.sh(JUDGE, "prepare", *unit, "--out-dir", public), "in public repo")
+        self.assertFalse(os.path.exists(public))
+        rid = self.start(log).stdout.split("run_id: ")[1].split()[0]
+        os.makedirs(public)
+        prompt, bad = os.path.join(public, "p.md"), os.path.join(self.tmp.name, "bad.json")
+        for path, text in ((prompt, "x"), (bad, "{}")):
+            with open(path, "w") as fh:
+                fh.write(text)
+        self.assert_refused(self.sh(JUDGE, "record", "--scope", self.scope, "--unit", "9.1", "--run-id", rid,
+                                    "--judge", "codex gpt-test", "--input", bad, "--prompt", prompt), "in public repo")
+        self.assertEqual(os.listdir(public), ["p.md"])
 
     def test_a_link_inside_the_private_repo_is_fine(self):
         os.symlink(os.path.join(self.projects, "docs", "real.jsonl"), os.path.join(self.home, "verify-9.1.jsonl"))
@@ -386,6 +416,27 @@ class TestConcurrentWriters(Base):
         got = [json.loads(x)["run_id"] for x in read(os.path.join(self.artifacts, "verify-9.1-summary.jsonl")).splitlines()]
         self.assertEqual(sorted(got), sorted([r for _, r, _ in runs] * 2))
         self.assertEqual(os.listdir(self.artifacts), ["verify-9.1-summary.jsonl"])  # no lock, no temp file
+
+    def test_origin_made_public_while_waiting_for_the_lock(self):
+        docs = os.path.join(self.projects, "docs")
+        self.write_table(PRIVATE_ROWS, HOME)
+        log, _, _ = self.verify([TestLeverText.LEVER])
+        todo = os.path.join(self.home, "TO-DO.md")
+        for path, call in ((todo, ("lever-candidates.py", "--scope", self.scope, "--todo", os.path.join(self.tmp.name, "t"))),
+                           (log, ("verify-run.py", "run", "--table", self.table, "--log", log, "--owner", "9.1"))):
+            with self.subTest(call=call[0]):
+                git(docs, "remote", "set-url", "origin", "git@github.com:acme/docs.git")
+                before = read(path) if os.path.exists(path) else None
+                with vl.locked(path):
+                    p = subprocess.Popen([sys.executable, os.path.join(SCRIPTS, call[0]), *call[1:]], env=self.env,
+                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        p.wait(timeout=6)
+                    git(docs, "remote", "set-url", "origin", "git@github.com:ak-devmode/ai-skills.git")
+                _, err = p.communicate(timeout=60)
+                self.assertEqual(p.returncode, 3, err)
+                self.assertIn("in public repo", err)
+                self.assertEqual(read(path) if os.path.exists(path) else None, before)
 
     def test_two_finalizers_of_one_run_write_one_final(self):
         log, _, call = self.pending()

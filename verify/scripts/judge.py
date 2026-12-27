@@ -211,6 +211,8 @@ def cmd_prepare(a):
     for k, v in fill.items():
         text = text.replace("{{" + k + "}}", v)
     out_dir = a.out_dir or tempfile.mkdtemp(prefix=f"verify-{a.unit}-")
+    prompt = os.path.join(out_dir, f"judge-{a.run_id}{'-lean' if a.lean else ''}.md")
+    vl.refuse_public_scratch(a.scope, prompt)
     os.makedirs(out_dir, exist_ok=True)
     missing = []
     if a.lean:
@@ -219,7 +221,6 @@ def cmd_prepare(a):
         except vl.ContractError as exc:
             return err("git could not produce the lean diff", "a readable range", str(exc)[:200], "--lean",
                        "check the unit's ranges with git log", cause="environment")
-    prompt = os.path.join(out_dir, f"judge-{a.run_id}{'-lean' if a.lean else ''}.md")
     with open(prompt, "w", encoding="utf-8") as fh:
         fh.write(text)
     effort, why = ("n/a", "lean — one Sonnet pass") if a.lean else vl.effort_for(stats)
@@ -366,7 +367,7 @@ def validate(doc, check_ids, nit_ids=()):
     return problems
 
 
-def retry_prompt(prompt, problems):
+def retry_prompt(prompt, problems, scope):
     """The original prompt plus exactly what the refused answer got wrong, written beside it, or
     None when no prompt was given. One retry turns a missing verdict into a judged check
     instead of a tooling failure (dev-workbench 3.1: 3 runner rows unanswered)."""
@@ -375,6 +376,7 @@ def retry_prompt(prompt, problems):
     with open(prompt, encoding="utf-8") as fh:
         text = fh.read()
     out = os.path.splitext(prompt)[0] + "-retry.md"
+    vl.refuse_public_scratch(scope, out)
     with open(out, "w", encoding="utf-8") as fh:
         fh.write(text.rstrip() + "\n\n## Your previous answer was refused — answer again, in full\n\n"
                  "It was not recorded. Fix every item below and return the complete JSON object, "
@@ -394,7 +396,7 @@ def cmd_record(a):
     except (OSError, ValueError) as exc:
         problems = [str(exc)]
     if problems:
-        retry = retry_prompt(a.prompt, problems)
+        retry = retry_prompt(a.prompt, problems, a.scope)
         if retry:
             print(f"retry-prompt: {retry}")
         return err("judge output is malformed — nothing recorded", "one verdict per owned check, findings on "

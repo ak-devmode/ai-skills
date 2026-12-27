@@ -544,7 +544,8 @@ its evidence. Its `finish-conditions.md` header then names a home, relative to t
   declared twice is a `[BLOCK]` with exit 3 from every script that reads or writes evidence, never a
   fallback to `artifacts/`. `run`, `judged` and `finalize` each check, before they append, that the home is still
   private and that `--log` is in it. A file is judged by its real path: a symlink out of the private
-  repo is refused, for the log, the judge's answer, the report and the home's `TO-DO.md`. A home that does not
+  repo is refused, for the log, the judge's answer, the report and the home's `TO-DO.md`.
+  A judge prompt quotes evidence too: it may sit outside git, never in a repo that is not private. A home that does not
   exist yet is created by the first write; on read the gate blocks (`evidence-home`).
 - **Public summary.** Each `pending` record carries `evidence_home`, so `finalize` requires
   `--table` for that run and appends one line per check, with the §7.2 fields only, to

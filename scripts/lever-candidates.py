@@ -167,7 +167,15 @@ def main(argv):
         return vl.EXIT_PASS
     try:
         with contextlib.nullcontext() if a.dry_run else vl.locked(a.todo):
+            if vl.evidence_home(a.scope) and vl.evidence_file(a.scope, "TO-DO.md") != a.todo:
+                raise vl.ContractError(vl.message(  # checked again: the wait for the lock can be long
+                    "BLOCK", "the private TO-DO.md moved while waiting for its lock", a.todo, "another real path",
+                    a.scope, "environment", "re-run", f"{vl.CONTRACT} §7.4"))
             return record(a, cands)
+    except (OSError, UnicodeError) as exc:
+        print(vl.message("ERROR", "lever-candidate write did not land", "a readable, writable file", str(exc), a.todo,
+                         "environment", "fix the cause, then re-run", f"{vl.CONTRACT} §4.9"), file=sys.stderr)
+        return vl.EXIT_EVAL
     except vl.ContractError as exc:
         print(exc.msg, file=sys.stderr)
         return vl.EXIT_EVAL
@@ -189,13 +197,14 @@ def record(a, cands):
     with open(a.todo, "w", encoding="utf-8") as fh:
         fh.write(out)
     with open(a.todo, encoding="utf-8") as fh:
-        back = fh.read().splitlines()
+        got = fh.read()
+    back = got.splitlines()
     at, end = section(back)
     items = parse_items(back, at + 1, end) if at is not None else {}
     missing = [c["lever_id"] for c in cands if (label, c["run_id"]) not in items.get(c["lever_id"], {}).get("sightings", [])]
-    if missing:
+    if missing or got != out:
         print(vl.message("ERROR", "lever-candidate write did not land", "every candidate's sighting in the file",
-                         f"missing: {', '.join(missing)}", a.todo, "tooling",
+                         f"missing: {', '.join(missing)}" if missing else "different content on read-back", a.todo, "tooling",
                          "check nothing else is writing TO-DO.md, then re-run", f"{vl.CONTRACT} §4.9"),
               file=sys.stderr)
         return vl.EXIT_EVAL

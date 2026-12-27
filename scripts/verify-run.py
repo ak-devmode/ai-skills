@@ -437,6 +437,7 @@ def cmd_run(a):
     recheck_placement(recs, a)  # the rows ran for minutes, and may have changed the destination
     os.makedirs(os.path.dirname(os.path.abspath(a.log)), exist_ok=True)
     with vl.locked(a.log):
+        recheck_placement(recs, a)  # and again: the wait for the lock can be long
         vl.append_verified(a.log, recs)
     failed = False
     for r in recs:
@@ -621,7 +622,12 @@ def cmd_finalize(a):
 
 
 def cmd_log_path(a):
-    print(os.path.join(vl.evidence_dir(a.scope, a.projects), f"verify-{a.unit}.jsonl"))
+    # /closeout writes the other two by hand after this call, so they are refused here
+    for name in ("TO-DO.md", f"feature-map-handoff-{a.unit}.md"):
+        vl.evidence_file(a.scope, name, a.projects)
+    log = f"verify-{a.unit}.jsonl"
+    vl.evidence_file(a.scope, log, a.projects)
+    print(os.path.join(vl.evidence_dir(a.scope, a.projects), log))
     return vl.EXIT_PASS
 
 

@@ -11,9 +11,9 @@ neither the job nor its slot. No process is ever found or stopped by a saved num
 
 On Linux a job and every container it starts share one systemd slice with one memory limit and no swap.
 Containers get there through a small Docker socket per job that adds the job's label and slice to each
-"create" call, so testcontainers is covered as well as the `docker` command. With `cores` set, each job also
-gets that many processors of its own: tools that start one worker per processor then fit the memory limit. Elsewhere a job is a process
-group without a memory limit, one at a time; its own first process watches for cancel and timeout and ends the
+"create" call, so testcontainers is covered as well as the `docker` command. With `cores` set, a job
+sees only that many processors, so tools that start one worker per processor fit the memory limit. Elsewhere a
+job is a process group without a memory limit, one at a time; its own first process watches for cancel and timeout and ends the
 group. If that one process is killed from outside, what it had started goes on without a slot.
 
 Machines, limits and each repo's variable names come from a private config ($HEAVY_CONFIG, default
@@ -261,7 +261,8 @@ class Systemd(Group):
         return f"{family()}-{self.job['id']}.slice"
 
     def cpus(self):
-        """This job's processors: the next `cores` for each place in the queue, starting over when they run out."""
+        """This job's processors: the next `cores` for each place in the queue, starting over when they run out.
+        Two jobs can share some (slots * cores above the machine's, or `cores` changed while one runs): slower, not wrong."""
         n, every = self.job["limits"]["cores"], os.cpu_count()
         return ",".join(str((self.job["place"] * n + i) % every) for i in range(min(n, every)))
 

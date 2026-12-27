@@ -200,7 +200,8 @@ default `~/.codex`), `VERIFY_EVAL` (`1` runs the live-judge eval tier in `script
 Test: `python3 -m unittest discover scripts/tests`
 
 No build. The automated suite covers the shared scripts only — stdlib
-`unittest`, Python >= 3.9, run from the repo root; the scripts are
+`unittest`, Python >= 3.9, plus `jq` (the `gh --jq` approval filters are tested with the real
+jq; without it those tests skip by name), run from the repo root; the scripts are
 hyphenated, so tests call them as subprocesses or load them by path
 (`scripts/tests/_helpers.py`). New scripts land with a `test_<name>.py`.
 Skill verification is manual via Claude Code invocation:

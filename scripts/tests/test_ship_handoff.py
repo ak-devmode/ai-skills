@@ -5,9 +5,12 @@ herdr-pane.sh, driver-merge) are faked, at the module's `sh` seam, with every ca
 """
 import contextlib
 import io
+import json
 import os
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -107,6 +110,77 @@ class OpenTest(Base):
 
     def test_third_handoff_is_refused(self):
         self.assertEqual([self.open()[0] for _ in range(3)], [0, 0, 3])
+
+    def count(self):
+        with open(os.path.join(self.wt, ".git", "ship-handoff.json")) as f:
+            return json.load(f)
+
+    def test_the_attempt_is_reserved_before_the_pane_opens(self):  # 11.2-r5-08
+        seen, real = [], self.fake_sh
+
+        def spy(cmd, **k):
+            if "helper" in cmd:
+                seen.append(self.count())
+            return real(cmd, **k)
+        with mock.patch.object(self, "fake_sh", spy):
+            self.assertEqual(self.open()[0], 0)
+        self.assertEqual((seen, self.count()), ([{"7": 1}], {"7": 1}))
+
+    def test_an_overlapping_call_cannot_take_the_same_attempt(self):  # 11.2-r5-08
+        self.assertEqual(self.open()[0], 0)
+        inner, real = [], self.fake_sh
+
+        def overlap(cmd, **k):  # a second `open` runs while the first is opening its pane
+            if "helper" in cmd and not inner:
+                inner.append(None)
+                inner[0] = self.open()[0]
+            return real(cmd, **k)
+        with mock.patch.object(self, "fake_sh", overlap):
+            self.assertEqual((self.open()[0], inner), (0, [3]))
+        self.assertEqual(self.count(), {"7": 2})
+
+    def test_concurrent_reservations_stop_at_the_limit(self):  # 11.2-r5-08
+        """Every reservation is held between its read and its write: only the lock keeps them apart."""
+        got, load_ = [], json.load
+        sho.count_handoff(self.wt, 7, +1)
+
+        def slow(f):
+            doc = load_(f)
+            time.sleep(0.3)
+            return doc
+
+        def reserve():
+            try:
+                sho.count_handoff(self.wt, 7, +1)
+                got.append(0)
+            except sho.Refused:
+                got.append(3)
+        with mock.patch.object(sho.json, "load", slow):
+            ts = [threading.Thread(target=reserve) for _ in range(4)]
+            for x in ts:
+                x.start()
+            for x in ts:
+                x.join(60)
+        self.assertEqual((sorted(got), self.count()), ([0, 3, 3, 3], {"7": 2}))
+
+    def test_a_crash_while_saving_keeps_the_old_count(self):  # 11.2-r5-08
+        self.assertEqual(self.open()[0], 0)
+        self.calls.clear()
+        with mock.patch.object(sho.json, "dump", side_effect=OSError("disk full")):
+            rc, out = self.open()
+        self.assertEqual(rc, 3, out)
+        self.assertIn("disk full", out)
+        self.assertFalse([c for c in self.calls if c[0] != "claude"], "nothing opens on an unrecorded attempt")
+        self.assertEqual(self.count(), {"7": 1})
+        self.assertEqual([f for f in os.listdir(os.path.join(self.wt, ".git")) if f.startswith("ship-handoff.")
+                          and not f.endswith((".json", ".lock"))], [])
+
+    def test_only_an_attempt_that_launched_nothing_is_returned(self):
+        real = self.fake_sh
+        for hit, want in ((lambda c: "helper" in c, {"7": 0}), (lambda c: c[:3] == ["herdr", "pane", "run"], {"7": 1})):
+            with mock.patch.object(self, "fake_sh", lambda cmd, hit=hit, **k: (1, "", "boom") if hit(cmd) else real(cmd, **k)):
+                self.assertEqual(self.open()[0], 3)
+            self.assertEqual(self.count(), want)
 
     def test_refusals_open_nothing(self):
         def dirty():

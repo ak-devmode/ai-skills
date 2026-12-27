@@ -1284,7 +1284,10 @@ class GitHub:
         goes only into gh's env and is scrubbed from any error returned."""
         key = (slug, n, sha)
         if key in self.unsure:  # an earlier post's answer was lost: did it land?
-            rc, out, err = self.gh(*app_lib.approvals_args(slug, n, sha))
+            try:
+                rc, out, err = self.gh(*app_lib.approvals_args(slug, n, sha, app_lib.bot_login(token=token)))
+            except app_lib.AppError as e:
+                raise Stop(f"{e}; an approval of {slug}#{n} was lost and cannot be read back")
             if rc:
                 raise Stop(f"reviews of {slug}#{n} unreadable after a lost approval: {clip(err, 200)}")
             if out.strip():

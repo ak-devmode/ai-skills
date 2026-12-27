@@ -60,6 +60,7 @@ Failure stances (fail closed: every one of these is "no merge" with the reason):
   * gh error (a transport error or 5xx is retried first; a mutation only after a read-back
     shows it did not land), unparseable gh JSON, unknown check type/state, mergeStateStatus still UNKNOWN
   * BLOCKED with reviewDecision other than REVIEW_REQUIRED (missing included) -> no --admin
+  * BLOCKED, the base requires review threads resolved, and one is open or they are unreadable -> no merge
   * BLOCKED, App config missing and the owner an org or unreadable, or the App's installation
     lookup failing other than 404 -> no merge, never --admin (Alex 74 A)
   * App path: the head moved before or after the approval, base freshness unreadable,
@@ -411,17 +412,25 @@ def required_unmet(slug, req, rollup, head):
 
 
 def unresolved_threads(slug, n):
-    """Open review threads on the PR, or None when unreadable. Read only to route a BLOCKED PR."""
+    """(open review threads on the PR, '') or (None, why unreadable). Read for a BLOCKED PR."""
     owner, _, name = slug.partition("/")
-    rc, out, _ = gh("api", "graphql", "-F", f"n={n}", "-f", f"o={owner}", "-f", f"r={name}", "-f",
+    rc, out, err = gh_read("api", "graphql", "-F", f"n={n}", "-f", f"o={owner}", "-f", f"r={name}", "-f",
                     "query=query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n)"
                     "{reviewThreads(first:100){pageInfo{hasNextPage} nodes{isResolved}}}}}")
+    if rc:
+        return None, first_err(err, rc)
     try:
-        t = json.loads(out)["data"]["repository"]["pullRequest"]["reviewThreads"] if not rc else None
+        t = json.loads(out)["data"]["repository"]["pullRequest"]["reviewThreads"]
         count = sum(1 for x in t["nodes"] if x["isResolved"] is False)
-        return count if count or not t["pageInfo"]["hasNextPage"] else None
-    except (ValueError, KeyError, TypeError):
-        return None
+        more = t["pageInfo"]["hasNextPage"]
+    except (ValueError, KeyError, TypeError) as e:
+        return None, f"unexpected answer ({type(e).__name__})"
+    return (None, "none open in the first 100, and there are more") if more and not count else (count, "")
+
+
+# protection()'s names for a base that wants conversations resolved, or whose pull_request rule it
+# could not model (that rule is where the setting lives)
+THREADS_REQUIRED = ("required_conversation_resolution", "required_review_thread_resolution", "ruleset pull_request")
 
 
 def cond_mergeable(state, slug=None, base=None, rollup=None, head=None, review=None, pr=None):
@@ -436,6 +445,9 @@ def cond_mergeable(state, slug=None, base=None, rollup=None, head=None, review=N
         protection is exactly the modelled shape (Alex 97 allowlist — REVIEW_REQUIRED does not say
         the review is the ONLY thing missing: strict checks, an unresolved conversation or a
         signature rule also hold BLOCKED)
+    Review threads are read in every BLOCKED review state. Where the base requires them resolved
+    the approval is not the only thing missing: an open one refuses (route ship), and so does an
+    unreadable count. Where it does not, they hold nothing up and only show in the detail.
     Any other BLOCKED (reviewDecision APPROVED / none / unreadable) is something this script cannot
     see: refused. Protection, rulesets, the rollup or the check runs unreadable -> refused."""
     if state in MERGE_OK:
@@ -443,11 +455,11 @@ def cond_mergeable(state, slug=None, base=None, rollup=None, head=None, review=N
     if state != "BLOCKED":
         route = {"BEHIND": "ship", "DIRTY": "ship", "UNSTABLE": "checks", "UNKNOWN": "wait"}.get(state, "alex")
         return False, Why(f"mergeStateStatus {state or 'missing'} — not mergeable as is", route), False
+    threads, twhy = unresolved_threads(slug, pr) if pr else (None, "no PR number")
+    tnote = f"; {threads} unresolved review thread(s)" if threads else f"; review threads unreadable ({twhy})" if twhy else ""
     if review != "REVIEW_REQUIRED":
-        threads = unresolved_threads(slug, pr) if pr else None
         return False, Why(f"BLOCKED with reviewDecision {review or 'none'} — something other than a missing "
-                          "review approval blocks; no --admin"
-                          + (f"; {threads} unresolved review thread(s)" if threads else ""),
+                          "review approval blocks; no --admin" + tnote,
                           "ship" if review == "CHANGES_REQUESTED" or threads else "checks"), False
     mode, mwhy = reviewer_mode(slug)
     if mode is None:
@@ -458,6 +470,8 @@ def cond_mergeable(state, slug=None, base=None, rollup=None, head=None, review=N
     if outside and mode == "admin":
         return False, (f"BLOCKED and the base's protection is not the modelled shape: {', '.join(outside[:6])}"
                        " — --admin would bypass it unread; no --admin"), False
+    if tnote and any(k in x for x in outside for k in THREADS_REQUIRED):
+        return False, Why(f"BLOCKED and {base} requires review threads resolved{tnote}", "ship" if threads else "alex"), False
     unmet, waiting, why = required_unmet(slug, req, rollup, head)
     if why:
         return False, f"BLOCKED and {why}; no --admin", False
@@ -467,9 +481,9 @@ def cond_mergeable(state, slug=None, base=None, rollup=None, head=None, review=N
                           " not satisfied; no --admin", "wait" if waiting else "checks"), False
     if mode == "app":
         return True, (f"BLOCKED only on a missing review approval — {len(req)} required check(s) satisfied; "
-                      "the promote App approves the head and it merges without --admin (Alex 74 A)"), "app"
+                      "the promote App approves the head and it merges without --admin (Alex 74 A)" + tnote), "app"
     return True, (f"BLOCKED only on a missing review approval — {len(req)} required check(s) satisfied; "
-                  f"merges with --admin when every other condition holds ({mwhy})"), "admin"
+                  f"merges with --admin when every other condition holds ({mwhy})" + tnote), "admin"
 
 
 def ensure_commits(repo, n, base_ref, shas):
@@ -876,6 +890,7 @@ def app_clear(a, facts):
     slug, n, judged = facts["slug"], a.pr, facts["head"]
     try:
         token = app_lib.reviewer_token(APP_DIR, slug, http=app_lib.steady())
+        bot = app_lib.bot_login(APP_DIR)  # before posting: a lost approval is recognised by it
     except app_lib.AppError as e:
         return False, f"{e}; driver-merge {app_lib.NO_ADMIN}"
 
@@ -885,8 +900,12 @@ def app_clear(a, facts):
         except Refuse:
             return None
 
+    unread = []
+
     def approved():
-        rc, out, _ = gh_read(*app_lib.approvals_args(slug, n, judged))
+        rc, out, err = gh_read(*app_lib.approvals_args(slug, n, judged, bot))
+        if rc:
+            unread.append(f"; its reviews unreadable ({first_err(err, rc)})")
         return None if rc else bool(out.strip())
 
     def post(args):
@@ -895,7 +914,7 @@ def app_clear(a, facts):
     ok, why = app_lib.approve_pinned(post, head_of, slug, n, token, judged,
                                      body="driver-merge: the gate judged this head; review-only approval (Alex 74 A)")
     if not ok:
-        return False, f"promote App approval: {why}"
+        return False, f"promote App approval: {why}{''.join(unread[-1:])}"
     cmp, why = gh_json(f"repos/{slug}/compare/{facts['base']}...{judged}")
     if not (isinstance(cmp, dict) and isinstance(cmp.get("behind_by"), int)):
         return False, f"approved, but whether {facts['base']} moved is unreadable ({why or 'no behind_by'})"

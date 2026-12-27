@@ -1,0 +1,133 @@
+# heavy-vm.yaml — what heavy_vm.py needs in AWS, as one CloudFormation stack: a network of its own, a group of at
+# most one machine (normally none), its launch settings, its role, and a bucket for results and the hours record.
+# Nothing here costs money while no machine runs, beyond stored results. No account details: this repo is public.
+# Deployed only by a person, with `heavy_vm.py setup`. Deleting the stack removes everything; empty the bucket first.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: heavy - one build and test machine on demand
+
+Parameters:
+  Machine: {Type: String}
+  DiskGb: {Type: Number}
+  SshKeys: {Type: String, Description: "JSON list of the public keys that may log in, through Session Manager only"}
+  Image:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+
+Resources:
+  Network:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.250.0.0/24
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags: [{Key: Name, Value: heavy-runner}]
+  Internet:
+    Type: AWS::EC2::InternetGateway
+  Attach:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: {VpcId: !Ref Network, InternetGatewayId: !Ref Internet}
+  Routes:
+    Type: AWS::EC2::RouteTable
+    Properties: {VpcId: !Ref Network}
+  Out:
+    Type: AWS::EC2::Route
+    DependsOn: Attach
+    Properties: {RouteTableId: !Ref Routes, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Internet}
+  SubnetA:
+    Type: AWS::EC2::Subnet
+    Properties: {VpcId: !Ref Network, CidrBlock: 10.250.0.0/26, AvailabilityZone: !Select [0, !GetAZs ""]}
+  SubnetB:
+    Type: AWS::EC2::Subnet
+    Properties: {VpcId: !Ref Network, CidrBlock: 10.250.0.64/26, AvailabilityZone: !Select [1, !GetAZs ""]}
+  RouteA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref SubnetA, RouteTableId: !Ref Routes}
+  RouteB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref SubnetB, RouteTableId: !Ref Routes}
+  NothingIn:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: heavy runner - no way in, everything out
+      VpcId: !Ref Network
+      SecurityGroupIngress: []
+
+  Store:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "heavy-runner-${AWS::AccountId}-${AWS::Region}"
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      LifecycleConfiguration:
+        Rules:
+          - {Id: results, Prefix: results/, Status: Enabled, ExpirationInDays: 7}
+          - {Id: broken-uploads, Status: Enabled, AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}}
+
+  # Not AmazonSSMManagedInstanceCore: that lets a machine read every parameter in the account, secrets included.
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: sts:AssumeRole}]
+      Policies:
+        - PolicyName: heavy-runner
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: BeReachedThroughSessionManager       # these actions take no resource
+                Effect: Allow
+                Action:
+                  - ssm:UpdateInstanceInformation
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                Resource: "*"
+              - Sid: LeaveResults
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub "${Store.Arn}/results/*"
+              - Sid: EndItself
+                Effect: Allow
+                Action: autoscaling:SetDesiredCapacity
+                Resource: !Sub "arn:${AWS::Partition}:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/heavy-runner"
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: {Roles: [!Ref Role]}
+
+  Launch:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref Image
+        InstanceType: !Ref Machine
+        IamInstanceProfile: {Arn: !GetAtt Profile.Arn}
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1}      # containers cannot reach the role
+        NetworkInterfaces: [{DeviceIndex: 0, AssociatePublicIpAddress: true, Groups: [!Ref NothingIn]}]
+        BlockDeviceMappings:
+          - {DeviceName: /dev/sda1, Ebs: {VolumeSize: !Ref DiskGb, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}}
+        TagSpecifications:
+          - {ResourceType: instance, Tags: [{Key: Name, Value: heavy-runner}]}
+          - {ResourceType: volume, Tags: [{Key: Name, Value: heavy-runner}]}
+        UserData:
+          Fn::Base64: !Sub |
+            #cloud-config
+            ssh_authorized_keys: ${SshKeys}
+            ssh_pwauth: false
+
+  Group:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    DependsOn: [Out, RouteA, RouteB]
+    Properties:
+      AutoScalingGroupName: heavy-runner
+      MinSize: "0"
+      MaxSize: "1"                 # one machine at a time, whatever any record says
+      VPCZoneIdentifier: [!Ref SubnetA, !Ref SubnetB]
+      LaunchTemplate: {LaunchTemplateId: !Ref Launch, Version: !GetAtt Launch.LatestVersionNumber}
+  DailyEnd:
+    Type: AWS::AutoScaling::ScheduledAction
+    Properties: {AutoScalingGroupName: !Ref Group, DesiredCapacity: 0, Recurrence: "0 19 * * *"}
+
+Outputs:
+  Store: {Value: !Ref Store}
+  Group: {Value: !Ref Group}

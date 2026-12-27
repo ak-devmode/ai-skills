@@ -171,6 +171,20 @@ class Limits(WithDocker):
             got = [p.communicate(timeout=60) for p in ps]
             self.assertEqual([p.returncode for p in ps], [0, 3], got)
 
+    def test_each_job_gets_processors_of_its_own_and_so_do_its_containers(self):
+        self.put(self.t + "/heavy.toml", self.text(self.t + "/heavy.toml").replace("memory_mb", "cores = 2\nmemory_mb", 1))
+        mine = "python3 -c 'import os; print(*sorted(os.sched_getaffinity(0)))'; "
+        a = self.start("--", mine + f"docker run --rm postgres:{PG} nproc; " + self.WAIT)
+        self.running(0)
+        b = self.start("--", mine)
+        got = b.communicate(timeout=60)[0].split()
+        self.go()
+        first = a.communicate(timeout=60)[0].split()
+        self.assertEqual((len(got), len(first)), (2, 3), (got, first))
+        self.assertEqual(first[2], "2")
+        self.assertEqual(set(got) & set(first[:2]), set(), "two jobs share no processor")
+        self.assertEqual(self.run_("--", mine)[1].split(), first[:2], "a free place is used again")
+
     def test_the_limit_for_all_jobs_together_is_named(self):
         self.put(self.t + "/heavy.toml", self.text(self.t + "/heavy.toml").replace("total_mb = 600", "total_mb = 200"))
         code, _, err = self.run_("--", self.EAT % 250)

@@ -11,7 +11,8 @@ neither the job nor its slot. No process is ever found or stopped by a saved num
 
 On Linux a job and every container it starts share one systemd slice with one memory limit and no swap.
 Containers get there through a small Docker socket per job that adds the job's label and slice to each
-"create" call, so testcontainers is covered as well as the `docker` command. Elsewhere a job is a process
+"create" call, so testcontainers is covered as well as the `docker` command. With `cores` set, each job also
+gets that many processors of its own: tools that start one worker per processor then fit the memory limit. Elsewhere a job is a process
 group without a memory limit, one at a time; its own first process watches for cancel and timeout and ends the
 group. If that one process is killed from outside, what it had started goes on without a slot.
 
@@ -259,6 +260,11 @@ class Systemd(Group):
     def slice(self):
         return f"{family()}-{self.job['id']}.slice"
 
+    def cpus(self):
+        """This job's processors: the next `cores` for each place in the queue, starting over when they run out."""
+        n, every = self.job["limits"]["cores"], os.cpu_count()
+        return ",".join(str((self.job["place"] * n + i) % every) for i in range(min(n, every)))
+
     def run(self, unit, cmd, *props):
         sh("sudo", "-n", "systemd-run", "-q", "--collect", "--unit", unit, "--uid", str(os.getuid()), "--gid", str(os.getgid()),
            *(x for p in props for x in ("-p", p)), "--", *cmd)
@@ -277,6 +283,8 @@ class Systemd(Group):
                        "CPUWeight", "t", "20" if name == parent else "100", "0")          # the machine's other work (weight 100) goes first
                 elif name == parent:
                     sh("sudo", "-n", "systemctl", "set-property", "--runtime", name, f"MemoryMax={mb << 20}", "CPUWeight=20")
+            if lim.get("cores"):                                       # before anything runs in it, containers included
+                sh("sudo", "-n", "systemctl", "set-property", "--runtime", self.slice(), f"AllowedCPUs={self.cpus()}")
             until = time.time() + 10
             while not os.path.exists(f"{self.group}/memory.oom.group"):
                 if time.time() > until:
@@ -576,8 +584,9 @@ def take_turn(jid):
                 finish(job, "stopped", "cancelled")
                 return None
             first = next(j for j in everyone if j["state"] == "waiting")
+            places = {j.get("place") for j in everyone if j["state"] in HOLDS_SLOT}
             if first["id"] == jid and sum(j["state"] in HOLDS_SLOT for j in everyone) < job["limits"]["slots"]:
-                return put(job, state="starting", turn=time.time(), folder=folder_for(job, everyone))
+                return put(job, state="starting", turn=time.time(), folder=folder_for(job, everyone), place=min(set(range(len(places) + 1)) - places))
         time.sleep(POLL)
 
 
@@ -911,6 +920,8 @@ def config():
                     raise ValueError(f"runner.{name}.{k} must be a whole number above 0")
             if r["isolation"] not in ("systemd", "none"):
                 raise ValueError(f"runner.{name}.isolation must be systemd or none")
+            if "cores" in r and (not isinstance(r["cores"], int) or r["cores"] < 1 or r["isolation"] != "systemd"):
+                raise ValueError(f"runner.{name}.cores must be a whole number above 0, and needs isolation = \"systemd\"")
     except (ValueError, KeyError, AttributeError) as exc:
         raise Stop(f"{CONFIG}: {exc}") from None
     return conf
@@ -920,7 +931,7 @@ def runners(conf):
     """[(Host, limits)] in order of preference; the last one is this machine: its own queue if it is a runner, else one at a time."""
     me, out = this_host(), []
     for name, r in conf["runner"].items():
-        limits = {k: r[k] for k in ("slots", "memory_mb", "total_mb", "isolation")}
+        limits = {**{k: r[k] for k in ("slots", "memory_mb", "total_mb", "isolation")}, "cores": r.get("cores", 0)}
         if name.lower() == me:
             return [(Host(None), limits)]
         out.append((Host(name), limits))

@@ -351,8 +351,13 @@ class Faults(Case):
         self.assertGreater(len(calls), 1)
 
     def test_a_bad_config_is_an_error(self):
+        good = self.text(self.t + "/heavy.toml")
         self.put(self.t + "/heavy.toml", "[runner.box]\nslots = 0\n")
         self.assertEqual(self.run_("--", "true")[0], 75)
+        self.put(self.t + "/heavy.toml", good.replace('isolation = "none"', 'isolation = "none"\ncores = 2'))      # a limit nothing would keep
+        code, _, err = self.run_("--", "true")
+        self.assertEqual(code, 75)
+        self.assertIn("runner.box.cores", err)
 
 
 @unittest.skipUnless(shutil.which("go"), "needs go")

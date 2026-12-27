@@ -34,7 +34,12 @@ fast as a refused connection (0.0001 s) or near the 20 s timeout.
 - Peak per job: wellmed-fe 5,165 MB, backbone 3,277, consultation 1,679, cashier 1,220. The earlier 5,000 MB limit stopped
   the wellmed-fe build, hence 7,000.
 
-## 4. One failed test
+## 4. Four cores per job (added 2026-12-27)
+
+All Go tests of wellmed-backbone, alone, one run each: 187 s and 3,348 MB with all 12 processors, 210 s and 1,748 MB with 4.
+The three-slot and four-slot rounds above ran before this limit.
+
+## 5. One failed test
 
 Backbone's `TestSetPatientPhotos_AuditsEveryWriteCall` failed in the three-slot round and passed in the four-slot round
 and in the database trial. It expects audit rows in the order written but sorts them by ID; see progress.md, Task 2.5.

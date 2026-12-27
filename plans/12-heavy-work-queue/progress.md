@@ -29,7 +29,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.2 Tasks 2.1 to 2.6 done (2026-12-26)
-**Next action:** 12.2 Task 2.R: 12.2 Task 2.R: commit the 4-core limit, review it, then 2.V
+**Next action:** 12.2 Task 2.R: 12.2 Task 2.7: merge both branches (needs Alex), then several days of use
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (branch `feature/12-heavy-work-queue`)
 
@@ -161,7 +161,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.2)
 **Last action:** Tasks 2.1 to 2.6 done (2026-12-26); dev-workbench review 12.2-r1 is SHIP, no findings
-**Next action:** commit and review the 4-core limit (both repos), then 2.V; Task 2.7 needs the code merged
+**Next action:** Alex's go to push and merge both branches, then Task 2.7, then 2.V; Task 2.7 needs the code merged
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`)
 
@@ -245,6 +245,14 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - Review round 3: both findings rejected as accepted limits; outcomes accepted by Alex.
 - Each `heavy` job gets 4 of homelab's 12 cores: yes. In progress (new `cores` setting in heavy.toml).
 - Lint limit: yes, and a PR to `develop`. Alex approved 2 workers; the PR uses 1, because 2 hit the 7,000 MB limit when re-run.
+
+#### Task 2.R: Four cores per job, and its review ✅ DONE
+- **Files modified:** ai-skills scripts/heavy.py, scripts/tests/{test_heavy,test_heavy_services}.py (`30acd45`, `baa3591`); dev-workbench
+  config/heavy/heavy.toml (`b22fd3e`, `cores = 4`); artifacts/slot-test.md §4.
+- Tests at `30acd45`: 50 pass on homelab, 36 on the Mac. `baa3591` changes comments only.
+- Reviews 12.2-r5 (dev-workbench) and 12.2-r6 (ai-skills): SHIP. One finding, 12.2-r6-01: jobs can share processors when slots times cores
+  exceed the machine's. Harmless, so the text was corrected, not the queue.
+- `/verify 12.2` waits for Task 2.7: its `heavy-week-1` row needs days of use, and `/verify` stops after two runs.
 
 #### Unplanned: wellmed-fe lint in one worker
 - **Files modified:** wellmed-fe package.json (branch `fix/lint-one-worker`, PR #592 to `develop`, not merged). CI calls eslint itself, with

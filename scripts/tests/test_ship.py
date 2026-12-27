@@ -4028,35 +4028,55 @@ with mock.patch.object(ship.Engine, "run", run), mock.patch.object(ship, "load_c
 class TtyAskOnARealTerminal(unittest.TestCase):
     """The prod gate reads a real terminal: a pty child runs tty_ask and the parent answers (248.4 live run)."""
 
-    def test_reads_the_answer_from_a_real_tty(self):
-        import pty, select
+    def ask_on_a_pty(self, ask):
+        """Exit code of a pty child that runs ask() after the parent answered yes. Every wait is bounded,
+        and the child is killed and reaped whatever fails."""
+        import pty, select, signal
         pid, fd = pty.fork()
         if pid == 0:  # child: the pty is its controlling terminal
             try:
-                ans = ship.tty_ask("Type yes: ")
-                os._exit(0 if ans == "yes\n" else 3)
+                os._exit(0 if ask("Type yes: ") == "yes\n" else 3)
             except BaseException:
                 os._exit(4)
-        buf = b""
-        while b"Type yes:" not in buf:
-            r, _, _ = select.select([fd], [], [], 10)
-            self.assertTrue(r, "no prompt on the pty")
-            buf += os.read(fd, 1024)
-        os.write(fd, b"yes\n")
-        # Read what is left before waiting: on macOS the child cannot exit until its pty output is read.
-        done, deadline = 0, time.monotonic() + 10
-        while not done and time.monotonic() < deadline:
-            if select.select([fd], [], [], 0.05)[0]:
-                try:
-                    os.read(fd, 1024)
-                except OSError:  # Linux: the child has closed its end
-                    pass
-            done, status = os.waitpid(pid, os.WNOHANG)
-        os.close(fd)
-        if not done:
-            os.waitpid(pid, 0)
-        self.assertTrue(done, "the child did not exit after the answer")
-        self.assertEqual(os.waitstatus_to_exitcode(status), 0)
+        status, deadline = None, time.monotonic() + 20
+
+        def read():
+            """What the child wrote; "" once it closed its end (EOF on macOS, EIO on Linux)."""
+            try:
+                return os.read(fd, 1024)
+            except OSError:
+                return b""
+        try:
+            buf = b""
+            while b"Type yes:" not in buf:
+                self.assertTrue(select.select([fd], [], [], max(0, deadline - time.monotonic()))[0],
+                                "no prompt on the pty")
+                got = read()
+                self.assertTrue(got, f"the child ended before it asked: {buf!r}")
+                buf += got
+            os.write(fd, b"yes\n")
+            # Read what is left before waiting: on macOS the child cannot exit until its pty output is read.
+            while status is None and time.monotonic() < deadline:
+                if select.select([fd], [], [], 0.05)[0] and not read():
+                    time.sleep(0.05)
+                done, st = os.waitpid(pid, os.WNOHANG)
+                status = st if done else None
+            self.assertIsNotNone(status, "the child did not exit after the answer")
+            return os.waitstatus_to_exitcode(status)
+        finally:
+            os.close(fd)
+            if status is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+
+    def test_reads_the_answer_from_a_real_tty(self):
+        self.assertEqual(self.ask_on_a_pty(ship.tty_ask), 0)
+
+    def test_a_child_that_dies_before_asking_fails_instead_of_hanging(self):  # 11.2-r5-11
+        with self.assertRaises(AssertionError) as cm:
+            self.ask_on_a_pty(lambda prompt: os._exit(5))
+        self.assertIn("ended before it asked", str(cm.exception))
 
 
 class StayAwake(unittest.TestCase):

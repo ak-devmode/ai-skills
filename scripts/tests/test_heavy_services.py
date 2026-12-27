@@ -134,12 +134,19 @@ class Services(WithDocker):
         self.assertEqual((code, out[:11]), (4, "postgres://"))
         p = self.start("--db", PG, "--", f"touch {self.t}/up; sleep 600", **none)
         self.until(lambda: os.path.exists(self.t + "/up"), 60)
-        name = heavy.direct_name(p.pid)
-        mine = lambda: heavy.containers("heavy.root=direct", f"heavy.job={name}")
+        mine = lambda: [c for f in os.listdir(self.t + "/mine/direct") for c in heavy.containers("heavy.root=direct", f"heavy.job={f}")]
         self.assertEqual(len(mine()), 1)
+        self.assertEqual(self.run_("--db", PG, "--", "true", **none)[0], 0)
+        self.assertEqual(len(mine()), 1, "another run leaves a living one alone")
         p.send_signal(signal.SIGTERM)
         p.communicate(timeout=30)
         self.assertEqual(mine(), [])
+        p = self.start("--db", PG, "--", f"touch {self.t}/up2; sleep 600", **none)
+        self.until(lambda: os.path.exists(self.t + "/up2"), 60)
+        os.killpg(p.pid, signal.SIGKILL), p.communicate()
+        self.assertEqual(len(mine()), 1)
+        self.assertEqual(self.run_("--db", PG, "--", "true", **none)[0], 0)
+        self.assertEqual(mine(), [], "a killed one's servers go with the next run")
 
 
 @unittest.skipUnless(DOCKER and SYSTEMD, "the memory limit needs Linux with systemd and sudo")

@@ -72,7 +72,7 @@ class Case(unittest.TestCase):
             for j in self.records(where):
                 if j["state"] in heavy.FINAL:
                     continue
-                for kill, f in ((os.kill, "super.lock"), (os.killpg, "pid")):
+                for kill, f in ((os.kill, "super.lock"), (os.killpg, "exec.lock")):
                     pid = self.pid(where, j["id"], f)
                     if pid:
                         try:
@@ -154,7 +154,7 @@ class Case(unittest.TestCase):
     def running(self, n):
         """Wait until the n-th job's own process is there."""
         job = self.state(n, "running")
-        self.until(lambda: self.pid(self.box + "/state", job["id"], "pid"))
+        self.until(lambda: self.pid(self.box + "/state", job["id"], "exec.lock"))
         return job
 
     def kill_supervisor(self, jid):

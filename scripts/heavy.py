@@ -7,12 +7,13 @@ included), sends it over ssh, submits a job and follows its output. The runner's
 closed laptop loses nothing. One supervisor process per job waits for a slot, unpacks the files into a
 folder of its own, starts the job, cleans up and writes the result. It holds a file lock while it lives,
 and the job writes its own exit code and holds its own way to Docker, so a supervisor that dies loses
-neither the job nor its slot.
+neither the job nor its slot. No process is ever found or stopped by a saved number: the system reuses those.
 
 On Linux a job and every container it starts share one systemd slice with one memory limit and no swap.
 Containers get there through a small Docker socket per job that adds the job's label and slice to each
 "create" call, so testcontainers is covered as well as the `docker` command. Elsewhere a job is a process
-group without a memory limit, one at a time.
+group without a memory limit, one at a time; its own first process watches for cancel and timeout and ends the
+group. If that one process is killed from outside, what it had started goes on without a slot.
 
 Machines, limits and each repo's variable names come from a private config ($HEAVY_CONFIG, default
 ~/Projects/dev-workbench/config/heavy/heavy.toml). Without one, the command simply runs here.
@@ -68,6 +69,7 @@ QUEUE_FAILED = 75
 POLL = 0.3
 FINAL = ("done", "failed", "stopped", "lost")
 HOLDS_SLOT = ("starting", "running")
+INSTALLED = re.compile(r"(^|/)(node_modules|\.?venv|site-packages)/")   # packages may be called "credential…": not settings
 DB_VARS, MQ_VARS = ["TEST_PG_DSN"], ["TEST_RABBITMQ_URL"]      # every repo; the config adds more per repo
 MQ_IMAGE = "rabbitmq:3.13-alpine"                              # CI's and production's major: 4 counts redeliveries differently
 
@@ -146,14 +148,28 @@ def boot():
         return (re.search(r"sec = (\d+)", out) or [None, "?"])[1]
 
 
-def supervised(jid):
-    """True while the job's supervisor lives: it holds this lock, and the system drops it when it dies."""
+def held(path):
+    """True while the process that locked this file lives: the system drops the lock when it dies."""
     try:
-        with open(at("jobs", jid, "super.lock"), "a") as f:
+        with open(path) as f:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return False
     except BlockingIOError:
         return True
+    except FileNotFoundError:
+        return False
+
+
+def hold(path):
+    """Lock a new file for as long as this process lives. It gets its name once it is locked, so whoever sees it can trust held()."""
+    f = open(f"{path}.{os.getpid()}", "w")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    os.replace(f.name, path)
+    return f
+
+
+def supervised(jid):
+    return held(at("jobs", jid, "super.lock"))
 
 
 def sh(*cmd, timeout=60, check=True):
@@ -168,19 +184,10 @@ def sh(*cmd, timeout=60, check=True):
     return p.stdout.strip() if p.returncode == 0 else None
 
 
-def born(pid):
-    """When this process started, or None if there is none. A number is only ours together with this: the system reuses numbers."""
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            return f.read().rsplit(")", 1)[1].split()[19]
-    except OSError:
-        return sh("env", "LC_ALL=C", "TZ=UTC", "ps", "-o", "lstart=", "-p", str(pid), check=False) or None
-
-
 # ---------- isolation: where a job runs, whether it is still there, how it ends -------------
 
 class Group:
-    """A process group: no memory limit."""
+    """A process group: no memory limit. _exec leads it, holds exec.lock while it lives, and is the only one to stop it."""
 
     def __init__(self, job):
         self.job, self.dir = job, at("jobs", job["id"])
@@ -197,38 +204,39 @@ class Group:
 
     def start(self, cmd):
         subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        until = time.time() + 20
-        while not os.path.exists(os.path.join(self.dir, "pid")):      # written by _exec before anything else
+        until = time.time() + 60
+        while not os.path.exists(os.path.join(self.dir, "exec.lock")):
             if time.time() > until:
                 raise Stop("the job's process did not start")
             time.sleep(0.02)
 
-    def pgid(self):
-        """The job's process group, or None once its number belongs to someone else. While any member lives, the number is not reused."""
-        pid = read(os.path.join(self.dir, "pid"))
-        now = pid and born(pid)
-        return None if now and now != read(os.path.join(self.dir, "born")) else pid
-
-    def signal(self, sig):
-        pgid = self.pgid()
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            if pgid:
-                os.killpg(pgid, sig)
-                return True
-        return False
-
     def alive(self):
-        with contextlib.suppress(ChildProcessError):
-            while os.waitpid(-1, os.WNOHANG)[0]:
-                pass
-        return self.signal(0)
+        return held(os.path.join(self.dir, "exec.lock"))
 
     def stop(self):
-        self.signal(signal.SIGTERM)
-        until = time.time() + 10
+        open(os.path.join(self.dir, "cancel"), "w").close()
+        until = time.time() + 15
         while self.alive() and time.time() < until:
             time.sleep(0.1)
-        self.signal(signal.SIGKILL)
+
+    def lead(self, p, job):
+        """In _exec: wait for the command, or for a reason to stop it."""
+        while True:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                p.wait(POLL)
+                return None
+            if os.path.exists(os.path.join(self.dir, "cancel")):
+                return "cancelled"
+            if time.time() - job["started"] > job["timeout_min"] * 60:
+                return f"timed out after {job['timeout_min']} min"
+
+    def end(self, p):
+        """_exec's last act: end the whole group, itself included. Its own group's number cannot be anyone else's."""
+        os.killpg(0, signal.SIGTERM)                                   # _exec itself has a handler for this one
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            p.wait(10)
+        time.sleep(0.2)
+        os.killpg(0, signal.SIGKILL)
 
     def used_mb(self):
         return 0                                                       # _exec reports its largest process
@@ -279,6 +287,12 @@ class Systemd(Group):
 
     def start(self, cmd):
         self.run(self.unit, cmd, f"Slice={self.slice()}", f"RuntimeMaxSec={self.job['timeout_min'] * 60 + 30}", "TimeoutStopSec=10")
+
+    def lead(self, p, job):
+        p.wait()                                                       # the unit is stopped from outside
+
+    def end(self, p):
+        pass
 
     def alive(self):
         state = sh("systemctl", "show", "-p", "ActiveState", "--value", self.unit, check=False)
@@ -483,7 +497,10 @@ def finish(job, state, reason="", code=None):
             raise Stop(f"job {job['id']} does not stop")
     done = read(os.path.join(d, "rc.json"))
     if done and state != "failed":                                     # it ended by itself first
-        state, reason, code = "done", "", done["code"]
+        if "stopped" not in done:
+            state, reason, code = "done", "", done["code"]
+        elif state == "lost":
+            state, reason = "stopped", done["stopped"]
         job["peak_mb"] = max(job.get("peak_mb", 0), done["peak_mb"])
     elif iso.out_of_memory():
         state, reason = "failed", f"stopped at {iso.out_of_memory()}"
@@ -514,8 +531,6 @@ def times(job):
 def recover(job):
     """A job whose supervisor is gone. It keeps its slot until its real process and containers are gone."""
     if job["boot"] != boot():
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(at("jobs", job["id"], "pid"))                    # that number may belong to someone else by now
         return finish(job, "lost", "the machine restarted")
     if job["state"] == "waiting":
         if time.time() - job["super_at"] > 5:
@@ -575,8 +590,8 @@ def unpack(job):
             if os.path.isdir(folder):
                 git(folder, "checkout", "-q", "-f", "--detach", job["snap"])
                 git(folder, "clean", "-ffdq")
-                for f in (git(folder, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory") or "").split("\0"):
-                    if is_secret(f) and not f.endswith("/"):           # an earlier run's .env is settings, not cache
+                for f in (git(folder, "ls-files", "-z", "--others", "--ignored", "--exclude-standard") or "").split("\0"):
+                    if is_secret(f) and not INSTALLED.search(f):       # an earlier run's .env is settings, not cache
                         os.remove(os.path.join(folder, f))
             else:
                 git(repo, "worktree", "prune")
@@ -673,23 +688,35 @@ def supervise(jid):
 def execute(jid):
     """The job itself: its own process, so its exit code survives the supervisor."""
     d = at("jobs", jid)
-    write(os.path.join(d, "born"), born(os.getpid()))
-    write(os.path.join(d, "pid"), os.getpid())
-    job, env = job_of(jid), read(os.path.join(d, "env.json"))
+    with locked():                                                     # so finish() sees either this lock, or a job that never starts
+        job = job_of(jid)
+        if job["state"] != "running":
+            return
+        lock = hold(os.path.join(d, "exec.lock"))
+    lock.write(str(os.getpid()))                                       # for whoever looks; nothing here uses it
+    lock.flush()
+    env, iso, why = read(os.path.join(d, "env.json")), isolation(job), None
+    if job["limits"]["isolation"] != "systemd":
+        signal.signal(signal.SIGTERM, lambda *_: None)                 # a handler, not "ignore": the command would inherit that
     if job.get("docker_socket"):                                       # here, so that it lives exactly as long as the command
-        Relay(os.path.join(d, "docker.sock"), job["docker_socket"], job_labels(jid), isolation(job).slice(), lambda: note_docker(jid))
+        Relay(os.path.join(d, "docker.sock"), job["docker_socket"], job_labels(jid), iso.slice(), lambda: note_docker(jid))
     cmd = job["command"] if len(job["command"]) > 1 else ["bash", "-c", job["command"][0]]
     if job["limits"]["isolation"] == "systemd":                        # a unit has no PATH of the user's
         cmd = ["bash", "-lc", 'exec "$@"', "heavy", *cmd]
         env["PATH"] = "/usr/local/bin:/usr/bin:/bin"
     with open(os.path.join(d, "out"), "ab") as out:
         try:
-            code = subprocess.run(cmd, cwd=os.path.join(job["folder"], job["cwd"]), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out).returncode
+            p = subprocess.Popen(cmd, cwd=os.path.join(job["folder"], job["cwd"]), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+            why = iso.lead(p, job)
+            code = p.returncode
         except OSError as exc:
             out.write(f"{exc}\n".encode())
-            code = 127
+            p, code = None, 127
     most = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
-    write(os.path.join(d, "rc.json"), {"code": code if code >= 0 else 128 - code, "peak_mb": most >> (20 if sys.platform == "darwin" else 10)})
+    write(os.path.join(d, "rc.json"), {**({"stopped": why} if why else {"code": code if code >= 0 else 128 - code}),
+                                       "peak_mb": most >> (20 if sys.platform == "darwin" else 10)})
+    if p:
+        iso.end(p)
 
 
 def pack(job, path):
@@ -977,13 +1004,14 @@ def private_files(top, mods, patterns):
     private = lambda m: any(fnmatch.fnmatchcase("/".join(m.split("/")[:g.count("/") + 1]), g) for g in globs)
     dirs, wanted = [""] if os.path.exists(os.path.join(top, "go.work")) else [os.path.dirname(m) for m in mods], set()
     for d in dirs:
-        where = os.path.join(top, d)
-        if d or not os.path.exists(os.path.join(top, "go.work")):
+        where, work = os.path.join(top, d), os.path.join(top, "go.work")
+        go = ("env", f"GOWORK={work if os.path.exists(work) else 'off'}", "go", "-C", where)      # never the caller's own $GOWORK
+        if d or not os.path.exists(work):
             with open(os.path.join(where, "go.mod"), encoding="utf-8") as f:
                 if not any(private(w) for w in re.findall(r"^\s*(?:require\s+)?([\w.-]+\.[\w-]+/\S+)\s+v", f.read(), re.M)):
                     continue
-        sh("go", "-C", where, "mod", "download", check=False, timeout=600)
-        graph = sh("go", "-C", where, "mod", "graph", check=False, timeout=120)
+        sh(*go, "mod", "download", check=False, timeout=600)
+        graph = sh(*go, "mod", "graph", check=False, timeout=120)
         if graph is None:
             say(f"go cannot read the modules of {d or '.'}; the run may miss private ones")
         wanted |= {w for w in (graph or "").split() if "@" in w and private(w.split("@")[0])}
@@ -1079,14 +1107,9 @@ def bring_back(host, job, to):
         say(f"not brought back, the job did not make it: {', '.join(missing)}")
 
 
-def direct_name(pid):
-    return f"direct-{pid}-{hashlib.sha1(str(born(pid)).encode()).hexdigest()[:8]}"
-
-
 def run_here(a):
     """No config, or already inside a job: the command in this folder, as if heavy were not there."""
-    env, me = {**os.environ}, direct_name(os.getpid())
-    labels = {"heavy.root": "direct", "heavy.job": me}
+    env = {**os.environ}
     if not (a.db or a.mq):
         cmd = a.command if len(a.command) > 1 else ["bash", "-c", a.command[0]]
         try:
@@ -1095,17 +1118,22 @@ def run_here(a):
             say(str(exc))
             return 127
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    for row in sh("docker", "ps", "-a", "--filter", "label=heavy.root=direct", "--format", '{{.ID}} {{.Label "heavy.job"}}').splitlines():
-        cid, owner = row.split()
-        if owner != direct_name(owner.split("-")[1]):                  # left by a run that was killed
+    os.makedirs(at("direct"), mode=0o700, exist_ok=True)
+    mine = at("direct", secrets.token_hex(4))
+    lock = hold(mine)                                                  # noqa: F841 — held while this process lives
+    labels = {"heavy.root": "direct", "heavy.job": os.path.basename(mine), "heavy.lock": mine}
+    for row in sh("docker", "ps", "-a", "--filter", "label=heavy.root=direct", "--format", '{{.ID}} {{.Label "heavy.lock"}}').splitlines():
+        cid, _, owner = row.partition(" ")
+        if owner and not held(owner):                                  # left by a run that was killed
             sh("docker", "rm", "-fv", cid, check=False)
     try:
         env.update(services({"db": a.db, "mq": a.mq, "db_vars": DB_VARS, "mq_vars": MQ_VARS}, labels, None))
         code = subprocess.run(a.command if len(a.command) > 1 else ["bash", "-c", a.command[0]], env=env).returncode
         return code if code >= 0 else 128 - code
     finally:
-        for cid in containers("heavy.root=direct", f"heavy.job={me}"):
+        for cid in containers("heavy.root=direct", f"heavy.job={os.path.basename(mine)}"):
             sh("docker", "rm", "-fv", cid, check=False)
+        os.remove(mine)
 
 
 def reach(options, here):

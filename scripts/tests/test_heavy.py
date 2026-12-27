@@ -5,6 +5,7 @@ is forced here; containers and the real memory limit are in test_heavy_services.
 """
 
 import http.server
+import json
 import os
 import shutil
 import subprocess
@@ -16,6 +17,7 @@ import zipfile
 from unittest import mock
 
 from _heavy import Case, heavy, side_by_side
+from _helpers import script
 
 ONCE = "echo x >> $COUNT; "
 
@@ -95,11 +97,13 @@ class Run(Case):
             heavy.can_bring()
 
     def test_folders_keep_their_cache_but_not_leftovers(self):
-        self.put(".gitignore", "junk/\n*.local\n.env\n")
-        self.run_("--", "mkdir junk; touch junk/cache stray .env sub/.env; echo changed > a")
+        self.put(".gitignore", "junk/\nnode_modules/\n*.local\n.env\n")
+        self.run_("--", "mkdir -p junk/secrets node_modules/@x/credential-provider; touch node_modules/@x/credential-provider/credentials.js; "
+                        "touch junk/.env junk/secrets/s.json junk/cache stray .env sub/.env; echo changed > a")
+        self.assertEqual(self.run_("--", "find junk node_modules -type f | sort")[1].split(), ["junk/cache", "node_modules/@x/credential-provider/credentials.js"])
         self.assertEqual(self.run_("--", "ls -d .env sub/.env")[1], "ls: .env: No such file or directory\nls: sub/.env: No such file or directory\n"
                          if sys.platform == "darwin" else "ls: cannot access '.env': No such file or directory\nls: cannot access 'sub/.env': No such file or directory\n")
-        self.assertEqual(self.run_("--", "ls junk; ls; cat a")[1].split(), ["cache", "a", "gone", "junk", "sub", "one"])
+        self.assertEqual(self.run_("--", "ls junk; ls; cat a")[1].split(), ["cache", "secrets", "a", "gone", "junk", "node_modules", "sub", "one"])
 
     def test_no_config_runs_in_place(self):
         code, out, err = self.run_("--", "pwd; exit 3", HEAVY_CONFIG=self.t + "/none")
@@ -209,7 +213,7 @@ class Queue(Case):
         out, err = a.communicate()
         self.assertEqual(a.returncode, 75)
         self.assertIn("THE QUEUE FAILED, this is not a test result", err)
-        self.assertEqual(subprocess.run(["pgrep", "-g", str(heavy.read(f"{self.box}/state/jobs/{first}/pid"))], capture_output=True).stdout, b"")
+        self.assertEqual(subprocess.run(["pgrep", "-g", str(self.pid(self.box + "/state", first, "exec.lock"))], capture_output=True).stdout, b"")
         # starting: the flag is there before the supervisor gets to it
         c = self.start("--", "echo late")
         jid = self.until(lambda: self.records()[2:] and self.records()[2]["id"])
@@ -251,23 +255,48 @@ class Queue(Case):
         self.assertEqual((b.communicate(timeout=60)[0], b.returncode), ("waited\n", 0))
         a.communicate()
 
-    def test_a_reused_process_number_is_left_alone(self):
+    def test_a_saved_number_is_never_used_to_stop_anything(self):
         other = subprocess.Popen(["sleep", "60"], start_new_session=True)
         self.addCleanup(other.wait), self.addCleanup(other.kill)
         a = self.start("--", "sleep 30")
         job = self.running(0)
+        own = self.pid(self.box + "/state", job["id"], "exec.lock")
         self.kill_supervisor(job["id"])
-        os.killpg(heavy.read(f"{self.box}/state/jobs/{job['id']}/pid"), 9)
-        heavy.write(f"{self.box}/state/jobs/{job['id']}/pid", other.pid)
+        os.killpg(own, 9)
+        for f in ("pid", "exec.lock"):                                 # as if the system had given the number to another program
+            self.put(f"{self.box}/state/jobs/{job['id']}/{f}", str(other.pid))
+        self.put(f"{self.box}/bin-no-ps/ps", "#!/bin/sh\nexit 1\n"), os.chmod(f"{self.box}/bin-no-ps/ps", 0o755)
         os.killpg(a.pid, 9), a.communicate()                           # nobody watches: polling alone must settle it
-        self.until(lambda: '"state": "lost"' in self.run_("result", job["id"], "--json")[1])
+        path = f"{self.box}/bin-no-ps{os.pathsep}{self.env['PATH']}"   # and nobody can tell when a process started
+        self.until(lambda: '"state": "lost"' in self.run_("result", job["id"], "--json", PATH=path)[1])
         self.assertIsNone(other.poll())
+
+    def test_a_job_without_supervisor_still_ends_on_cancel_and_timeout(self):
+        for n, (minutes, how) in enumerate(((5, "cancelled"), (0.05, "timed out"))):
+            self.put(self.t + "/heavy.toml", self.text(self.t + "/heavy.toml").replace("timeout_min = 5", f"timeout_min = {minutes}"))
+            a = self.start("--", f"trap '' TERM; sleep 60 & echo $! > {self.t}/child; wait; sleep 60")
+            job = self.running(n)
+            group = self.pid(self.box + "/state", job["id"], "exec.lock")
+            child = self.until(lambda: os.path.exists(self.t + "/child") and self.text(self.t + "/child").strip())
+            self.kill_supervisor(job["id"])
+            if how == "cancelled":
+                self.assertIn("stopped: cancelled", self.run_("cancel", job["id"])[1])
+            err = a.communicate(timeout=60)[1]
+            self.assertIn(how, err)
+            self.assertEqual(subprocess.run(["pgrep", "-g", str(group)], capture_output=True).stdout, b"", child)
+
+    def test_a_job_that_ended_before_its_process_began_never_runs(self):
+        self.run_("--", "true")
+        job = self.state(0, "done")
+        self.put(f"{self.box}/state/jobs/{job['id']}/job.json", json.dumps({**job, "state": "lost", "command": [f"touch {self.t}/ran"]}))
+        code = subprocess.run([sys.executable, script("heavy.py"), "_exec", self.box + "/state", job["id"]], env=self.env, capture_output=True).returncode
+        self.assertEqual((code, os.path.exists(self.t + "/ran")), (0, False))
 
     def test_a_restarted_machine_reports_lost(self):
         a = self.start("--", "sleep 30")
         job = self.running(0)
         self.kill_supervisor(job["id"])
-        os.killpg(heavy.read(f"{self.box}/state/jobs/{job['id']}/pid"), 9)
+        os.killpg(self.pid(self.box + "/state", job["id"], "exec.lock"), 9)
         heavy.write(f"{self.box}/state/jobs/{job['id']}/job.json", {**job, "boot": "before"})
         self.assertEqual(self.run_("--", "echo on")[1], "on\n")
         _, err = a.communicate()
@@ -365,6 +394,14 @@ class PrivateModules(Case):
         before = self.git("status", "--porcelain")
         self.assertEqual(self.run_("--", "true")[0], 0)
         self.assertEqual(self.git("status", "--porcelain"), before)
+
+    def test_the_callers_go_workspace_elsewhere_is_not_touched(self):
+        away = self.t + "/away"
+        self.put(away + "/go.work", f"go 1.21\n\nuse {self.repo}\n")
+        before = {f: self.text(f"{away}/{f}") for f in os.listdir(away)}
+        code, out, err = self.run_("--", "go run .", GOWORK=away + "/go.work")
+        self.assertEqual((code, out.strip()), (0, "42"), err)
+        self.assertEqual({f: self.text(f"{away}/{f}") for f in os.listdir(away)}, before)
 
     def test_they_travel_and_a_missing_one_fails_without_a_public_lookup(self):
         code, out, err = self.run_("--", "go run .")

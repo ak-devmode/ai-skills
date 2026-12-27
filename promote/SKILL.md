@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.7.1
+version: 0.7.2
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -193,9 +193,8 @@ Flags: `--fast` drops the per-tier deploy waits; `--whole-tip` promotes the lowe
 whole tip instead of picks. Pass them only when Alex asks.
 
 3.4 Relay the engine's event lines as they are, one per step:
-`<env> <repo> #<pr> <step> ok|fail|n/a` (steps: pick, pick-own, ci, rerun, update, approve, merge, cd, deploy,
-backmerge, downpick, script, after). `pick-own` = a source PR picked as its own commits after its `-m 1`
-pick conflicted; `downpick` = a hotfix the heal would drop, cherry-picked down in its own PR first.
+`<env> <repo> #<pr> <step> ok|fail|n/a` (steps: pick, ci, rerun, update, approve, merge, cd, deploy,
+backmerge, downpick, script, after). `downpick` = a hotfix the heal would drop, cherry-picked down in its own PR first.
 `#0` = no PR of this run: the level already held it all and its latest deploy was proven.
 One line has no PR: `<env> <repo> wait <run>` = that run holds the level, printed once when the wait starts. Do not summarise them into prose. The prod prompt is the
 first thing a `--to main` run prints; if Alex has not answered it, say so, then wait again.
@@ -237,7 +236,7 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 | `ship-handoff: refused` / `result: alex\|gave-up\|timeout` (§3.2.1) | /ship could not take or finish the PR; quote the line to Alex, then re-run §3.2 once he answers |
 | `no reviewer identity` / `not installed on <org>` / `must be mode 600` | §2.3 setup is incomplete — Alex's step; never work around it |
 | `[after.main] script … is missing or not executable` | Fix the path or its mode in the docs repo, then re-plan; nothing has moved |
-| `… picked commit by commit … the yes did not cover that` | A target moved mid-run; hand Alex the resume line, whose prompt names the pick |
+| `#N does not pick cleanly onto <level> (<files>)` | Add the scope it names, or resolve by hand: Alex runs the `git cherry-pick -x` it prints on a branch off that level and merges it by PR with the `cherry picked from` line kept; then resume, or run it again if the plan itself stopped (no run id). Never pick the PR's own commits instead |
 | `main is done, but its after script … exited N` | Main is live; read the footprint-deploy run it names, fix that, then resume |
 | `needs Alex's yes on the engine's TTY` | Hand Alex the `--to main` line to run himself in a pane (§3.3) |
 | `prod merge declined` | Alex said no; nothing more to do unless Alex re-runs |

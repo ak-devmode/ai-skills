@@ -7,8 +7,8 @@ action for a unit (a repo at a level), and takes it. Nothing is trusted from the
 what was printed and which deploys were proven; so a run killed after any action and before
 recording it re-observes and continues without doing it twice. One mechanism per level
 (D38/D46): pick each of develop's PR merge commits the scopes name (`-m 1`, one commit per PR,
-message lists the PR's commits, D36; the PR's own commits one by one when that conflicts over a
-develop merge inside the PR) onto a `ship/<run>/<level>` branch off the level, PR it,
+message lists the PR's commits, D36; one that conflicts is a STOP, resolved by
+hand) onto a `ship/<run>/<level>` branch off the level, PR it,
 wait on the gating checks ship.toml names (D52; a known flake reruns <= 2), merge with a merge
 commit (never `--admin`: a review-only bot identity approves, D64), prove the deploy on the
 serving colour (D45/D58), then converge every downward edge top-down with `merge -X ours`
@@ -32,7 +32,7 @@ Usage:
   ship.py prblock add|set|show PROGRESS.md [--repo R --pr N --unit U --title T | --level L --value V]
   ship.py unlock --config FILE --force [REPO | REPO/LEVEL ...]
 Output: run prints one line per step: `<env> <repo> #<pr> <step> ok|fail|n/a` (step: pick,
-  pick-own, ci, rerun, update, approve, merge, cd, deploy, backmerge, downpick, script, after; #0 is
+  ci, rerun, update, approve, merge, cd, deploy, backmerge, downpick, script, after; #0 is
   no PR of this run, e.g. the deploy of a level that already held it all), or
   `<env> <repo> wait <run>` once when a level's lock is held by that run, then `DONE <run>` or
   `STOP <run>: <reason> — then: ship.py resume <run>`.
@@ -40,9 +40,7 @@ Exit:   0 done / plan ok · 1 STOP · 2 usage
 State:  $SHIP_HOME (default ~/.cache/ship): runs/<run>/{run.json,journal.jsonl,prod-token}, wt/<run>/<repo>.
 """
 import argparse
-import collections
 import contextlib
-import difflib
 import fcntl
 import fnmatch
 import glob
@@ -668,10 +666,8 @@ class Engine:
             prev = self.below(repo, lv)
             g.run("merge", "-q", "--no-ff", "-m", f"ship: {prev} -> {lv} whole tip ({self.run_id})", f"origin/{prev}")
         for u in todo:
-            got = pick(g, u, self.cfg, self.plan)
+            got = pick(g, u, lv, self.cfg, self.plan)
             self.emit(lv, repo, u["pr"], "pick", "ok" if got else "n/a", ref=u["merge"])
-            if got == "own":  # its merge resolution stays behind: the prod prompt says so
-                self.emit(lv, repo, u["pr"], "pick-own", "ok", ref=u["merge"])
         self.check_locks()
         ok, err = g.push(f"HEAD:refs/heads/{head}")
         if not ok:
@@ -786,19 +782,13 @@ class Engine:
 
     def prod_gate(self):
         """D42: Alex's `yes` on this process's TTY for exactly the plan's intent, asked once per
-        process. A real pick that went commit by commit when the trial pick he was shown did not is
-        a STOP, never a second question: he may be gone, and the resume asks with it named."""
+        process."""
         cur = make_intent_hash(self.cfg, self.gh, self.spec["scopes"], self.git, self.spec)
         if cur != self.spec["hash"]:
             raise Stop("intent (scopes, PRs, repos, migrations) changed since the plan — prod merge refused; re-plan")
-        own = self.plan["own"] | {" ".join(k.split()[1:3]) for k in self.seen if " pick-own ok@" in k}
         if getattr(self, "_prod_yes", None) == cur:  # in-process only: no file can stand in (11.1-r1-28)
-            if own <= self._prod_own:
-                return
-            raise Stop(f"{', '.join(sorted(own - self._prod_own))} picked commit by commit, merge resolution not "
-                       "carried, and the yes did not cover that — resume asks again with it named")
+            return
         summary = ", ".join(f"{r} {sorted(p)}" for r, p in sorted(self.plan["intent"]["prs"].items()))
-        summary += f"; picked commit by commit, merge resolution not carried: {', '.join(sorted(own))}" if own else ""
         then = (self.cfg["after"].get(self.cfg["ladder"][-1]) or {}).get("script")
         summary += f"; then runs {then}" if then else ""
         ans = self.ask(f"PROD {self.cfg['ladder'][-1]}: scopes {', '.join(self.spec['scopes'])}; PRs {summary}; "
@@ -808,7 +798,7 @@ class Engine:
         if ans.strip() != "yes":
             raise Stop("prod merge declined")
         self.intent_still(cur)  # the block can change while the prompt waits on the TTY
-        self._prod_yes, self._prod_own = cur, own
+        self._prod_yes = cur
         self.journal(event="prod-confirm", hash=cur)
 
     def after(self, lv):
@@ -1175,9 +1165,10 @@ def landed_state(g, u, target, cfg=None, plan=None):
                + (f" ({pre[0]}{', scope ' + pre[1] if pre[1] else ''})" if pre else ""))
 
 
-def pick(g, u, cfg, plan):
+def pick(g, u, lv, cfg, plan):
     """One `cherry-pick -m 1 --no-commit` of the PR's merge commit + a composed message (D36).
-    True, "own" when only its own commits picked (pick_own), False when HEAD already holds it."""
+    True, or False when HEAD already holds it. A conflict is a STOP, never retried another way: only a
+    person can say what a resolution kept (11.2-r13-01)."""
     m = u["merge"]
     parents = g.run("rev-list", "--parents", "-n1", m).split()[1:]
     p = g.run("cherry-pick", "--no-commit", *(["-m", "1"] if len(parents) > 1 else []), m, check=False)
@@ -1185,10 +1176,7 @@ def pick(g, u, cfg, plan):
         files = g.run("diff", "--name-only", "--diff-filter=U").split()
         g.run("reset", "-q", "--hard", "HEAD")
         g.run("cherry-pick", "--quit", check=False)
-        done = pick_own(g, u) if len(parents) > 1 else None
-        if done in ("own", False):
-            return done
-        raise Stop(prereq_reason(g, u, files, cfg, plan) + (f"; {done}" if done else ""))
+        raise Stop(prereq_reason(g, u, lv, files, cfg, plan, "-x -m 1" if len(parents) > 1 else "-x"))
     if g.ok("diff", "--cached", "--quiet"):
         return False
     subs = (g.run("log", "--no-merges", "--format=%s", f"{m}^1..{m}^2").splitlines() if len(parents) > 1
@@ -1214,127 +1202,6 @@ def cherry(g, c, *opts):
     return ", ".join(files) or sl.clip(p.stderr, 160)
 
 
-def pick_own(g, u):
-    """The retry of a conflicting -m 1 pick (11.2-fix2 item 2): a PR that merged the source level
-    into its branch carries that merge's resolution in its -m 1 diff, which can conflict where the
-    PR's own commits apply. Picks exactly those (M^1..M^2 without merges, so never a rider) in
-    order, -x each; the last also names M, so the PR reads as landed, and counts the edits of M
-    left behind (the resolution's). "own", or False when HEAD already holds them. HEAD untouched:
-    None when no such merge exists or a commit conflicts, else why not (work typed into a merge)."""
-    m, start = u["merge"], g.tip("HEAD")
-    inner = g.run("rev-list", "--first-parent", "--merges", f"{m}^1..{m}^2").split()
-    if not any(g.ok("merge-base", "--is-ancestor", f"{i}^2", f"{m}^1") for i in inner):
-        return None
-    for i in g.run("rev-list", "--merges", f"{m}^1..{m}^2").split():
-        extra = merge_extras(g, i, f"{m}^1")
-        if extra:
-            return f"its own commits alone are not its work: its merge {i[:10]} {', '.join(extra)}"
-    for c in g.run("rev-list", "--reverse", "--topo-order", "--no-merges", f"{m}^1..{m}^2").split():
-        if isinstance(cherry(g, c), str):
-            g.run("reset", "-q", "--hard", start)
-            return None
-    tip = g.tip("HEAD")
-    if tip == start:
-        return False
-    ke = ll.kept_edits(g.path, f"{m}^1", m, tip)
-    if ke is None:
-        raise Stop(f"#{u['pr']} ({m[:10]}): its edits could not be read against the pick (git failed)")
-    g.run("commit", "-q", "--amend", "--no-verify", "-m", g.run("log", "-1", "--format=%B") +
-          f"\n\n{u['title']} (#{u['pr']}): picked commit by commit, its merge conflicts here; {len(ke[1])} edit(s) "
-          f"of its source-branch merge resolution not carried\n\n(cherry picked from commit {m})\n")
-    return "own"
-
-
-def merge_extras(g, mc, source):
-    """What merge `mc` holds that the PR's own commits do not say, one phrase per file; [] when it only
-    combined its conflicts. `git merge-tree` redoes the merge: every hunk from that tree to mc's must
-    lie inside a conflict block, and no block may give up an edit of a side that is the PR's (not on
-    `source`, its base) — its commits would bring that back (gives_up).
-    Anything not provably a resolution (binary, mode, modify/delete, octopus) counts as an edit."""
-    if g.ok("rev-parse", "-q", "--verify", f"{mc}^3"):
-        return ["is an octopus merge"]
-    p = g.run("-c", "merge.conflictStyle=diff3", "merge-tree", "--write-tree", f"{mc}^1", f"{mc}^2", check=False)
-    if p.returncode not in (0, 1) or not p.stdout.split():
-        raise Stop(f"git merge-tree --write-tree failed on {mc[:10]} (needs git >= 2.38): "
-                   f"{sl.clip(p.stderr or p.stdout, 160)}")
-    ours, theirs = (not g.ok("merge-base", "--is-ancestor", f"{mc}^{n}", source) for n in (1, 2))  # the PR's?
-    auto, out = p.stdout.split()[0], []
-    for f in filter(None, g.run("diff", "--no-renames", "--name-only", "-z", auto, mc).split("\0")):
-        try:
-            old = g.run("show", f"{auto}:{f}", check=False).stdout.split("\n")
-            diff = g.run("diff", "--no-renames", "--no-ext-diff", "--no-color", "-U0", auto, mc, "--", f":(literal){f}")
-        except UnicodeDecodeError:
-            out.append(f"edits {f} beyond its conflicts")
-            continue
-        blocks, start, bar, mid = [], None, None, None  # 1-based lines of <<<<<<<, |||||||, =======, >>>>>>>
-        for n, ln in enumerate(old, 1):
-            if ln.startswith("<<<<<<< "):
-                start, bar, mid = n, None, None
-            elif ln.startswith("||||||| ") and start:
-                bar = bar or n
-            elif ln == "=======" and bar:
-                mid = mid or n
-            elif ln.startswith(">>>>>>> ") and mid:
-                blocks.append((start, bar, mid, n))
-                start = bar = mid = None
-        gone, added, inside = set(), {}, []
-        for h in re.split(r"^(?=@@ -)", diff, flags=re.M)[1:]:
-            at, count = re.match(r"@@ -(\d+)(?:,(\d+))? ", h).groups()
-            at, count = int(at), int(count or 1)
-            gone |= set(range(at, at + count))
-            added[at] = [x[1:] for x in h.split("\n")[1:] if x.startswith("+")]
-            inside.append(any(s <= at and at + max(count, 1) - 1 <= e for s, _, _, e in blocks))
-        if not inside or not all(inside):
-            out.append(f"edits {f} beyond its conflicts")
-            continue
-        for s, b, m, e in blocks:
-            got = [x for n in range(s, e + 1) for x in ([] if n in gone else [old[n - 1]]) + added.get(n, [])]
-            one, base, two = old[s:b - 1], old[b:m - 1], old[m:e - 1]
-            if ours and gives_up(base, one, two, got) or theirs and gives_up(base, two, one, got):
-                out.append(f"drops the PR's side of a conflict in {f}")
-                break
-    return out
-
-
-def gives_up(base, mine, other, got):
-    """Does resolving a conflict block to `got` give up part of what `mine` changed in `base`? Every
-    line it added must be there, in its order, and every line it removed gone. One other shape passes:
-    a rewrite, where no changed line of either side survives and there is a new line for each of mine.
-    Anything between (some of mine kept, some not) cannot be told from a discarded edit (11.2-r5-01)."""
-    whole = in_order(kept_lines(base, mine, other), got)
-    base, mine, other, got = map(collections.Counter, (base, mine, other, got))
-    added, removed = mine - base, base - mine
-    if any(got[x] > mine[x] for x in removed):
-        return True
-    if whole:
-        return False
-    missing = added - got
-    if not missing:
-        return True  # every line is there, but not where the PR put it, or not as often
-    kept = got & (added | (other - base))
-    new = got - (base | mine | other)
-    return bool(kept) or sum(new.values()) < sum(missing.values())
-
-
-def kept_lines(base, mine, other):
-    """`mine` as a resolution must hold it: without the lines it left alone and `other` removed. All of
-    it when it moved a line, since which of the lines moved cannot be told."""
-    def same(side):  # {index in side: index in base} of the lines it left alone
-        return {b.b + i: b.a + i for b in difflib.SequenceMatcher(None, base, side, False).get_matching_blocks()
-                for i in range(b.size)}
-    left, theirs = same(mine), set(same(other).values())
-    put = {x for j, x in enumerate(mine) if j not in left}
-    if put & {x for i, x in enumerate(base) if i not in set(left.values())}:
-        return mine
-    return [x for j, x in enumerate(mine) if j not in left or left[j] in theirs]
-
-
-def in_order(want, got):
-    """Is `want` a subsequence of `got`?"""
-    it = iter(got)
-    return all(x in it for x in want)
-
-
 def prereq_of(g, u, base, files, cfg, plan):
     """(`possible prerequisite #N (<subject>) from develop, not in this run`, its scope or None) for the
     latest unlisted develop PR in base..M^1 touching `files`, or None. Possible: sharing a file does
@@ -1358,13 +1225,17 @@ def prereq_of(g, u, base, files, cfg, plan):
     return None
 
 
-def prereq_reason(g, u, files, cfg, plan):
-    """A failed pick, with the unlisted develop PR it may need (prerequisite closure)."""
-    why = f"#{u['pr']} does not pick cleanly onto the target ({', '.join(files[:4]) or 'no file named'})"
+def prereq_reason(g, u, lv, files, cfg, plan, opts):
+    """A failed pick: the PR, the level, the conflicting files, the unlisted develop PR it may need
+    (prerequisite closure), and the manual way out: a pick on `lv` whose -x line reads as landed."""
+    named = ", ".join(files[:4]) + (f" and {len(files) - 4} more" if len(files) > 4 else "")
+    why = f"#{u['pr']} does not pick cleanly onto {lv} ({named or 'no file named'})"
+    hand = (f"resolve by hand: on a branch off {lv}, `git cherry-pick {opts} {u['merge']}`, fix the conflicts, "
+            f"and merge it into {lv} by PR with its `cherry picked from` line kept")
     pre = prereq_of(g, u, "HEAD", files, cfg, plan)
     if pre:
-        return f"{why}: {pre[0]} — add {'scope ' + pre[1] if pre[1] else 'its scope'} to the run, or resolve by hand"
-    return f"{why} — resolve by hand"
+        return f"{why}: {pre[0]} — add {'scope ' + pre[1] if pre[1] else 'its scope'} to the run, or {hand}"
+    return f"{why} — {hand}"
 
 
 def find_scope(cfg, repo, num):
@@ -1556,8 +1427,7 @@ def make_plan(cfg, gh, spec, rows, gitf, out=None):
         units.get(r, []).sort(key=lambda u: -pos[u["merge"]])
     check_tiers(cfg, repos, gitf)
     intent = intent_of(rows, sorted(migrations))
-    plan = {"units": units, "pending": pending, "intent": intent, "hash": sl.intent_hash(intent), "repos": repos,
-            "own": set()}  # "<repo> #<pr>" whose trial pick took its own commits (pick_own)
+    plan = {"units": units, "pending": pending, "intent": intent, "hash": sl.intent_hash(intent), "repos": repos}
     levels = cfg["ladder"][1:cfg["ladder"].index(spec["to"]) + 1]
     for lv in levels:
         after_script(cfg, lv)
@@ -1586,8 +1456,7 @@ def make_plan(cfg, gh, spec, rows, gitf, out=None):
                 f"  landed {' '.join('#' + str(u['pr']) for u in units.get(r, []) if u not in todo) or '-'}")
             with scratch(g, f"origin/{lv}") as s:
                 for u in todo:
-                    if pick(s, u, cfg, plan) == "own":
-                        plan["own"].add(f"{r} #{u['pr']}")
+                    pick(s, u, lv, cfg, plan)
             go_closure(cfg, r, lv, todo, units, gitf)
     return plan
 

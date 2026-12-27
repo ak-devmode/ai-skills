@@ -351,9 +351,9 @@ A gh/aws call lost to transport (timeout, reset, refused, EOF, 5xx) is retried a
 a mutation is repeated only after re-observing GitHub shows it did not land. A 4xx is never retried.
 An SSM error that is not throttling, transport or "invocation not registered yet" (AccessDenied, an expired token) STOPs at
 once naming the call, instead of polling to the deadline.
-A PR whose `-m 1` pick conflicts and that merged its source branch into itself is retried as its own non-merge
-commits, `-x` each (step `pick-own`, named again in the prod prompt: the merge's conflict resolution is not carried). It
-STOPs when one of those conflicts too, or when that merge also edited something outside its conflicts or gave up the PR's side of one, naming the files.
+A PR whose `-m 1` pick conflicts is a STOP naming the PR, the level, the files and the `git cherry-pick -x` to resolve by
+hand; it is never retried as its own commits. Once that resolution is on the level, `resume` (or a new
+run, when the plan itself stopped) reads the PR as landed.
 A hotfix the `-X ours` heal would drop is cherry-picked down first (`-x`, merges `-m 1`) in the engine's own PR
 (`ship/<run>/down-<hi>-<lo>`, step `downpick`), carried like any other, then the heal runs again. It STOPs, naming the
 commit and files, only when that pick conflicts, would restore an edit the higher level dropped, or its CI stays red.

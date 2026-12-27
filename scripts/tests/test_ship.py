@@ -26,7 +26,7 @@ ship = load("ship.py")
 sl = ship.sl  # the ship_lib ship.py imported: one Stop class for engine and tests
 Stop = sl.Stop
 
-LINE = re.compile(r"^(develop|staging|main) [\w-]+ #\d+ (pick|pick-own|ci|rerun|update|approve|merge|cd|deploy|backmerge|downpick|script|after) "
+LINE = re.compile(r"^(develop|staging|main) [\w-]+ #\d+ (pick|ci|rerun|update|approve|merge|cd|deploy|backmerge|downpick|script|after) "
                   r"(ok|fail|n/a)$")
 
 
@@ -385,182 +385,65 @@ class Picks(Fixture):
         self.assertNotIn("Merge develop into feature", msg)
         self.assertIn("cherry picked from commit", msg)
 
-    def resolved_pr(self, *later, lines="".join(f"line {i}\n" for i in range(30))):
+    def resolved_pr(self):
         """#2 edits line 5, then merges a develop whose unlisted #3 edited it too: the resolution
         makes the -m 1 diff conflict on staging, where #2's own commits apply."""
         self.repo("svc")
         self.config({"svc": ""})
-        self.feature("svc", 2, [("a.txt", "line 5\n", "line 5 pr2\n"), ("b.txt", "", "pr2\n"), *later],
+        self.feature("svc", 2, [("a.txt", "line 5\n", "line 5 pr2\n"), ("b.txt", "", "pr2\n")],
                      inner=lambda: self.feature("svc", 3, [("a.txt", "line 5\n", "line 5 rider\n"),
                                                            ("rider.txt", "", "unlisted\n")]),
-                     resolve={"a.txt": lines.replace("line 5\n", "line 5 rider + pr2\n")})
+                     resolve={"a.txt": "".join(f"line {i}\n" for i in range(30))
+                              .replace("line 5\n", "line 5 rider + pr2\n")})
         self.scope("s1", [("svc", 2)])
 
-    def test_conflicting_m1_pick_retries_with_the_prs_own_commits(self):  # 11.2-fix2 item 2 (#101)
+    def resolve_by_hand(self, m):
+        """What the STOP says to do: `cherry-pick -x -m 1` on staging, conflicts fixed, the -x line kept."""
+        w = self.src["svc"]
+        git(w, "fetch", "-q", "origin")
+        git(w, "checkout", "-q", "--detach", "origin/staging")
+        subprocess.run(["git", "-C", w, "cherry-pick", "-x", "-m", "1", m], capture_output=True)
+        self.assertEqual(git(w, "diff", "--name-only", "--diff-filter=U").split(), ["a.txt"])
+        with open(os.path.join(w, "a.txt"), "w") as f:
+            f.write("resolved by hand\n")
+        git(w, "add", "a.txt")
+        git(w, "-c", "core.editor=true", "cherry-pick", "--continue")
+        git(w, "push", "-q", "origin", "HEAD:refs/heads/staging")
+
+    def test_a_conflicting_m1_pick_stops_and_is_never_retried_as_own_commits(self):  # 11.2-r13-01
         self.resolved_pr()
-        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
-        bare = self.gh.remotes["org/svc"]
-        text = self.read("svc", "staging", "a.txt")
-        self.assertIn("line 5 pr2\n", text)
-        self.assertNotIn("rider", text)
-        self.assertIn("staging svc #2 pick-own ok", self.steps())
-        self.assertEqual(self.read("svc", "staging", "b.txt"), "pr2")
-        self.assertNotIn("rider.txt", git(bare, "ls-tree", "--name-only", "staging").split())
+        self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
         m = self.gh.prs[("org/svc", 2)]["mergeCommit"]
-        own = git(bare, "rev-list", "--no-merges", f"{m}^1..{m}^2").split()
-        self.assertEqual(len(own), 2)
-        for sha in (*own, m):  # each commit's provenance, and the PR's own: a later run sees it landed
-            self.assertTrue(git(bare, "log", "staging", "-F", f"--grep=cherry picked from commit {sha}", "--format=%H"))
-        self.out.clear()
-        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 0, self.out)
-        self.assertIn("plan staging svc pick -  landed #2", self.out)
-
-    def test_work_done_inside_the_inner_merge_is_never_dropped(self):
-        """A fix typed while resolving the merge is in no commit of the PR: the retry would lose it."""
-        lines = "".join(f"line {i}\n" for i in range(30)).replace("line 20\n", "line 20 fix\n")
-        self.resolved_pr(lines=lines)
-        self.assertEqual(self.run_to("staging", "s1"), 1)
-        self.assertIn("#2 does not pick cleanly", self.stop())
-        self.assertIn("edits a.txt beyond its conflicts", self.stop())
+        self.assertIn("#2 does not pick cleanly onto staging (a.txt): possible prerequisite #3 (", self.stop())
+        self.assertIn(f"on a branch off staging, `git cherry-pick -x -m 1 {m}`", self.stop())
         self.assertEqual(self.gh.merges, [])
+        self.assertEqual(git(self.gh.remotes["org/svc"], "for-each-ref", "refs/heads/ship/"), "", "nothing pushed")
+        self.resolve_by_hand(m)
+        self.assertEqual(self.run_to("staging", "s1"), 0, self.out)  # the plan stopped: no run to resume
+        self.assertEqual(self.read("svc", "staging", "a.txt"), "resolved by hand")
+        self.assertEqual(self.read("svc", "staging", "b.txt"), "pr2")
 
-    def test_a_line_the_author_gave_up_in_the_merge_is_not_revived(self):
-        """Line 5 resolved to develop's side, line 15 combined: #2's own commits would bring its line 5 back."""
+    def test_a_pick_that_conflicts_mid_run_resumes_after_the_manual_resolution(self):  # 11.2-r13-01
         self.repo("svc")
         self.config({"svc": ""})
-        lines = "".join(f"line {i}\n" for i in range(30))
-        mid = "".join(f"line {i}\n" for i in range(6, 15))
-        self.feature("svc", 2, [("a.txt", f"line 5\n{mid}line 15\n", f"line 5 pr2\n{mid}line 15 pr2\n"),
-                                ("b.txt", "", "pr2\n")],
-                     inner=lambda: self.feature("svc", 3, [("a.txt", "line 5\n", "line 5 rider\n"),
-                                                           ("a.txt", "line 15\n", "line 15 rider\n")]),
-                     resolve={"a.txt": lines.replace("line 5\n", "line 5 rider\n")
-                              .replace("line 15\n", "line 15 rider + pr2\n")})
+        m = self.feature("svc", 2, [("a.txt", "line 5\n", "line 5 pr2\n")])
         self.scope("s1", [("svc", 2)])
-        self.assertEqual(self.run_to("staging", "s1"), 1)
-        self.assertIn("drops the PR's side of a conflict in a.txt", self.stop())
-        self.assertEqual(self.gh.merges, [])
+        real, moved = ship.make_plan, []
 
-    def test_merge_extras_are_edits_outside_the_conflict_blocks(self):
-        t = tempfile.mkdtemp(dir=self.t)
-        base = [f"line {i}" for i in range(30)]
-
-        def put(name, lines):
-            with open(os.path.join(t, name), "w", encoding="utf-8", errors="surrogateescape") as f:
-                f.write("\n".join(lines) + "\n")
-
-        def at(**kw):
-            return [kw.get(f"l{i}", x) for i, x in enumerate(base)]
-        git(t, "init", "-q", "-b", "a")
-        git(t, "config", "user.email", "t@example.com")
-        git(t, "config", "user.name", "t")
-        put("a.txt", base)
-        put("c.txt", base)
-        git(t, "add", ".")
-        git(t, "commit", "-qm", "base")
-        git(t, "checkout", "-qb", "b")
-        put("a.txt", at(l5="theirs"))
-        git(t, "commit", "-qam", "b")
-        git(t, "checkout", "-q", "a")
-        put("a.txt", at(l5="ours", l25="ours too"))
-        git(t, "commit", "-qam", "a")
-        both = at(l5="both", l25="ours too")
-        edits, drop = "edits %s beyond its conflicts", "drops the PR's side of a conflict in a.txt"
-        cases = (("resolved", {"a.txt": both}, []),
-                 ("took ours", {"a.txt": at(l5="ours", l25="ours too")}, []),
-                 ("took theirs", {"a.txt": at(l5="theirs", l25="ours too")}, [drop]),
-                 ("took neither", {"a.txt": both[:5] + both[6:]}, [drop]),
-                 ("other line", {"a.txt": at(l5="both", l20="fix", l25="ours too")}, [edits % "a.txt"]),
-                 ("dropped a clean edit", {"a.txt": at(l5="both")}, [edits % "a.txt"]),
-                 ("clean file", {"a.txt": both, "c.txt": at(l1="fix")}, [edits % "c.txt"]),
-                 ("not utf-8", {"a.txt": both, "c.txt": at(l1="caf\udce9")}, [edits % "c.txt"]),
-                 ("new file", {"a.txt": both, "new.txt": ["x"]}, [edits % "new.txt"]))
-        for name, files, want in cases:
-            with self.subTest(name):
-                git(t, "checkout", "-q", "--detach", "a")
-                subprocess.run(["git", "-C", t, "merge", "-q", "b"], capture_output=True)
-                for f, lines in files.items():
-                    put(f, lines)
-                git(t, "add", ".")
-                git(t, "commit", "-qm", "merge")
-                self.assertEqual(ship.merge_extras(sl.Git(t), git(t, "rev-parse", "HEAD").strip(), "b"), want)
-
-    def test_a_block_that_keeps_only_part_of_the_prs_side_is_refused(self):
-        """11.2-r5-01: judged line by line against the block's base, not only when a whole side is kept."""
-        gives = ship.gives_up
-        base = ["a", "b"]
-        for name, mine, other, got, want in (
-                ("all of mine and theirs", ["a", "b", "m1", "m2"], ["a", "b", "t"], ["a", "b", "m1", "m2", "t"], False),
-                ("half of mine", ["a", "b", "m1", "m2"], ["a", "b", "t"], ["a", "b", "m1", "t"], True),
-                ("half of mine and a new line", ["a", "m1", "m2"], ["a", "t"], ["a", "m1", "t", "new"], True),
-                ("a line mine removed is back", ["a"], ["a", "b", "t"], ["a", "b", "t"], True),
-                ("only theirs plus a new line", ["a", "b", "m"], ["a", "b", "t"], ["a", "b", "t", "new"], True),
-                ("both rewritten into one", ["a", "m"], ["a", "t"], ["a", "m and t"], False),
-                ("two of mine rewritten into one", ["m1", "m2"], ["t1", "t2"], ["new"], True),
-                ("a discarded reorder", ["b", "a"], ["a", "c"], ["a", "c"], True),
-                ("a kept reorder", ["b", "a"], ["a", "b", "t"], ["b", "a", "t"], False),
-                ("a line repeated by mine, lost", ["a", "a", "b"], ["a", "b", "t"], ["a", "b", "t"], True),
-                ("mine added, theirs removed the context", ["a", "b", "m"], ["b"], ["b", "m"], False),
-                ("mine's new lines swapped", ["a", "b", "m1", "m2"], ["a", "b", "t"], ["a", "b", "m2", "m1", "t"], True),
-                ("a repeated line lost once", ["a", "b", "x", "x"], ["a", "b", "t"], ["a", "b", "x", "t"], True)):
-            with self.subTest(name):
-                self.assertEqual(gives(base, mine, other, got), want)
-
-    def test_a_partly_discarded_block_is_an_extra_on_a_real_merge(self):
-        t = tempfile.mkdtemp(dir=self.t)
-
-        def put(*lines):
-            with open(os.path.join(t, "a.txt"), "w") as f:
-                f.write("\n".join(["top", *lines, "end"]) + "\n")
-        git(t, "init", "-q", "-b", "a")
-        put("mid")
-        git(t, "add", ".")
-        git(t, "commit", "-qm", "base")
-        git(t, "checkout", "-qb", "b")
-        put("develop")
-        git(t, "commit", "-qam", "b")
-        git(t, "checkout", "-q", "a")
-        put("pr one", "pr two")
-        git(t, "commit", "-qam", "a")
-        for got, want in ((("pr one", "pr two", "develop"), []),
-                          (("pr one", "develop"), ["drops the PR's side of a conflict in a.txt"])):
-            with self.subTest(got):
-                git(t, "checkout", "-q", "--detach", "a")
-                subprocess.run(["git", "-C", t, "merge", "-q", "b"], capture_output=True)
-                put(*got)
-                git(t, "commit", "-qam", "merge")
-                self.assertEqual(ship.merge_extras(sl.Git(t), git(t, "rev-parse", "HEAD"), "b"), want)
-
-    def test_prod_prompt_names_a_pr_picked_commit_by_commit(self):
-        self.resolved_pr()
-        self.answer = "yes"
-        self.assertEqual(self.run_to("main", "s1"), 0, self.out)
-        self.assertEqual(len(self.asked), 1, "the trial pick already told him")
-        self.assertIn("picked commit by commit, merge resolution not carried: svc #2", self.asked[0])
-
-    def test_a_pick_own_the_prompt_did_not_name_stops_and_resume_names_it(self):
-        self.resolved_pr()
-        real = ship.make_plan
-
-        def blind(*a, **k):
+        def then_staging_moves(*a, **k):
             plan = real(*a, **k)
-            plan["own"] = set()
+            if not moved:
+                moved.append(self.hotfix("svc", "staging", "a.txt", "line 5\n", "line 5 hotfix\n"))
             return plan
-        with mock.patch.object(ship, "make_plan", blind):
-            self.assertEqual(self.run_to("main", "s1"), 1)
-        self.assertIn("the yes did not cover that", self.stop())
-        self.assertEqual(len(self.asked), 1, "nobody may be there to answer a second question")
-        self.assertNotIn("commit by commit", self.asked[0])
-        self.assertNotIn("main", [b for _, b, _ in self.gh.merges])
-        run = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
-        self.assertEqual(self.ship("resume", run), 0, self.out)
-        self.assertIn("commit by commit, merge resolution not carried: svc #2", self.asked[1])
-
-    def test_own_commits_that_conflict_too_stop_and_leave_nothing(self):
-        self.resolved_pr(("a.txt", "line 5 rider + pr2\n", "line 5 final\n"))
-        self.assertEqual(self.run_to("staging", "s1"), 1)
-        self.assertIn("#2 does not pick cleanly onto the target (a.txt): possible prerequisite #3", self.stop())
+        with mock.patch.object(ship, "make_plan", then_staging_moves):
+            self.assertEqual(self.run_to("staging", "s1"), 1, self.out)
+        self.assertIn("#2 does not pick cleanly onto staging (a.txt)", self.stop())
+        run = self.stop().split()[1].rstrip(":")
+        self.assertIn(f"then: ship.py resume {run}", self.stop())
         self.assertEqual(self.gh.merges, [])
+        self.resolve_by_hand(m)
+        self.assertEqual(self.ship("resume", run), 0, self.out)
+        self.assertEqual(self.read("svc", "staging", "a.txt"), "resolved by hand")
 
     def test_already_landed_by_x_provenance_or_full_containment_is_skipped(self):
         self.repo("svc")
@@ -4136,7 +4019,7 @@ class TransportRetryAdapters(unittest.TestCase):
                     self.assertEqual(sl.GitHub().login(), "alex")
                 self.assertEqual(self.slept, [2, 5])
 
-    def test_read_gives_up_after_three_retries(self):
+    def test_read_stops_after_three_retries(self):
         with self.fake((1, "", TRANSPORT[0])), self.assertRaises(Stop) as cm:
             sl.GitHub().pr_view("org/svc", 1)
         self.assertIn("TLS handshake timeout", str(cm.exception))

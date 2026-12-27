@@ -42,6 +42,7 @@ State:  $SHIP_HOME (default ~/.cache/ship): runs/<run>/{run.json,journal.jsonl,p
 import argparse
 import collections
 import contextlib
+import difflib
 import fcntl
 import fnmatch
 import glob
@@ -611,8 +612,9 @@ class Engine:
 
     def deploying(self, g, lv, repo, since=None):
         """First-parent commits of `lv` that trigger its CD, newest first, no older than `since`; [] when
-        there is none to prove. Without `since` only the newest is returned. Reads at most 200 commits
-        (20 deploying ones, all `gh run list` shows): a deploy older than that is not in flight."""
+        there is none to prove. Without `since` only the newest is returned; with it at most 20, all
+        `gh run list` shows. The walk has no other cut-off: "not found yet" must never read as "none
+        owed". A commit without the CD workflow did not deploy, and an older one still may have."""
         if not self.cd_workflow(repo, lv):
             return []
         tip = g.tip(f"origin/{lv}")
@@ -621,11 +623,13 @@ class Engine:
             return self._deploying[key]
         out, wf = [], self.cd_workflow(repo, lv)
         if not since or self.deploys(g, lv, repo, f"{since}^1", since):
-            for ln in g.run("rev-list", "--first-parent", "--parents", "-n", "200", tip,
+            for ln in g.run("rev-list", "--first-parent", "--parents", tip,
                             *([f"^{since}^1"] if since else [])).splitlines():
                 c, *parents = ln.split()
-                if not parents or c != tip and not g.run("ls-tree", c, "--", wf):
-                    break  # the branch's root, or older than its CD workflow: neither deployed
+                if not parents:
+                    break  # the branch's root
+                if c != tip and not g.run("ls-tree", c, "--", wf):
+                    continue
                 if self.deploys(g, lv, repo, f"{c}^1", c):
                     out.append(c)
                     if not since or len(out) == 20:
@@ -678,8 +682,9 @@ class Engine:
         return (f"/ship run {self.run_id}: {', '.join(self.spec['scopes'])} -> {lv}.\n\n" + "\n".join(lines) +
                 "\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")
 
-    def drive(self, lv, repo, pr, step, kind):
-        """An open PR into `lv`: keep it current, wait on gating checks, merge."""
+    def drive(self, lv, repo, pr, step, kind, last=None):
+        """An open PR into `lv`: keep it current, wait on gating checks, merge. `last()` runs right
+        before the merge and refuses it by raising Stop."""
         rc, n = self.rc(repo), pr["number"]
         g = self.git(repo)
         g.fetch()
@@ -722,6 +727,8 @@ class Engine:
             return self.wait(("baseline", lv, repo, n), f"{repo} serving state before the merge")
         if lv == self.cfg["ladder"][-1]:  # the yes covers only the intent it was given (verify 11.1)
             self.intent_still(self._prod_yes)
+        if last:
+            last()
         self.check_locks()  # last, after the host read (11.1-r3-06)
         ok, err = self.gh.merge(rc["slug"], n, judged)
         pr = self.gh.pr_view(rc["slug"], n)  # read back: a 502 can follow a merge that landed
@@ -970,11 +977,7 @@ class Engine:
             self.clean(g)
             down = self.gh.pr_find(rc["slug"], f"ship/{self.run_id}/down-{name}")
             if down:  # an earlier tick or run opened it: carry it before the heal is judged again
-                if down["state"] == "OPEN":  # `hi` may have dropped a hotfix since it was built (11.2-r5-02)
-                    back = resurrects(g, down["headRefOid"], f"origin/{lo}", top)
-                    if back:
-                        raise Stop(f"{repo}: down-pick #{down['number']} is stale: it would {back} — close it, merge that "
-                                   "edge by hand, then resume")
+                self.fresh(g, hi, lo, repo, down)
                 st = self.downpick(hi, lo, repo, down)
                 if st != "done":
                     return st
@@ -1059,6 +1062,23 @@ class Engine:
                               "\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")
         return self.gh.pr_view(rc["slug"], n)
 
+    @staticmethod
+    def fresh(g, hi, lo, repo, pr):
+        """STOP when `hi` has dropped a hotfix since down-pick `pr` was built (11.2-r5-02). `hi` moves
+        without our locks (a revert merged on GitHub), so this is judged when the PR is found, right
+        before its merge, and once merged too: the heal would keep the edit and call it contained."""
+        low, high = f"origin/{lo}", f"origin/{hi}"
+        if pr["state"] == "OPEN":
+            back = resurrects(g, pr["headRefOid"], low, high)
+            if back:
+                raise Stop(f"{repo}: down-pick #{pr['number']} is stale: it would {back} — close it, merge that "
+                           "edge by hand, then resume")
+        elif pr["state"] == "MERGED":
+            back = resurrects(g, pr["mergeCommit"], f"{pr['mergeCommit']}^1", high, now=low)
+            if back:
+                raise Stop(f"{repo}: down-pick #{pr['number']} merged into {lo}, but {hi} has changed since: it did "
+                           f"{back} — revert that on {lo} by hand, then resume")
+
     def downpick(self, hi, lo, repo, pr):
         """Carry a down-pick PR like any other; "done" once it is merged and its deploy proven.
         `lo` is always below the top level, so this never merges to main."""
@@ -1068,8 +1088,12 @@ class Engine:
         if pr["state"] == "MERGED":
             self.emit(lo, repo, n, "downpick", "ok", ref=pr["mergeCommit"])
             return self.after_merge(lo, repo, pr, "heal")
+        def last():
+            g = self.git(repo)
+            g.fetch()
+            self.fresh(g, hi, lo, repo, pr)
         try:
-            st = self.drive(lo, repo, pr, "downpick", "heal")
+            st = self.drive(lo, repo, pr, "downpick", "heal", last)
         except Red as e:
             rows = carried(self.git(repo), f"origin/{lo}..{pr['headRefOid']}")
             raise Stop(f"{e} — down-pick from {hi} of {'; '.join(rows)}") from None
@@ -1274,19 +1298,41 @@ def merge_extras(g, mc, source):
 
 def gives_up(base, mine, other, got):
     """Does resolving a conflict block to `got` give up part of what `mine` changed in `base`? Every
-    line it added must be there and every line it removed gone. One other shape passes: a rewrite,
-    where no changed line of either side survives and there is a new line for each of mine. Anything
-    between (some of mine kept, some not) cannot be told from a discarded edit (11.2-r5-01)."""
+    line it added must be there, in its order, and every line it removed gone. One other shape passes:
+    a rewrite, where no changed line of either side survives and there is a new line for each of mine.
+    Anything between (some of mine kept, some not) cannot be told from a discarded edit (11.2-r5-01)."""
+    whole = in_order(kept_lines(base, mine, other), got)
     base, mine, other, got = map(collections.Counter, (base, mine, other, got))
     added, removed = mine - base, base - mine
     if any(got[x] > mine[x] for x in removed):
         return True
+    if whole:
+        return False
     missing = added - got
     if not missing:
-        return False
+        return True  # every line is there, but not where the PR put it, or not as often
     kept = got & (added | (other - base))
     new = got - (base | mine | other)
     return bool(kept) or sum(new.values()) < sum(missing.values())
+
+
+def kept_lines(base, mine, other):
+    """`mine` as a resolution must hold it: without the lines it left alone and `other` removed. All of
+    it when it moved a line, since which of the lines moved cannot be told."""
+    def same(side):  # {index in side: index in base} of the lines it left alone
+        return {b.b + i: b.a + i for b in difflib.SequenceMatcher(None, base, side, False).get_matching_blocks()
+                for i in range(b.size)}
+    left, theirs = same(mine), set(same(other).values())
+    put = {x for j, x in enumerate(mine) if j not in left}
+    if put & {x for i, x in enumerate(base) if i not in set(left.values())}:
+        return mine
+    return [x for j, x in enumerate(mine) if j not in left or left[j] in theirs]
+
+
+def in_order(want, got):
+    """Is `want` a subsequence of `got`?"""
+    it = iter(got)
+    return all(x in it for x in want)
 
 
 def prereq_of(g, u, base, files, cfg, plan):
@@ -1390,15 +1436,17 @@ def down_pick(g, shas, lower, higher):
     return f"would {back}" if back else None
 
 
-def resurrects(g, tip, lower, higher):
+def resurrects(g, tip, lower, higher, now=None):
     """What the picks in lower..tip would bring back onto `lower` though `higher` no longer has it, or
-    None. Judged on what the branch holds, so picks an earlier run pushed count too."""
+    None. Judged on what the branch holds, so picks an earlier run pushed count too. `now`: the tree
+    that must still hold the edit, when that is not `tip` (picks merged a while ago)."""
+    now = g.run("rev-parse", "--verify", f"{now or tip}^{{commit}}")
     tip, lower, higher = (g.run("rev-parse", "--verify", f"{x}^{{commit}}") for x in (tip, lower, higher))
     # by sha: landed_lib may cache by the name it is given
     picked = [sl.PICKED.findall(g.run("log", "-1", "--format=%B", x))
               for x in g.run("rev-list", "--reverse", "--no-merges", f"{lower}..{tip}").split()]
     for c in dict.fromkeys(src[-1] for src in picked if src):
-        got, hi, lo = (ll.kept_edits(g.path, f"{c}^1", c, x) for x in (tip, higher, lower))
+        got, hi, lo = (ll.kept_edits(g.path, f"{c}^1", c, x) for x in (now, higher, lower))
         if got is None or hi is None or lo is None:
             raise Stop(f"hotfix {c[:10]}: its edits could not be read against the down-pick (git failed)")
         back = got[0] - hi[0] - lo[0]
@@ -1514,7 +1562,8 @@ def make_plan(cfg, gh, spec, rows, gitf, out=None):
     for lv in levels:
         after_script(cfg, lv)
     for r in repos:
-        for lv in (x for x in levels if x in cfg["repos"][r]["levels"]):  # a repo may lack a level (11.1-r2-08)
+        # heals write below the target too; a repo may lack a level (11.1-r2-08)
+        for lv in (x for x in written_levels(cfg, spec["to"]) if x in cfg["repos"][r]["levels"]):
             locked, why = rules_lib.branch_locked(gh.gh, cfg["repos"][r]["slug"], lv)
             if locked is None:  # unreadable is never "not locked" (11.1-r1-01)
                 raise Stop(f"{r} {lv}: lock state unreadable ({why}) — fix gh access, then re-plan")

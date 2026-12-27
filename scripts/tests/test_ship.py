@@ -497,6 +497,11 @@ class Picks(Fixture):
                 ("only theirs plus a new line", ["a", "b", "m"], ["a", "b", "t"], ["a", "b", "t", "new"], True),
                 ("both rewritten into one", ["a", "m"], ["a", "t"], ["a", "m and t"], False),
                 ("two of mine rewritten into one", ["m1", "m2"], ["t1", "t2"], ["new"], True),
+                ("a discarded reorder", ["b", "a"], ["a", "c"], ["a", "c"], True),
+                ("a kept reorder", ["b", "a"], ["a", "b", "t"], ["b", "a", "t"], False),
+                ("a line repeated by mine, lost", ["a", "a", "b"], ["a", "b", "t"], ["a", "b", "t"], True),
+                ("mine added, theirs removed the context", ["a", "b", "m"], ["b"], ["b", "m"], False),
+                ("mine's new lines swapped", ["a", "b", "m1", "m2"], ["a", "b", "t"], ["a", "b", "m2", "m1", "t"], True),
                 ("a repeated line lost once", ["a", "b", "x", "x"], ["a", "b", "t"], ["a", "b", "x", "t"], True)):
             with self.subTest(name):
                 self.assertEqual(gives(base, mine, other, got), want)
@@ -941,6 +946,44 @@ class Heals(Fixture):
         self.assertIn("is stale: it would bring back 1 edit(s) of " + hot[:10] + " in n.txt", self.stop())
         self.assertEqual(self.downs()[0]["state"], "OPEN")
         self.assertNotIn("block 6 hot", self.read("svc", "develop", "n.txt"))
+
+    def test_a_revert_during_the_down_picks_checks_refuses_its_merge(self):
+        """staging drops the hotfix after the down PR was judged fresh, before it merges."""
+        self.stranded(("block 6\n", "block 6 hot\n"))
+        real, moved = self.gh.checks, []
+
+        def checks(slug, n):
+            if "/down-" in self.gh.prs[(slug, n)]["headRefName"] and not moved:
+                moved.append(n)
+                self.hotfix("svc", "staging", "n.txt", "block 6 hot\n", "block 6\n", "drop it")
+            return real(slug, n)
+        self.gh.checks = checks
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        self.assertTrue(moved)
+        self.assertIn("is stale: it would bring back", self.stop())
+        self.assertEqual(self.downs()[0]["state"], "OPEN")
+        self.assertNotIn("block 6 hot", self.read("svc", "develop", "n.txt"))
+
+    def test_a_revert_as_the_down_pick_merges_is_not_called_healed(self):
+        self.stranded(("block 6\n", "block 6 hot\n"))
+
+        def hook(slug, base, n):
+            if "/down-" in self.gh.prs[(slug, n)]["headRefName"]:
+                self.gh.on_merge = None
+                self.hotfix("svc", "staging", "n.txt", "block 6 hot\n", "block 6\n", "drop it")
+        self.gh.on_merge = hook
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        self.assertIn("merged into develop, but staging has changed since", self.stop())
+        self.hotfix("svc", "develop", "n.txt", "block 6 hot\n", "block 6\n", "drop it here too")
+        run = os.listdir(os.path.join(self.t, "ship", "runs"))[0]
+        self.assertEqual(self.ship("resume", run), 0, self.out)
+        self.assertNotIn("block 6 hot", self.read("svc", "develop", "n.txt"))
+
+    def test_a_locked_branch_only_a_heal_writes_stops_the_plan(self):
+        self.config({"svc": ""}, levels=("develop", "main"))
+        with mock.patch.object(ship.rules_lib, "branch_locked", lambda gh, slug, lv: (lv == "develop", "")):
+            self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "main", "s1"), 1)
+        self.assertIn("svc: branch develop is locked", self.stop())
 
     def closed(self, *edges):
         bare = self.gh.remotes["org/svc"]
@@ -3277,6 +3320,30 @@ class NothingLeftToWrite(LockFixture):
         eng.queue.clear()
         self.assertEqual(eng.tick(act, "staging", "svc"), "done")
         self.assertEqual(self.held(), {})
+
+    def test_a_deploy_under_hundreds_of_quiet_commits_or_a_workflow_gap_is_still_owed(self):
+        bare = self.gh.remotes["org/svc"]
+        tree = git(bare, "rev-parse", "staging^{tree}")
+        rows = [x for x in git(bare, "ls-tree", tree).split("\n") if not x.endswith("\t.github")]
+        gap = subprocess.run(["git", "-C", bare, "mktree"], input="\n".join(rows) + "\n", text=True,
+                             capture_output=True, check=True).stdout.strip()
+        for name, trees in (("quiet", [tree] * 205), ("gap", [gap])):
+            with self.subTest(name):
+                # quiet: tree-equal commits; gap: the workflow is removed, then the tip restores it alone
+                tip = self.tip
+                for i, t in enumerate(trees):
+                    tip = git(bare, "commit-tree", t, "-p", tip, "-m", f"{name} {i}")
+                git(bare, "update-ref", "refs/heads/staging", tip)
+                eng = ship.Engine(ship.load_config(self.cfg), {"run": "r", "owner": "a", "scopes": ["s1"]}, self.gh,
+                                  self.host, out=self.out.append, sleep=lambda s: None)
+                g = eng.git("svc")
+                g.fetch()
+                quiet = git(bare, "commit-tree", tree, "-p", tip, "-m", "back")
+                git(bare, "update-ref", "refs/heads/staging", quiet)
+                g.fetch()
+                real = eng.deploys
+                with mock.patch.object(eng, "deploys", lambda g, lv, repo, a, b: b != quiet and real(g, lv, repo, a, b)):
+                    self.assertEqual(eng.deploying(g, "staging", "svc"), [self.tip])
 
     def test_a_commit_pushed_under_later_ones_is_proven_by_their_run(self):
         w = self.w

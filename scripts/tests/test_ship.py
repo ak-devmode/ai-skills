@@ -497,6 +497,7 @@ class Picks(Fixture):
                  "pick #1  landed -"),
                 ("every edit there", [real, brace], [real, brace], "pick -  landed #1"),
                 ("one real edit of two", [real, real2, brace], [real, brace], both),
+                ("every real edit there, its brace missing", [real, brace], [real], both),  # review adhoc-01
                 ("only braces, there", [brace], [brace], "pick -  landed #1"),
                 ("only braces, absent", [brace], [], "pick #1  landed -"),
                 ("only braces, one of two", [brace, ("line 10\n", "line 10\n}\n")], [brace], both)):
@@ -519,6 +520,17 @@ class Picks(Fixture):
         self.feature("svc", 1, [("a.txt", "line 3\n", "line 3\nadded by one\n")])
         # removes a line staging never had, and adds one elsewhere
         self.feature("svc", 2, [("a.txt", "added by one\n", ""), ("a.txt", "line 20\n", "line 20 two\n")])
+        self.scope("s1", [("svc", 1), ("svc", 2)])
+        self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 0, self.out)
+        self.assertIn("plan staging svc pick #1 #2  landed -", self.out)
+
+    def test_a_brace_beside_lines_the_target_never_had_is_not_a_partial_landing(self):
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("a.txt", "line 3\n", "line 3\nadded by one\n")])
+        self.feature("svc", 2, [("a.txt", "added by one\n", ""), ("a.txt", "line 10\n", "line 10 two\n"),
+                                ("a.txt", "line 20\n", "line 20\n}\n")])
+        self.hotfix("svc", "staging", "a.txt", "line 20\n", "line 20\n}\n", "another change")
         self.scope("s1", [("svc", 1), ("svc", 2)])
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 0, self.out)
         self.assertIn("plan staging svc pick #1 #2  landed -", self.out)

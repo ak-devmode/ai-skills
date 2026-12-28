@@ -1143,12 +1143,14 @@ def is_lockfile(path):
 def landed_state(g, u, target, cfg=None, plan=None):
     """D53: 'landed' when M is an ancestor of target, or a `-x` pick of it is on target, or
     every significant edit of M^1..M is in target's tree; 'absent' when none is; a partial
-    match STOPs. Never arrival()'s majority rule. Edits that another change on target shares by
-    coincidence decide only when the change has nothing else: a lockfile line (a go.sum hash is
-    the same in every PR that pulls the dependency; WellMed 247 #418: 1 of 2458 "kept"), and a
-    punctuation-only line (a bare `}`; WellMed 246 #1200: 2 of 180 "kept"). A partial match whose
-    files an unlisted develop PR touched first names that PR (2026-12-23: satu-sehat #124 read
-    "partly on staging" when it needed scope 246's unpromoted commits)."""
+    match STOPs. Never arrival()'s majority rule. Another change on target can share an edit
+    by coincidence. A lockfile line (a go.sum hash is the same in every PR that pulls the
+    dependency; WellMed 247 #418: 1 of 2458 "kept") decides only when the change has nothing else.
+    A punctuation-only line (a bare `}`; WellMed 246 #1200: 2 of 180 "kept") is no sign of a
+    landing while a real edit is missing, but a missing one still counts: real edits on target
+    without their `}` are a partial landing, not a landed one. A partial
+    match whose files an unlisted develop PR touched first names that PR (2026-12-23: satu-sehat
+    #124 read "partly on staging" when it needed scope 246's unpromoted commits)."""
     m = u["merge"]
     if g.ok("merge-base", "--is-ancestor", m, target):
         return "landed"
@@ -1157,13 +1159,10 @@ def landed_state(g, u, target, cfg=None, plan=None):
     ke = ll.kept_edits(g.path, f"{m}^1", m, target)
     if ke is None:  # a git failure is never "absent" (11.1-r1-06)
         raise Stop(f"#{u['pr']} ({m[:10]}): its edits could not be read against {target} (git failed)")
-    punct = ll.punctuation_edits(g.path, f"{m}^1", m)
-    if punct is None:
-        raise Stop(f"#{u['pr']} ({m[:10]}): its edits could not be read (git failed)")
-    for shared in (lambda e: is_lockfile(e[0]), punct.__contains__):
-        rest = tuple({e for e in s if not shared(e)} for s in ke)
-        if rest[0] or rest[1]:
-            ke = rest
+    # Lockfile edits decide only when the change has nothing else (docstring).
+    src = tuple({e for e in s if not is_lockfile(e[0])} for s in ke)
+    if src[0] or src[1]:
+        ke = src
     if not ke[0]:
         return "absent"  # none kept, or no edit to prove: picking it is the safe side
     if not ke[1]:
@@ -1174,7 +1173,12 @@ def landed_state(g, u, target, cfg=None, plan=None):
     before = ll.kept_edits(g.path, f"{m}^1", m, mb)
     if before is None:
         raise Stop(f"#{u['pr']} ({m[:10]}): its edits could not be read against {mb[:10]} (git failed)")
-    if not ke[0] - before[0]:
+    punct = ll.punctuation_edits(g.path, f"{m}^1", m)
+    if punct is None:
+        raise Stop(f"#{u['pr']} ({m[:10]}): its edits could not be read (git failed)")
+    new = ke[0] - before[0]
+    # nothing kept but shared punctuation, and a real edit missing: not this PR (docstring)
+    if not new or (new <= punct and ke[1] - punct):
         return "absent"
     part = f"{len(ke[0])} of {len(ke[0]) + len(ke[1])} edits"
     pre = prereq_of(g, u, target, files_of(g, m), cfg, plan) if cfg else None

@@ -35,7 +35,7 @@ Output: run prints one line per step: `<env> <repo> #<pr> <step> ok|fail|n/a` (s
   ci, rerun, update, approve, merge, cd, deploy, backmerge, downpick, script, after; #0 is
   no PR of this run, e.g. the deploy of a level that already held it all), or
   `<env> <repo> wait <run>` once when a level's lock is held by that run, then `DONE <run>` or
-  `STOP <run>: <reason> — then: ship.py resume <run>`.
+  `STOP <run>: <reason> — then: ship.py resume <run>` (a changed intent names a new `run` instead).
 Exit:   0 done / plan ok · 1 STOP · 2 usage
 State:  $SHIP_HOME (default ~/.cache/ship): runs/<run>/{run.json,journal.jsonl,prod-token}, wt/<run>/<repo>.
 """
@@ -64,6 +64,17 @@ import rules_lib  # noqa: E402
 import ship_lib as sl  # noqa: E402
 from ship_lib import Stop  # noqa: E402
 
+
+
+class IntentChanged(Stop):
+    """The scopes' PRs, repos or migrations are not the ones this run was planned for. A run keeps
+    the intent hash it was launched with (the prod yes binds to it), so `resume` can only STOP
+    here again (WellMed run 20261228-155627-0477, twice): the way on is a new run, which sees
+    what already landed. Engine.next_step prints that command."""
+
+    def __init__(self, since, effect=""):
+        super().__init__(f"intent (scopes, PRs, repos, migrations) changed since the {since}{effect}; "
+                         "this run cannot resume, start a new one")
 
 
 class Red(Stop):
@@ -316,7 +327,7 @@ class Engine:
             self.develop_merges()
             self.plan = make_plan(self.cfg, self.gh, self.spec, self.rows, self.git)
             if self.plan["hash"] != self.spec["hash"]:
-                raise Stop("intent (scopes, PRs, repos, migrations) changed since the plan — re-plan with ship.py plan")
+                raise IntentChanged("plan")
             levels = self.cfg["ladder"][1:self.cfg["ladder"].index(self.spec["to"]) + 1]
             if self.spec["to"] == self.cfg["ladder"][-1]:
                 self.prod_gate()  # first, while Alex is here: the rest of the run is unattended
@@ -339,7 +350,7 @@ class Engine:
             self.release()  # before the line prints: a STOP on screen means the repos are free
             why = str(e) + self.unreleased()
             self.journal(event="stop", reason=why)
-            self.out(f"STOP {self.run_id}: {why} — then: ship.py resume {self.run_id}")
+            self.out(f"STOP {self.run_id}: {why} — then: {self.next_step(e)}")
             return 1
         except BaseException as e:  # a bug, Ctrl-C or a signal: free the repos, then let it out
             self.release()
@@ -349,6 +360,14 @@ class Engine:
             raise
         finally:
             self.release()  # a signal can land inside either handler's release: free what is left
+
+    def next_step(self, stop):
+        """The command that gets past `stop`: this run again, or a new one with the same flags."""
+        if not isinstance(stop, IntentChanged):
+            return f"ship.py resume {self.run_id}"
+        flags = [f for f, on in (("--fast", self.spec.get("fast")), ("--whole-tip", self.spec.get("whole_tip"))) if on]
+        return "ship.py " + shlex.join(["run", "--config", self.spec["config"], "--to", self.spec["to"], *flags,
+                                        *self.spec["scopes"]])
 
     def claim(self, repo, *levels):
         """Hold the lock of each level this unit is about to write. False when one was just taken:
@@ -785,7 +804,7 @@ class Engine:
         process."""
         cur = make_intent_hash(self.cfg, self.gh, self.spec["scopes"], self.git, self.spec)
         if cur != self.spec["hash"]:
-            raise Stop("intent (scopes, PRs, repos, migrations) changed since the plan — prod merge refused; re-plan")
+            raise IntentChanged("plan", " — prod merge refused")
         if getattr(self, "_prod_yes", None) == cur:  # in-process only: no file can stand in (11.1-r1-28)
             return
         summary = ", ".join(f"{r} {sorted(p)}" for r, p in sorted(self.plan["intent"]["prs"].items()))
@@ -824,7 +843,7 @@ class Engine:
     def intent_still(self, want):
         """Re-observe and re-hash the intent; anything but `want` refuses the prod mutation."""
         if make_intent_hash(self.cfg, self.gh, self.spec["scopes"], self.git, self.spec) != want:
-            raise Stop("intent (scopes, PRs, repos, migrations) changed since the yes — prod merge refused; re-plan")
+            raise IntentChanged("yes", " — prod merge refused")
 
     def cd_workflow(self, repo, lv):
         """The workflow that deploys `repo` at `lv`: `[repos.X.levels.<lv>] cd_workflow` over the

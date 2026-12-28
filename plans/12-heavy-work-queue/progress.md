@@ -29,7 +29,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.2 Tasks 2.1 to 2.6 and 2.R done; `heavy` merged and in use since 2026-12-27
-**Next action:** 12.3 Task 3.5: Alex runs `bash ~/cc/heavy-vm-up.sh`, then the live run. After 12.3 comes 12.4, then 12.2's measuring (Task 2.7) and 2.V
+**Next action:** 12.3 Task 3.R: finish the review (Alex's answer on rare double runs), then 3.V and the merges. After 12.3 comes 12.4, then 12.2's measuring (Task 2.7) and 2.V
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
@@ -295,9 +295,9 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 ## Plan 12.3: AWS on demand
 
 ### Resume Context (Plan 12.3)
-**Last action:** Tasks 3.1 to 3.4 written and tested (2026-12-28)
-**Next action:** Task 3.5: Alex runs `bash ~/cc/heavy-vm-up.sh` (it asks in the terminal); then real jobs on it, results after it is gone, the hours
-**Open blockers:** Task 3.5's start (Alex); starting a machine needs Alex's yes each time
+**Last action:** Tasks 3.1 to 3.5 done; review rounds 1 and 2 recorded, round 1's findings answered (2026-12-28)
+**Next action:** Task 3.R: `12.3-r3-01` to `-03` are open. r3-01 waits for Alex: accept that a job may rarely run twice, once on each machine? r3-02 and -03 are small fixes. Then round 3, 3.V
+**Open blockers:** Alex's answer on r3-01; starting a machine needs Alex's yes each time
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-aws (code) · ~/Projects/dev-workbench.worktrees/heavy-aws (settings), both on
   `feature/12-heavy-aws`
 
@@ -363,6 +363,15 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - Cause: node needs `libatomic1`, which came with packages still being installed at the same time. The message showed only the packages' output.
 - **Fix:** ai-skills scripts/heavy-vm-setup.sh (`5ab07d9`): tools after packages, the library named, and a failure names its step.
 - Checked: the whole script in a clean Ubuntu 24.04 container, exit 0, all tools at their versions (snap and systemd were stand-ins).
+
+#### Task 3.5: Live run ✅ DONE (2026-12-28)
+- Four real WellMed jobs went to AWS by themselves while the first queue was full; all passed. The machine ended itself after 30 idle minutes;
+  the results were read after it was gone; nothing was left. $0.45 for both starts. Evidence: `artifacts/aws-live-run.md` §3
+- Not tried: the hook's question in a live Claude session (needs the merge). The live machine ran `5ab07d9`, before the review fixes in `50d7d98`.
+
+#### Task 3.R: Review 🟡 IN PROGRESS
+- Round 1: ai-skills 15 findings, all fixed in `50d7d98`; dev-workbench 2, both rejected (merge order: ai-skills first).
+- Round 2 (ai-skills): 3 findings, each on a round 1 fix. Stopped for Alex on the first.
 
 ### Task Detail
 - **3.2** uses the configured machine type, not a small one: the group has one launch setting, and changing it would need Alex twice.

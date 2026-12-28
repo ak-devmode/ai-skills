@@ -55,6 +55,7 @@ case "$cmd" in
   grid)
     [ $# -ge 1 ] || usage
     label="$1"; shift; ws="${HERDR_WORKSPACE_ID:-}"; cwd="$PWD"
+    [ -z "${HC_TERMINAL_ID:-}" ] || ws=""          # marks of both Herdrs: whose workspace this is, is unknown
     while [ $# -gt 0 ]; do
       case "$1" in
         --workspace) ws="${2:?--workspace needs an id}"; shift 2 ;;

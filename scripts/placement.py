@@ -90,7 +90,11 @@ def reachable(host, local, timeout):
     if host == local:
         return True, "local"
     ui = herdr_ui()
-    return ui.use(ui.pick_or_terminal(), host, sh).reachable(timeout)
+    try:
+        kind = ui.pick_or_terminal()
+    except ui.Unclear as exc:
+        return False, str(exc)
+    return ui.use(kind, host, sh).reachable(timeout)
 
 
 def login_live(host, local, key, seat, timeout):

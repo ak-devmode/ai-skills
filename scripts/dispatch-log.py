@@ -21,6 +21,7 @@ is not the driver, so a registration nobody closed is harmless). A registration 
   * no session id is in the environment — an unbound registration could be inherited by
     whatever session herdr later puts in the pane id
   * the log cannot be read — an open lane record cannot be ruled out (fail closed)
+  * the environment names both the Herdr app and the terminal version, whatever --pane says
 A --machine naming another host is a usage error for a registration: a driver registers where
 it runs; placement.py unloadable raises and writes nothing (fail closed — a registration under
 a name packet.py would not match is no registration). Any later record for the pane id closes
@@ -99,7 +100,13 @@ def main(argv):
         ap.add_argument(f"--{opt}")
     ap.add_argument("--log", default=os.path.expanduser("~/.config/herdr/concurrency-log.jsonl"))
     a = ap.parse_args(argv)
-    if (a.status == "driver" or a.task == "driver") and not a.pane.strip() and not os.environ.get("HERDR_PANE_ID"):
+    unnamed = not a.pane.strip() and not a.terminal.strip()
+    if a.status == "driver" or a.task == "driver" and unnamed:                # both speak for this very terminal
+        clash = packet().herdr_clash()
+        if clash:
+            print(f"dispatch-log: driver registration refused: {clash}", file=sys.stderr)
+            return 3
+    if (a.status == "driver" or a.task == "driver") and unnamed and not os.environ.get("HERDR_PANE_ID"):
         a.terminal = a.terminal or os.environ.get("HC_TERMINAL_ID", "")   # a driver registers its own terminal
     host_part, _, a.terminal = a.terminal.strip().rpartition("/")         # `machine/t7` is t7 on that machine
     if bool(a.pane.strip()) == bool(a.terminal):

@@ -213,7 +213,7 @@ class TestSlot(unittest.TestCase):
         lane = self.claim("--name", "t")[1].split()[0]
         self.s.moved["w8:p1"] = lane                                  # this pane before it was moved here
         with mock.patch.object(self.m.os, "kill", side_effect=AssertionError("killed itself")):
-            for own, extra in ((lane, []), (lane, ["--machine", "ak-mba2025"]), ("w8:p1", [])):
+            for own, extra in ((lane, []), (lane, ["--machine", self.m.socket.gethostname().split(".")[0]]), ("w8:p1", [])):
                 with mock.patch.dict(os.environ, HERDR_PANE_ID=own):
                     rc, _, err = self.go("free", lane, "--force", *extra)
                 self.assertEqual((rc, "own pane" in err), (1, True), (own, extra, err))

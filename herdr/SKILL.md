@@ -1,6 +1,6 @@
 ---
 name: herdr
-version: 0.6.1
+version: 0.7.0
 description: |
   Alex's herdr WORKFLOW layer — the single source of truth for how we drive
   herdr (terminal workspace manager for AI agents) for agent work: naming, the
@@ -179,10 +179,13 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
 - **Get every agent pane from `~/Projects/ai-skills/scripts/herdr-slot.py claim --scope <scope>
   --name "<task>" --cwd <checkout> [--machine HOST --workspace ID]`** (Alex, 2026-12-24) — lanes,
   reviews, fix writers and helpers alike. It prints `<pane> <a1..a6> <tab label>`: the next empty
-  pane, else a hole it refills, else a new tab of six. Never run `herdr pane split`, `tab create`
+  pane, else a hole it refills, else a new tab of six. It prints a pane only once its shell is in
+  `--cwd` and its lane record is in the dispatch log of the pane's own machine, so nothing run there
+  can register as a driver. On another machine it refuses while the ai-skills clone there is behind
+  origin/main, and prints the command for Alex; never pull that clone yourself. Never run `herdr pane split`, `tab create`
   or `workspace create` for an agent.
 - **Finished pane: `herdr-slot.py free <pane>`, never `herdr pane close`.** `free` ends the idle
-  agent and keeps the pane. Closing one lets its neighbours grow into the hole, which is how a
+  agent, closes its lane record and keeps the pane. Closing one lets its neighbours grow into the hole, which is how a
   tab ends up with three uneven panes. Close the whole tab once every slot in it is free.
 - `herdr-slot.py status [--machine HOST]` lists each slot and how many agents are working.
 - **How many (Alex, 2026-12-24):** 4-6 working agents on the MBA is normal, across all
@@ -357,8 +360,9 @@ curl both endpoint styles before touching account settings.
   the file), `done` is an interactive lane's last tool call, `wait` is the driver's watcher
   (`DONE` / `BLOCKED` / `IDLE-NO-SIGNAL` / `TIMEOUT`). A regex on a printed done-marker missed
   paraphrased endings and fired on markers quoted in prompts. `herdr pane wait-output <pane>
-  --match "<marker>"` stays for content markers only. `agent wait --until done`
-  hangs on codex (it reports `idle`); use `--until blocked` for alerts only.
+  --match "<marker>"` stays for content markers only. A finished agent, codex included, is
+  `done` until someone looks at its pane and `idle` after that, so `agent wait --until` with only one
+  of them can hang; leave `--until` out, and use `--until blocked` for alerts only.
   A lane parked on a decision packet prints `PARKED <id>` and never reaches its
   done-marker until answered, so wait on both: `--regex "PARTITION-DONE|PARKED "`
   (`/concurrency` §7.2.1). herdr's `blocked` state does not cover a parked lane.

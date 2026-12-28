@@ -1,6 +1,6 @@
 ---
 name: concurrency
-version: 0.13.2
+version: 0.14.0
 description: |
   ONE responsibility: map what can run in parallel and what cannot, against a
   clear set of rules — re-derived from repo ground truth on every run, never
@@ -151,7 +151,11 @@ recommendation that rides the §5.2 confirmation, never a silent choice.
    has said he is doing (leaving or moving the MBA within hours ⇒ long jobs off the MBA;
    do not ask when he has said nothing); spread a train across accounts rather than
    draining one. Ties go to the account's home machine (the script already orders them).
-3. **Box gates — check before recommending the box:** the box builds from its own clone,
+3. **Box gates — check before recommending the box:** its ai-skills clone must have every commit
+   of origin/main, or its lanes run old rules. `placement.py recommend` and `herdr-slot.py claim
+   --machine` ask origin and refuse a clone that is behind or cannot be checked, printing the
+   command that fixes it. Give Alex that command, or place the lane here; never pull that clone
+   yourself, a session there may be using it. Then the repo: the box builds from its own clone,
    so the commit the lane's brief builds on must be on origin. That base is
    `origin/<trunk>` for a fresh lane — which passes by construction — or the driver's
    HEAD / scope branch when the lane needs work not yet on trunk; check the real one:
@@ -208,7 +212,9 @@ Per partition, in this order (syntax authority: `herdr --skill`):
 1b. **Layout + naming: `herdr` §5 and §2.** Agents go in a new `<scope> lanes` tab in the
    driver's workspace (3x2 max). Get each lane's pane from `~/Projects/ai-skills/scripts/herdr-slot.py
    claim --scope <scope> --name <task> --cwd <slot folder> [--machine homelab2026 --workspace ID]`,
-   which prints `<pane> <a1..a6> <tab>` and builds the tab when needed; exit 4 = past the limit,
+   which prints `<pane> <a1..a6> <tab>` and builds the tab when needed. By then the pane's shell is
+   proved to be in `--cwd` and its open lane record is in the log; a claim that fails (exit 1) hands
+   out no pane, so launch nothing. Exit 4 = past the limit,
    ask Alex, then `--over`. Never in Alex's main tab and never left
    in the worktree's own workspace: move the created root pane into its slot. Pane identity in one call
    (rename + sidebar metadata, read back): `~/Projects/ai-skills/scripts/herdr-pane.sh name <pane> <task>`
@@ -216,12 +222,14 @@ Per partition, in this order (syntax authority: `herdr --skill`):
 2. Log it BEFORE the lane runs (Alex 97) — `~/Projects/ai-skills/scripts/dispatch-log.py --scope <scope>
    --task <task> --seat <seat> --branch <b> --worktree <w> --pane <id> --machine <host> --account <key>
    --status dispatched` (appends to `~/.config/herdr/concurrency-log.jsonl` and reads the line back).
-   `--pane` is required. This open lane record is what makes the pane a lane: a lane that follows
+   `--pane` is required. The claim already wrote an open lane record; this one adds seat, branch and
+   account. An open lane record is what makes the pane a lane: a lane that follows
    `/plan` Phase 0 tries to register as the driver, and `dispatch-log.py` refuses a pane whose latest
-   record is an open lane record (exit 3). Written after launch, the lane could register first. Only
+   record is an open lane record (exit 3). Only
    the pane the driver registered as itself, in its own session (`--status driver`, `/plan` §5.8.2),
-   passes `--driver` (Alex 86). Known gap, accepted for the testing phase (Alex 98): helper, review
-   and fix panes are not logged, so a `/plan` run in one of them can register and merge. A record for a pane id closes any earlier driver registration of that id.
+   passes `--driver` (Alex 86). Helper, review and fix panes get the same record from their claim, so
+   none of them can register either; `herdr-slot.py free` closes it. A record for a pane id closes any
+   earlier driver registration of that id.
 2b. **Deliver the brief before the launch, and gate the launch on it:** `~/Projects/ai-skills/scripts/lane-brief.py
    put [--machine <host>] --dir <briefs dir> <files…>` copies and reads every file back by sha256; launch only
    on exit 0. A plain `scp` whose exit is ignored started a WellMed 231 lane on a brief that was not there.
@@ -273,8 +281,8 @@ point — `herdr` skill §6.1 has the mechanics:
   closes any stale driver registration of that pane id there. No box pane is a driver
   unless a driver registered it on the box;
 - the box runs its own clones at the same `$HOME`-relative paths, ai-skills included
-  (`~/Projects/ai-skills`, which the brief's `herdr-pane.sh helper` line calls) — pull
-  it there when this skill changes.
+  (`~/Projects/ai-skills`, which the brief's `herdr-pane.sh helper` line calls). No
+  slot is claimed there while that clone is behind origin/main (§5.1 step 3).
 
 ## 7. Supervision & coordination
 
@@ -288,10 +296,11 @@ point — `herdr` skill §6.1 has the mechanics:
   go-live retro 2026-11-03) and fired on markers quoted in the prompt; keep
   `herdr pane wait-output … --regex "PARKED |GATE-BLOCKED"` only for the content markers below,
   never as the completion signal. A parked lane never prints `PARTITION-DONE` until it
-  resumes and finishes, so a wait on that marker alone sleeps through its question. State waits are secondary: codex maps
-  completion to `idle`, never `done` (learned 6.3 — an `agent wait --until
-  done` on a codex pane hangs forever after the work is finished); claude
-  panes do report `done`. Use `agent wait --until blocked` for
+  resumes and finishes, so a wait on that marker alone sleeps through its question. State waits are secondary. Codex and
+  Claude both report a finished turn as `done`, and herdr turns it into `idle` once someone has
+  looked at the pane, so a wait for only one of the two can hang after the work is finished (codex
+  0.180.0, 2026-12-28: `--until idle` timed out on a pane that stayed `done`). Leave `--until` out,
+  which takes `idle`, `done` or `blocked`. Use `agent wait --until blocked` for
   needs-attention alerts.
 - On `blocked`: `herdr notification show` naming pane label + last visible
   lines; do not answer another agent's permission prompts on its behalf.

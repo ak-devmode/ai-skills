@@ -1,6 +1,6 @@
 ---
 name: plan
-version: 3.21.0
+version: 3.21.1
 effort: high
 description: |
   Execute tasks from a structured plan document step by step, logging progress and
@@ -576,9 +576,8 @@ on a direct-to-main repo a branch diff is empty by construction.
      flush --driver`, and tell Alex if it still fails.
    - Only the registered driver merges: inside herdr, a pane without an open driver
      registration on this host by this session (§5.8.2) is refused whatever `--driver` says; an
-     unreadable log refuses. Accepted gap for the testing phase (Alex 98): only logged
-     `/concurrency` lanes are refused registration, so an unlogged helper, review or fix pane
-     that runs `/plan` can register. Nobody turns on GitHub auto-merge.
+     unreadable log refuses. Every lane, helper, review and fix pane gets an open lane record
+     when it is claimed, and a pane with one is refused registration. Nobody turns on GitHub auto-merge.
 
 **Rules version.** Every review record stamps `rules_version`. A lineage started before
 the scope-10 cutover finishes under the rules it started with (`/review`'s lineage note,

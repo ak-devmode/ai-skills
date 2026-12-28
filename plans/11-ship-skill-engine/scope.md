@@ -212,11 +212,17 @@ drift, which was the most common reason promotion runs stopped. The team can't b
   A hotfix no footprint is waiting for rides the existing overnight job. The footprint list is
   config in the private `ship.toml`.
 - **No approvals, production included** (Alex, 2026-12-28: "slowing that down with approvals ruins
-  the speed element which is the key. its a risk and we know it is"). Any teammate can run it; the
-  person starting it is the go-ahead. The required checks on the exact commit are the only gate, and
-  where GitHub demands a review the promote App gives it, as it does for `/promote`. This is an
+  the speed element which is the key. its a risk and we know it is"). The
+  person starting it is the go-ahead, and the required checks on the exact commit are the only gate.
+  This is an
   exception to Operating Contract 4 for `/hotfix` only; `/promote` still needs its yes. Alex is told
   afterwards, never asked first.
+- **Senior developers only** (Alex, 2026-12-28), in the Kalpa environments: the GitHub team is named
+  in the private `ship.toml`, and the skill checks membership before doing anything. The release
+  branch rules already let that team merge its own PR without a review, so the merge runs under the
+  person's own GitHub login. It never uses the promote App's approval, which would let anyone
+  through. That same bypass also covers red checks, so the skill must refuse red or missing checks
+  itself; GitHub will not.
 
 Open design points are in the plan, Task 5.1. Proposed finish conditions wait in
 `artifacts/finish-rows-p5.jsonl`: adding them now would bump the approved table's revision and

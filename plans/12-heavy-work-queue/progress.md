@@ -29,7 +29,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.4 done and merged 2026-12-28 (#74): /verify tests a clean copy and uses `heavy` for long checks
-**Next action:** 12.2's measuring (Task 2.7), then `/verify 12.2` and closeout
+**Next action:** `/verify 12.2`, then closeout
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
@@ -170,8 +170,8 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 ## Plan 12.2: heavy on homelab, MBA as fallback
 
 ### Resume Context (Plan 12.2)
-**Last action:** Tasks 2.1 to 2.6 and 2.R done; both branches merged 2026-12-27 (ai-skills #60, dev-workbench #12)
-**Next action:** Alex reads artifacts/heavy-week-1.md and answers: tell every session about `heavy` in the global CLAUDE.md? Then `/verify 12.2` (no run used yet)
+**Last action:** Tasks 2.1 to 2.7 and 2.R done; the global CLAUDE.md now tells every session about `heavy` (2026-12-28)
+**Next action:** `/verify 12.2`, ranges ai-skills 11459e8..baa3591 and dev-workbench 30b8aad..b22fd3e; then mark Done and closeout
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`); both clean and merged,
   kept for fixes the measuring turns up
@@ -299,6 +299,12 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - 30 hours of use instead of several days, by Alex's choice to finish the scope now. Result: artifacts/heavy-week-1.md.
 - 128 jobs, none failed by the queue. Most heavy work still runs directly: 7.3 h on the Mac, 5.0 h on homelab2026, all but 0.1 h of it in sessions never told about `heavy`.
 - wellmed-fe lanes a1, a2, a4, a6 on homelab2026 still lint with several workers; `develop` has the one-worker setting (#592), so they get it when they update. Not touched.
+
+#### Task 2.7: Use it and measure ✅ DONE
+- Alex read the result and approved the fix (2026-12-28): one short `heavy` section in the global CLAUDE.md, so sessions outside the planning skills know it too.
+- **Files modified:** dev-workbench config/claude-code/CLAUDE.md (`2246f6b`, on `main`; live on the Mac and homelab2026). 8 lines that restate `/plan` §6.3.1; not sent through `/review`.
+- Alex: AWS is the fallback when the others are queued. The section says so, and that starting it needs a yes. Once it is on, jobs that find the queue full go there by themselves.
+- Not measured: whether use rises after this.
 
 ## Plan 12.3: AWS on demand
 

@@ -258,3 +258,7 @@ Resumed/restarted phases append a SECOND block:
 - §7 Docs Likely Affected: the team must hear that `/verify` now tests commits only (commit first).
 - §9 Deferred: IRIS `services/spine/internal/phi/phi_test.go` flaky test (owner: IRIS); backbone eticket label tests, unchecked on develop (owner: WellMed).
 - §11 Risk Flags: three rounds found gaps in worktree sharing before it was removed; one worktree per row costs an install per row in repos with deps.
+
+### 2026-12-28, Phase 2 measuring
+- §2 Files Changed: dev-workbench · doc · config/claude-code/CLAUDE.md (`2246f6b`): the `heavy` rule for every session
+- §2 Files Changed: ai-skills · doc · plans/12-heavy-work-queue/artifacts/heavy-week-1.md

@@ -1,6 +1,6 @@
 ---
 name: ready-to-clear
-version: 1.1.1
+version: 1.1.2
 description: |
   Independent clear-readiness validation. Spawns a FRESH subagent that checks disk
   truth (progress files, closeout-prep ledger, PLANS-INDEX) against git truth
@@ -225,7 +225,9 @@ belong in the progress file's decision log, and that is where to check for them.
   repointed paths per /scope Step 7.2).
 - Parent scope progress.md: Plans table row updated + scope-level Resume Context
   repointed (/plan §11.5).
-- Closeout state is explicit: either /closeout ran (evidence: doc-drift edits,
+- Only when the claim is that the scope, or a standalone plan, is complete — closeout is due
+  then and not at any other phase's end (/plan §11.6.2), so its absence there is no failure:
+  closeout state is explicit. Either /closeout ran (evidence: doc-drift edits,
   summary, archive) or the deferral is durable (TO-DO.md entry + Resume Context
   "Open blockers" line — /plan §11.6). A closeout that is neither run nor
   durably deferred = FAIL.

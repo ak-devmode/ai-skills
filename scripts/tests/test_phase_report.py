@@ -76,6 +76,33 @@ class PhaseReport(unittest.TestCase):
                           "<summary>3. Decided without you</summary>"])
         self.assertEqual(out.count("<details>"), out.count("</details>"))
 
+    def test_an_earlier_phase_of_one_file_keeps_its_own_report(self):  # 13.0-r1-11
+        put(os.path.join(self.scope, "9.1-thing-PLAN.md"),
+            "# P\n\n## Phase 1: Lay | out\n\n### 🔲 CHECKPOINT: one\n**Gate**: A human\n\n"
+            "## Phase 2: Wire\n\n### 🔲 CHECKPOINT: two\n**Gate**: B concurrency\n\n"
+            "## Phase 3: End\n\n### 🔲 CHECKPOINT: end\n**Gate**: C\n")
+
+        def saved(*phase):
+            p = run("phase-report.py", "--scope", self.scope, "--unit", "9.1", "--projects", self.projects, *phase)
+            return p.returncode, p.stdout, p.stderr
+        texts = {}
+        for args, name in ((("--phase", "1"), "9.1-p1"), (("--phase", "2"), "9.1-p2"), ((), "9.1")):
+            code, out, err = saved(*args)
+            self.assertEqual(code, 0, err)
+            texts[name] = out
+        for name, out in texts.items():  # each stays, none overwrites another
+            with open(os.path.join(self.art, f"phase-report-{name}.md"), encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), out)
+        one = self.top(texts["9.1-p1"])
+        self.assertIn("9.1 phase 1 (Lay \\| out) has ended; nothing in it is reviewed or verified yet", one)
+        self.assertIn("**Next:** phase 2 of the same plan — Wire. This phase ends at gate A (human).", one)
+        self.assertNotIn("nothing left in this scope", one)
+        self.assertNotIn("ends at gate", self.top(texts["9.1-p2"]))
+        for n in ("3", "7"):  # the last phase is the unit's own report; no such phase
+            code, out, err = saved("--phase", n)
+            self.assertEqual((code, out), (2, ""), err)
+            self.assertFalse(os.path.exists(os.path.join(self.art, f"phase-report-9.1-p{n}.md")))
+
     def test_last_phase_says_the_scope_is_finished(self):
         self.assertIn("nothing left in this scope", self.top(self.report()))
 

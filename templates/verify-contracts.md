@@ -552,7 +552,8 @@ its evidence. Its `finish-conditions.md` header then names a home, relative to t
 - **One resolver**, `verify_lib.evidence_dir`: the declared directory, else `<scope>/artifacts`.
   `verify-run.py log-path --scope DIR --unit N.P` prints the unit's `--log` from it.
 - **What moves there:** the verdict log, the judge's answers (`verify-<unit>-judge-<run_id>.json`)
-  `verify-<unit>-report.md`, the phase report that quotes it (`phase-report-<unit>.md`) and the
+  `verify-<unit>-report.md`, the phase report that quotes it (`phase-report-<unit>.md`, `phase-report-<unit>-p<N>.md`), the merge log
+  (`merges-<unit>.jsonl`; without a home, a public scope folder gets only its own repo's merges) and the
   feature-map handoff (§8.3). The review log (§6), test plans and
   `closeout-prep.md` stay in the scope folder.
 - **No evidence text in a public file.** A reason, finding, gap, lever, `lever_id` or command output

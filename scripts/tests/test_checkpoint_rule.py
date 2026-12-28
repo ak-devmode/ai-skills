@@ -38,6 +38,26 @@ class CheckpointRule(unittest.TestCase):
     def test_the_unit_closes_once_at_the_last_checkpoint(self):
         self.assertIn("once, at the file's last checkpoint", self.section())
 
+    def test_every_phase_end_saves_a_report(self):  # 13.0-r1-11
+        sec = self.section()
+        self.assertIn("save the phase report", sec)
+        self.assertIn("--unit {N}.{P} --phase <n>`", sec)
+
+    def test_the_gate_is_settled_before_done(self):  # 13.0-r1-09: Done stops the clock
+        text = flat("plan/SKILL.md")
+        sec = text[text.index(" 6.8 Review and verify every unit."):text.index(" 6.9 Decisions go out")]
+        marks = [sec.find(x) for x in ("1. Review", "2. Verify", "3. Merge your own PR", "4. Phase report",
+                                       "5. The Gate of the file's last checkpoint", "6. Mark Done only through")]
+        self.assertNotIn(-1, marks)
+        self.assertEqual(marks, sorted(marks))
+        self.assertIn("A stop at either comes before the plan is marked Done", text)
+
+    def test_no_guide_stops_at_every_checkpoint(self):  # 13.0-r1-10
+        for rel in GUIDES:
+            with self.subTest(rel):
+                self.assertNotRegex(flat(rel), r"(?i)stop(s|ping)? at (a HUMAN task or CHECKPOINT|human checkpoints)"
+                                    r"|when all tasks in the current phase are complete|until a checkpoint, human")
+
     def test_a_save_point_carries_no_gate_in_the_format_guide(self):
         md = flat("markdown-style/SKILL.md")
         sec = md[md.index("8.7.1 "):md.index("### 8.8 ") if "### 8.8 " in md else md.index("8.8.1 ")]

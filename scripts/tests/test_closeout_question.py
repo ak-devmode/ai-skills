@@ -19,6 +19,11 @@ class CloseoutQuestion(unittest.TestCase):
         self.assertNotIn("or the Gate stops it (§11.8.4)", sec)
         self.assertNotIn("record the deferral durably as below, and go on", sec)
 
+    def test_the_clear_check_wants_closeout_only_then(self):  # 13.0-r1-12
+        with open(os.path.join(REPO, "ready-to-clear/SKILL.md"), encoding="utf-8") as fh:
+            text = re.sub(r"[\s*]+", " ", fh.read())
+        self.assertIn("Only when the claim is that the scope, or a standalone plan, is complete", text)
+
 
 if __name__ == "__main__":
     unittest.main()

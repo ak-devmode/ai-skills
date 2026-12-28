@@ -120,7 +120,7 @@ by `test_entrypoint.py`'s compile check.
       `MERGED <owner/repo>#N <sha>` + `EVENT … merged`, or `PACKET <id>` + `NOT MERGED — <why>`, or
       `MERGED-ELSEWHERE <owner/repo>#N <sha>` + `PACKET <id>` (merged, but not at the checked head)
       exit: 0 eligible / merged + event written · 1 refused / not merged · 2 usage · 4 merged, event not written
-      /plan §6.8 step 4 (scope 10 §4.3). Merges only when ALL hold: caller is a driver
+      /plan §6.8 step 3 (scope 10 §4.3). Merges only when ALL hold: caller is a driver
       (packet.py's driver_identity: --driver, and inside herdr only a pane with an open driver
       registration on this host — every other pane is a lane; an unreadable log refuses — `merge` refuses a non-driver before any
       gh call), PR open + not draft, base = `main` for kalpa-docs /
@@ -198,7 +198,7 @@ by `test_entrypoint.py`'s compile check.
       exit: 0 stamped/unchanged · 1 write did not land · 2 usage · 3 no git user.name
     phase-clock.py estimate|start|finish <plan> · wait|resume <plan> [--card ID]
     phase-clock.py finish|show --scope DIR [--unit N.P] [--json] · history [--dry-run]     (all: [--projects DIR])
-      writes <scope>/times.jsonl, never inside ai-skills (public); `history` fills finished past phases once from commits
+      writes <scope>/times.jsonl, only in a private repo (an unknown or public one is refused); `history` fills finished past phases once from commits
       expected = tasks x median hours per task of the last 40 finished phases, nearest half hour; 2 h without history
       exit: 0 ok or nothing to time · 2 usage · 3 not saved / unreadable record
     repo-graph-check.py <scope.md> [--projects DIR]
@@ -221,9 +221,11 @@ by `test_entrypoint.py`'s compile check.
     finish-table.py init --scope DIR --phase N.P[=repo,...]... [--rows F] [--test-plan-owner N.P] [--predates N.P,...] [--evidence PATH]
     finish-table.py add  --scope DIR --rows F --change TEXT [--replace]
       exit: 0 written · 2 usage · 3 refused (exists / missing / would not parse — nothing written)
-    phase-report.py --scope DIR --unit N.P [--projects DIR] [--no-write]
+    phase-report.py --scope DIR --unit N.P [--phase N] [--projects DIR] [--no-write]
       saves phase-report-<unit>.md where the verify report lives (artifacts/, or the private evidence home) and prints it;
-      a missing record says so, never zero. exit: 0 printed · 2 usage (no scope folder) · 3 not saved. Reads artifacts/merges-<unit>.jsonl, which driver-merge.py appends on a merge.
+      --phase: the end of an earlier `## Phase N` of a file with several; saved as phase-report-<unit>-p<N>.md
+      a missing record says so, never zero. exit: 0 printed · 2 usage (no scope folder, or no such earlier phase) · 3 not saved.
+      Reads merges-<unit>.jsonl beside the verify report, which driver-merge.py appends on a merge (never another repo's merge in a public folder).
     dispatch-log.py --scope --task --status {dispatched,done,blocked,failed} --pane [--machine --seat --branch --worktree --tail --log]
     dispatch-log.py --scope --status driver --pane "$HERDR_PANE_ID"   (/plan §5.8.2: the driver registers itself)
     dispatch-log.py --scope --task driver --status done --pane "$HERDR_PANE_ID"   (/plan §11.9: closes it)

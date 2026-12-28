@@ -1,6 +1,6 @@
 ---
 name: scope
-version: 3.17.0
+version: 3.17.1
 effort: xhigh
 description: |
   Task scoping, skill router, and progress tracker. Reads current context (git diff,

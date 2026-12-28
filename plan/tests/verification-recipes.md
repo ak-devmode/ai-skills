@@ -175,7 +175,7 @@ Restore CROSS-REPO.md to its correct state after the test. Re-run /plan to confi
 **Tests:** §5.6.2a self-heal, §5.13 `--repo` bases, §6.8 review + verify + gate. The
 scripts underneath have automated tests (`scripts/tests/test_{finish_table,verdict_gate}.py`).
 This recipe covers what only a `/plan` session can show: that the skill *calls* them in
-the right order and halts where it should.
+the right order and asks nobody to approve the table.
 
 ### Setup
 
@@ -188,9 +188,9 @@ tasks, the pre-5.3 shape, one AI task that commits a file to `svc`), no
 
 ### Action and expected outcome
 
-1. `/plan 9.2` → Phase 0 reaches §5.6.2a. It shows a dry-run table with rows for 9.2
-   only and `**Predates gate:** 9.1`, then **halts once**. Confirm it → the table is
-   written, Revision 1.
+1. `/plan 9.2` → Phase 0 reaches §5.6.2a. It writes the table without a question: rows for
+   9.2 only, `**Predates gate:** 9.1`, Revision 1, `**Approved:** rev 1 — standing policy`.
+   The run goes on.
 2. The ledger phase block carries `- base: 9.2 svc <sha>` (§5.13 `--repo`).
 3. The task commits directly to `main`. At the plan's last CHECKPOINT, `/review` runs on
    `<base>..HEAD` in `svc`, which is non-empty, and the report names that range. It is
@@ -206,7 +206,8 @@ tasks, the pre-5.3 shape, one AI task that commits a file to `svc`), no
 
 ### Pass criteria
 
-- One halt for the table, never a second one in the same session.
+- No question about the table: it is created and approved by standing policy, and the phase
+  report shows its rows.
 - No row owned by 9.1, and 9.1 never verified.
 - Every gate outcome reaches the index through `plans-index.py status`, never a hand edit.
 

@@ -41,6 +41,7 @@ scripts/plans-folder.sh         — plan/scope folder create + related-file swee
 scripts/context-gather.sh       — /scope + /prd Step-0 context (greps the index, skips CLAUDE.md)
 scripts/stamp-executed-by.sh    — /plan §3.1 `Executed by` stamp from git config; starts the phase clock
 scripts/phase-clock.py          — expected / worked / waiting / paused time per phase (`times.jsonl` in the scope folder)
+scripts/phase-report.py         — the report a phase ends with (`--phase N`: an earlier phase of a several-phase plan file)
 scripts/plan-ready.py           — /plan §5.3 may this plan run? the author's push is the go signal
 scripts/repo-graph-check.py     — /plan §5.6.1 Repo Graph freshness gate (exit-coded)
 scripts/ledger-init.sh          — /plan §5.13 closeout-prep.md bootstrap / phase header

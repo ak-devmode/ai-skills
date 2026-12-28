@@ -11,13 +11,17 @@ the driver's merges. Nothing is asked and nothing is decided here: the user read
 after the fact and amends one through `finish-table.py add --replace` (verify-contracts.md
 §3.1.1).
 
-  phase-report.py --scope DIR --unit N.P [--projects DIR] [--no-write]
+  phase-report.py --scope DIR --unit N.P [--phase N] [--projects DIR] [--no-write]
+
+`--phase N` is the end of an earlier `## Phase N` of a plan file with several (/plan §6.5): review
+and verify run once, at the file's end, so that report says they are still to come and is saved
+under its own name, phase-report-<unit>-p<N>.md.
 
 Writes phase-report-<unit>.md where the unit's verify report lives (unless --no-write): the
 scope's artifacts/, or the private evidence home it declares, because the report quotes
 evidence (§7.4). Reads it back and prints the same text. A missing or damaged record is
 reported as such, never as zero.
-Exit: 0 written/printed · 2 usage (no scope folder) · 3 not saved: the report did not read
+Exit: 0 written/printed · 2 usage (no scope folder, no such earlier phase) · 3 not saved: the report did not read
 back, or its evidence home is refused.
 """
 import argparse
@@ -258,6 +262,35 @@ def index_rows(scope):
     return out
 
 
+PHASE = re.compile(r"^## Phase (\d+)\b[ \t:—–-]*(.*)$", re.M)
+
+
+def stop_gate(text):
+    """`. This phase ends at gate A (…)` when the last checkpoint in `text` holds a stopping Gate."""
+    stops = re.findall(r"^\*\*Gate\*\*: *([ADE])\b *(.*)$", text.split("🔲 CHECKPOINT")[-1], re.M)
+    return f". This phase ends at gate {stops[0][0]} ({stops[0][1].strip() or 'see its plan'})" if stops else ""
+
+
+def earlier_phase(scope, unit, n):
+    """(label, next line) of phase `n` of the unit's plan file. Raises unless a later phase follows
+    it: the last one ends the unit, whose report takes no --phase."""
+    names = [f for f in sorted(os.listdir(scope)) if re.match(rf"{re.escape(unit)}-.*PLAN\.md$", f)]
+    if len(names) != 1:
+        raise ValueError(f"{len(names)} plan files for {unit} in {scope}")
+    with open(os.path.join(scope, names[0]), encoding="utf-8") as fh:
+        text = fh.read()
+    heads = list(PHASE.finditer(text))
+    at = [i for i, h in enumerate(heads) if int(h[1]) == n]
+    if len(at) != 1:
+        raise ValueError(f"{names[0]} has {len(at)} headings `## Phase {n}`")
+    if at[0] + 1 == len(heads):
+        raise ValueError(f"{names[0]} has no phase after {n}; report the unit without --phase")
+    this, after = heads[at[0]], heads[at[0] + 1]
+    return (f"phase {n}" + (f" ({cell(this[2])})" if this[2].strip() else ""),
+            f"**Next:** phase {after[1]} of the same plan" + (f" — {cell(after[2])}" if after[2].strip() else "")
+            + stop_gate(text[this.end():after.start()]) + ".")
+
+
 def next_line(scope, unit):
     """The next plan of this scope not marked Done, and the gate this phase ends at if it waits
     for a person, a deploy or a one-way step (/plan §11.8.4)."""
@@ -273,9 +306,7 @@ def next_line(scope, unit):
                            if pending else "nothing left in this scope; it can be closed out")
     if own:
         with open(os.path.join(scope, own), encoding="utf-8") as fh:
-            stops = re.findall(r"^\*\*Gate\*\*: *([ADE])\b *(.*)$", fh.read().split("🔲 CHECKPOINT")[-1], re.M)
-        if stops:
-            line += f". This phase ends at gate {stops[0][0]} ({stops[0][1].strip() or 'see its plan'})"
+            line += stop_gate(fh.read())
     return line + "."
 
 
@@ -286,7 +317,7 @@ def folded(title, *sections):
     return out + ["</details>", ""]
 
 
-def render(scope, unit, projects):
+def render(scope, unit, projects, phase=None):
     gate = read_gate(scope, unit, projects)
     verify, path, problem = verify_text(scope, unit, projects)
     logs = review_logs(scope, unit)
@@ -296,8 +327,18 @@ def render(scope, unit, projects):
     except vl.ContractError as e:
         merges, merge_problem = None, f"Merge log not read: {cell(str(e).splitlines()[0])}"
     rows = rows_section(scope, unit)
-    lines = [f"# Phase report — {unit}", "", outcome(unit, gate, logs, merges), "", "**Not covered:**", "",
-             *gaps(gate, logs, verify, problem, rows, merge_problem), "", next_line(scope, unit), "",
+    head = [f"# Phase report — {unit}", "", outcome(unit, gate, logs, merges), "", "**Not covered:**", "",
+            *gaps(gate, logs, verify, problem, rows, merge_problem), "", next_line(scope, unit), ""]
+    if phase is not None:
+        label, after = earlier_phase(scope, unit, phase)
+        head = [f"# Phase report — {unit}, {label}", "",
+                f"**Outcome:** {unit} {label} has ended; nothing in it is reviewed or verified yet.", "",
+                "**Not covered:**", "",
+                f"- Review and verify: both run once for {unit}, at the end of its last phase",
+                *[f"- {name}: {why}" for name, _, why in logs if why and not why.startswith("No ")],
+                *([f"- {merge_problem}"] if merge_problem and not merge_problem.startswith("No ") else []),
+                "", after, ""]
+    lines = [*head,
              *folded("1. Checks", rows, gate_section(gate), verify_section(verify, path, problem)),
              *folded("2. Review", review_section(logs)),
              *folded("3. Decided without you", rejections_section(logs), decisions_section(scope, unit, logs),
@@ -310,6 +351,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--scope", required=True)
     ap.add_argument("--unit", required=True)
+    ap.add_argument("--phase", type=int)
     ap.add_argument("--projects", default=vl.PROJECTS)
     ap.add_argument("--no-write", action="store_true")
     a = ap.parse_args(argv)
@@ -317,12 +359,17 @@ def main(argv=None):
     if not os.path.isdir(scope):
         print(f"phase-report: no scope folder {scope}", file=sys.stderr)
         return 2
-    text = render(scope, a.unit, a.projects)
+    try:
+        text = render(scope, a.unit, a.projects, a.phase)
+    except ValueError as e:  # earlier_phase's; a ContractError is handled where it is raised
+        print(f"phase-report: {e}", file=sys.stderr)
+        return 2
     sys.stdout.write(text)
     if a.no_write:
         return 0
     try:
-        path = vl.evidence_file(scope, f"phase-report-{a.unit}.md", a.projects)
+        name = a.unit if a.phase is None else f"{a.unit}-p{a.phase}"
+        path = vl.evidence_file(scope, f"phase-report-{name}.md", a.projects)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)

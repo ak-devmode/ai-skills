@@ -11,8 +11,9 @@ takes the judge's verdict) and appends ONE `final` line for the whole run, so a 
 final entirely or not at all. Every append is read back before the script reports
 success. Class-A evidence is refused into a public or non-git destination (§7).
 Each repo's rows run at the head the unit was reviewed at — the latest `review` record's
-range end, or an explicit `--range` end — in a throwaway detached worktree when the
-checkout has moved on (§4.3a), so a later commit on the trunk is never the evidence.
+range end, or an explicit `--range` end — in a throwaway detached worktree (§4.3a), so neither a
+later commit on the trunk nor an uncommitted edit is ever the evidence. A long row that does not
+need this machine runs through `heavy.py`'s queue (§4.3b).
 
 Usage:
   verify-run.py run      --table FILE --log FILE [--owner UNIT] [--projects DIR] [--range REPO=BASE..REV ...]
@@ -39,11 +40,13 @@ import os
 import re
 import secrets
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import heavy  # noqa: E402
 import verify_lib as vl  # noqa: E402
 
 DOCS = f"{vl.CONTRACT} §4"
@@ -140,6 +143,11 @@ def deployed_version(stdout):
     return str(v) if v else None
 
 
+def evidence_of(out):
+    return {"output_sha256": hashlib.sha256(out.encode()).hexdigest(),
+            "output_tail": "\n".join(out.splitlines()[-TAIL_LINES:])[-TAIL_CHARS:]}
+
+
 def decode(b):
     return b.decode("utf-8", "replace") if isinstance(b, bytes) else (b or "")
 
@@ -175,20 +183,34 @@ UNSUPPORTED = (("yarn.lock", "node_modules"), ("bun.lock", "node_modules"), ("bu
 INSTALL_TIMEOUT = 900
 
 
+UNPINNED = "unpinned: no review record names this repo; run at the checkout's HEAD"
+
+
+def at_head(pin):
+    return f"at pinned head {pin['sha'][:10]}" if pin["sha"] else "at the checkout's HEAD"
+
+
 class Pins:
-    """Where each repo's rows run (§4.3a). A repo whose checkout HEAD is the unit's head runs
-    in place; any other gets one detached worktree at that head, shared by every row pinned
-    there and removed by close(). No head at all runs in place, marked unpinned; a head that
-    cannot be checked out blocks the row rather than run it on other code. Deps are installed
+    """Where each repo's rows run (§4.3a): one detached worktree at the unit's head (the checkout's
+    HEAD, marked unpinned, when no head is known), shared by the run's rows there and removed by
+    close(). Only a class A row runs in place, and only in a checkout at that head with no
+    uncommitted change: it checks a product env and may need ignored files such as logins. A head
+    that cannot be checked out blocks the row rather than run it on other code. Deps are installed
     in the worktree only for a directory a row runs under, once per run."""
 
     def __init__(self):
         self.made, self.trees, self.installed = {}, [], {}
 
-    def resolve(self, repo_path, want, source):
+    def resolve(self, repo_path, want, source, in_place=False):
         """(path to run in, pin record, block reason or None)."""
+        now_sha = git(repo_path, "rev-parse", "HEAD")[1]
+        head = git(repo_path, "rev-parse", "--verify", "-q", f"{want or 'HEAD'}^{{commit}}")[1]
+        if in_place and head and head == now_sha and git(repo_path, "status", "--porcelain") == (0, ""):
+            source = f"{source} (checkout already at it)" if want else UNPINNED
+            return repo_path, {"sha": want and head, "source": source}, None
         if not want:
-            return repo_path, {"sha": None, "source": "unpinned: no review record names this repo"}, None
+            path, pin, block = self.resolve(repo_path, now_sha, "HEAD") if now_sha else (repo_path, {}, None)
+            return path, {**pin, "sha": None, "source": UNPINNED}, block
         key = (repo_path, want)
         if key not in self.made:
             self.made[key] = self._resolve(repo_path, want, source)
@@ -204,14 +226,11 @@ class Pins:
             return repo_path, pin, f"not executable: provisioning a worktree at {want[:10]} failed ({exc})"
 
     def _provision(self, repo_path, want, source):
-        rc, now_sha = git(repo_path, "rev-parse", "HEAD")
         ok, full = git(repo_path, "rev-parse", "--verify", "-q", f"{want}^{{commit}}")
-        if rc != 0 or ok != 0:
+        if ok != 0:
             pin = {"sha": None, "source": f"{source} head {want[:10]} is not in this clone"}
             return repo_path, pin, (f"not executable: {source} head {want[:10]} is not in this clone — "
                                     f"fetch it, then re-run")
-        if full == now_sha:
-            return repo_path, {"sha": full, "source": f"{source} (checkout already at it)"}, None
         wt = tempfile.mkdtemp(prefix="verify-pin-")
         rc, err = git(repo_path, "worktree", "add", "--detach", "-q", wt, full)
         if rc != 0:
@@ -221,11 +240,11 @@ class Pins:
         self.trees.append((repo_path, wt))  # removed by close() whatever happens next
         return wt, {"sha": full, "source": f"{source} (detached worktree)", "repo_path": repo_path}, None
 
-    def deps(self, pin, wt, cwd, env, overlay):
-        """Install the deps a row at `cwd` uses, with the row's env: at the nearest directory from
-        cwd up to the worktree root holding a lockfile the pin tracks whose checkout has that dep
-        dir installed (a project run with deps there), every dep kind found there — node and
-        Python side by side. Returns a block reason, or None. Once per directory, kind and env."""
+    def needs(self, pin, wt, cwd):
+        """(directory, {dep dir: install command}, block reason or None) for a row at `cwd`: the nearest
+        directory from cwd up to the worktree root holding a lockfile the pin tracks whose checkout has
+        that dep dir installed (a project run with deps there), every dep kind found there — node and
+        Python side by side."""
         repo_path = pin["repo_path"]
         d = cwd
         while True:
@@ -239,25 +258,29 @@ class Pins:
                     found[dep] = cmd
             for lock, dep in UNSUPPORTED:
                 if dep not in found and used(lock, dep):
-                    return f"not executable at pinned head {pin['sha'][:10]}: no installer for {rel or '.'}/{lock}"
-            if found:
-                want = tuple(sorted(overlay.items()))
-                for dep, cmd in found.items():
-                    # one physical dir per kind: remember the env it now holds, and reinstall
-                    # whenever a row wants another — a cache per env would reuse a dir a later
-                    # install overwrote (review r4-01)
-                    key = (wt, rel, dep)
-                    if self.installed.get(key, (None,))[0] != want:
-                        self.installed[key] = (want, self._install(cmd, d, rel, pin, env))
-                    if self.installed[key][1]:
-                        return self.installed[key][1]
-                return None
-            if os.path.normpath(d) == os.path.normpath(wt) or not d.startswith(wt):
-                return None
+                    return d, {}, f"not executable {at_head(pin)}: no installer for {rel or '.'}/{lock}"
+            if found or os.path.normpath(d) == os.path.normpath(wt) or not d.startswith(wt):
+                return d, found, None
             d = os.path.dirname(d)
 
+    def deps(self, pin, wt, cwd, env, overlay):
+        """Install what `needs` names, with the row's env. Returns a block reason, or None. Once per
+        directory, kind and env."""
+        d, found, block = self.needs(pin, wt, cwd)
+        rel = os.path.relpath(d, wt)
+        want = tuple(sorted(overlay.items()))
+        for dep, cmd in found.items():
+            # one physical dir per kind: remember the env it now holds, and reinstall
+            # whenever a row wants another — a cache per env would reuse a dir a later
+            # install overwrote (review r4-01)
+            key = (wt, rel, dep)
+            if self.installed.get(key, (None,))[0] != want:
+                self.installed[key] = (want, self._install(cmd, d, rel, pin, env))
+            block = block or self.installed[key][1]
+        return block
+
     def _install(self, cmd, d, rel, pin, env):
-        where = f"{rel or '.'} at pinned head {pin['sha'][:10]}"
+        where = f"{rel} {at_head(pin)}"
         try:
             p = subprocess.run(cmd, cwd=d, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                timeout=INSTALL_TIMEOUT)
@@ -266,7 +289,7 @@ class Pins:
         if p.returncode != 0:
             tail = " / ".join((p.stdout or "").strip().splitlines()[-3:])[-400:]
             return f"not executable: `{' '.join(cmd)}` in {where} exited {p.returncode} ({tail})"
-        pin.setdefault("installed", []).append(f"{rel or '.'}: {' '.join(cmd[:2])}")
+        pin.setdefault("installed", []).append(f"{rel}: {' '.join(cmd[:2])}")
         return None
 
     def close(self):
@@ -277,6 +300,51 @@ class Pins:
                       f"git -C {repo_path} worktree remove --force {wt}", file=sys.stderr)
 
 
+# ---------- §4.3b the queue ------------------------------------------------------------
+
+# What only this machine has: its home folders, its own servers, its logins. A row the pattern
+# misses says so itself, with VERIFY_HERE=1 in its env cell.
+THIS_MACHINE = re.compile(r"~/|\$\{?HOME\b|/Users/|/home/|\blocalhost\b|127\.0\.0\.1|\b(aws|ssh|gh|herdr)\s")
+
+
+def queued(row):
+    """Whether a row goes through the queue: long enough to be worth a slot, and able to run elsewhere."""
+    text = " ".join([row["check"], *row["env"].values()])
+    return (row["class"] == "B" and row["timeout"] > vl.DEFAULT_TIMEOUT and "VERIFY_HERE" not in row["env"]
+            and not THIS_MACHINE.search(text) and os.path.exists(heavy.CONFIG) and not os.environ.get("HEAVY_JOB"))
+
+
+def through_queue(row, cwd, install):
+    """Run a row with heavy.py: the fields of its record. The job's own record decides, not the exit
+    code: a queue failure is never the row's result."""
+    prep = "".join(f"(cd {shlex.quote(d)} && {shlex.join(cmd)}) || {{ echo 'verify: the install failed'; exit 126; }}\n"
+                   for d, cmd in install)
+    limit = row["timeout"] + (INSTALL_TIMEOUT if install else 0)
+    argv = [sys.executable, os.path.abspath(heavy.__file__)]
+    with tempfile.TemporaryFile() as captured:
+        p = subprocess.Popen([*argv, "--history", "--timeout", str(-(-limit // 60)), "--", "env",
+                              *(f"{k}={v}" for k, v in row["env"].items()), "bash", "-o", "pipefail", "-c", prep + row["check"]],
+                             cwd=cwd, stdout=captured, stderr=subprocess.PIPE, text=True)
+        said = []
+        for line in p.stderr:                                          # heavy's own lines: the command's are in stdout
+            said.append(line.strip())
+            print(line, end="", file=sys.stderr)
+        p.wait()
+        captured.seek(0)
+        out = decode(captured.read())
+    jid = next((m[1] for m in (re.match(r"heavy: job (\w+) on ", x) for x in said) if m), None)
+    got = subprocess.run([*argv, "result", jid, "--json"], capture_output=True, text=True) if jid else None
+    try:
+        job = json.loads(got.stdout) if got and got.returncode == 0 else {}
+    except ValueError:
+        job = {}
+    rec = {"machine": job.get("machine"), "job": jid, "duration_s": round(job.get("run_s") or 0, 3), "output": out}
+    if job.get("state") == "done":
+        result, reason = result_for(job["code"])
+        return {**rec, "code": job["code"], "result": result, "reason": reason}
+    why = job.get("reason") or (said[-1] if said else f"heavy.py exited {p.returncode}")
+    return {**rec, "code": None, "result": "inconclusive",
+            "reason": why if why.startswith("timed out") else f"the queue failed, not the check: {why}"}
 
 
 def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None, head=(None, None)):
@@ -290,20 +358,26 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
            "check_id": row["check_id"], "deliverable": row["deliverable"], "class": row["class"],
            "rung_required": row["rung"], "rung_reached": 0, "table_rev": rev, "repo": row["repo"],
            "unreachable_ok": row["unreachable_ok"], "pin": None, "ran_at": None,
-           "dir": row["dir"], "env": row["env"], "sha": None, "dirty": None,
+           "dir": row["dir"], "env": row["env"], "sha": None, "dirty": None, "machine": None, "job": None,
            "deployed_version": None, "command": row["check"], "exit_code": None,
            "duration_s": 0, "output_sha256": None, "output_tail": None}
     repo_path = vl.repo_root(projects, row["repo"], scope)
     blocked, pin = None, None
+    away = not row["is_judge"] and queued(row)
+    install = []
     if pins and not row["is_judge"] and os.path.isdir(repo_path):
-        run_path, pin, blocked = pins.resolve(repo_path, *head)
+        run_path, pin, blocked = pins.resolve(repo_path, *head, in_place=row["class"] == "A")
     else:
         run_path = repo_path
     cwd = os.path.normpath(os.path.join(run_path, row["dir"]))
     rec["cwd"] = cwd
     if pin and pin.get("repo_path") and not blocked and os.path.isdir(cwd):
         # deps installed at the pin with the row's env, before dirty is read
-        blocked = pins.deps(pin, run_path, cwd, dict(os.environ, **row["env"]), row["env"])
+        if away:
+            d, found, blocked = pins.needs(pin, run_path, cwd)
+            install = [(os.path.relpath(d, cwd), cmd) for cmd in found.values()]
+        else:
+            blocked = pins.deps(pin, run_path, cwd, dict(os.environ, **row["env"]), row["env"])
     if pin:
         rec["pin"] = {k: (list(v) if isinstance(v, list) else v) for k, v in pin.items() if k != "repo_path"}
     rc, sha = git(run_path, "rev-parse", "HEAD") if os.path.isdir(run_path) else (1, "")
@@ -332,7 +406,15 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
                    reason=f"not executable: {'repo' if rc != 0 else 'dir'} missing or not a git repo ({cwd})")
         return rec
     env = dict(os.environ, **row["env"])
+    rec["machine"] = socket.gethostname().split(".")[0].lower()
     rec["ran_at"] = sha  # the code this row's command executed against; the judge reads up to it (§4.3a)
+    if away:
+        ran = through_queue(row, cwd, install)
+        out = ran.pop("output")
+        code = rec["exit_code"] = ran.pop("code")
+        rec.update(ran, rung_reached=0 if code is None else 4)
+        rec.update(evidence_of(out))
+        return rec
     t0 = datetime.datetime.now()
     stdout = ""
     # A class B row's output is kept as it was written, stderr interleaved with stdout, so the
@@ -354,8 +436,7 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
         out, code, result, reason = "", None, "inconclusive", f"not executable: {exc}"
     rec["duration_s"] = round((datetime.datetime.now() - t0).total_seconds(), 3)
     rec["exit_code"] = code
-    rec["output_sha256"] = hashlib.sha256(out.encode()).hexdigest()
-    rec["output_tail"] = "\n".join(out.splitlines()[-TAIL_LINES:])[-TAIL_CHARS:]
+    rec.update(evidence_of(out))
     if code is not None:
         rec["rung_reached"] = 5 if row["class"] == "A" else 4
     if row["class"] == "A":
@@ -455,7 +536,7 @@ def cmd_run(a):
     for r in recs:
         pin = r.get("pin") or {}
         at = f"  @ {pin['sha'][:10]} — {pin['source']}" if pin.get("sha") else (f"  · {pin['source']}" if pin else "")
-        print(f"{r['result']:<21} {r['check_id']}  ({r['reason']}){at}")
+        print(f"{r['result']:<21} {r['check_id']}  ({r['reason']}){at}" + (f"  on {r['machine']}" if r["job"] else ""))
         if r["command"] != "judge" and r["result"] != "pass":
             failed = True
             cause = "environment" if r["result"] in ("inconclusive", "verified-unreachable") else "code"

@@ -178,7 +178,7 @@ the ledger records one for the row's repo, `VERIFY_BASE`, which the runner expor
 static command can name the unit's range, e.g. `--range $VERIFY_BASE..HEAD`) · `cwd` (resolved) · `sha`
 (HEAD of the checkout the row ran in) · `dirty` (bool; `null` when git cannot tell) · `pin`
 (§4.3a; `null` on a judge row) · `ran_at` (the SHA the command executed against; `null` when it
-was not run) ·
+was not run) · `machine` · `job` (§4.3b) ·
 `deployed_version` (class A: what the env reported;
 else `null`) · `command` · `exit_code` (`null` if not run) · `duration_s` · `output_sha256` ·
 `output_tail` (last 40 lines, at most 4000 chars — the evidence the judge reads) · `result` ·
@@ -191,12 +191,13 @@ later SHAs). Per row, the runner takes its own unit's head for the row's repo
 (`verify_lib.unit_heads`): the end of an explicit `--range REPO=BASE..REV`, else the range
 end of the latest `review` record naming that repo in `artifacts/review-<unit>.jsonl`. A run
 with no `--owner` spans units, so heads and ledger bases are resolved per row's unit. Then:
-- the checkout's HEAD is that head → the row runs in place, dirty tree and all (§5.2's
-  pre-PR case is unchanged);
-- the checkout has moved → the row runs in a detached worktree at the head, shared by the
-  run's rows pinned there and removed after the run (a removal git refuses is a `[WARN]`
-  naming the path); `sha` is the head and `dirty` is read before each row like anywhere else;
-- no review record names the repo → the row runs in place, and `pin` says it is unpinned;
+- the row runs in a detached worktree at the head, never in the checkout (scope 12.4: a checkout
+  at the head once ran with its uncommitted edits, so a row could pass on code nobody committed).
+  The worktree is shared by the run's rows at that head and removed after the run (a removal git
+  refuses is a `[WARN]` naming the path); `sha` is the head and `dirty` is read before each row;
+- a class A row runs in place when the checkout is at the head and has no uncommitted change: it
+  checks a product env and may need ignored files such as logins. Otherwise it gets the worktree too;
+- no review record names the repo → the same, at the checkout's HEAD, and `pin` says it is unpinned;
 - a lane's review (§6.6) names the repo and no `--range` does → nothing runs (exit 3): a lane's head
   holds that lane only, and the phase's own review may predate it. `judge.py prepare` refuses a
   judge-only repo the same way;
@@ -228,6 +229,18 @@ A pinned worktree is gone after the run: a row whose evidence is a file it write
 outside the repo. Every failed row's §10 `next` line is this run's own invocation — its table,
 log, `--owner` filter and `--range`s — with the row's repo's range ending at its pin, so a retry
 rebuilds env, pipefail, deps and worktree, and runs the same code.
+
+4.3b **Long rows go through the queue** (scope 12.4). A class B row whose `timeout` is more than the
+default 120 s runs through `heavy.py --history` from that worktree, on whichever machine the queue
+picks: Linux is the result that counts. Everything else runs here: a shorter row is not worth a slot;
+a command or env naming what only this machine has (`~/`, `$HOME`, `/Users/`, `/home/`, `localhost`,
+`127.0.0.1`, `aws`, `ssh`, `gh`, `herdr`) stays; so does a row with `VERIFY_HERE=1` in its `env`,
+for a need the command does not show. No heavy config on this machine: every row runs here.
+- `machine` names where a row ran (`null` if it did not), `job` the queue's id for it (`null` here).
+- The deps §4.3a would install are installed inside the job; its limit is the row's `timeout` plus
+  900 s when there are any, rounded up to a minute. Time in the queue does not count.
+- The job's own record decides, not `heavy.py`'s exit code. A job that did not finish (queue failure,
+  cancelled, time limit) is `inconclusive` with the reason, never a pass or a fail.
 
 4.4 **`judged`** — one record per check the judge assessed: `check_id` · `judge` (§4.6) ·
 `verdict` (`pass | fail | inconclusive`) · `rung_reached` · `reason`.

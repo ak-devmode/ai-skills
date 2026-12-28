@@ -1,6 +1,6 @@
 ---
 name: verify
-version: 0.11.3
+version: 0.12.0
 description: |
   Independent verification of a unit of scoped work. A deterministic runner executes
   every finish-condition row the unit owns and records evidence; a judge from the
@@ -107,8 +107,9 @@ with §3.5.1.
 — note the `run_id:` it prints. A non-zero exit here is information, not a stop: the
 failed rows are recorded as evidence. Exit 3 (malformed table) or a class-A placement
 refusal *is* a stop — report it with its message. Each repo's rows run at the head the unit
-was reviewed at, in a throwaway worktree when the checkout has moved on; `--range
-REPO=BASE..REV` names another (`verify-contracts.md` §4.3a). Never pin one by hand.
+was reviewed at, in a throwaway worktree, so uncommitted edits are never tested; `--range
+REPO=BASE..REV` names another (`verify-contracts.md` §4.3a). Never pin one by hand. Long rows go
+through the `heavy` queue (§4.3b there) and may wait for a slot: run this step in the background.
 
 3.2 **Render the judge prompt.** `$V/judge.py prepare --scope $SCOPE --unit $UNIT
 --run-id $RUN [--range …] [--lean]` → prints `prompt:` and `schema:` paths and an `effort:` line

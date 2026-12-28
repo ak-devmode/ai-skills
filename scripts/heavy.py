@@ -1000,10 +1000,10 @@ def again(do, what, seconds=90):
 
 
 def left_behind(top):
-    """What the job will not have: secret-looking files, and ignored files that a tracked file names."""
-    out = [f"{f} (looks secret)" for f in secrets_in(top)]
-    ignored = [f for f in (git(top, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory") or "").split("\0")
-               if f and not f.endswith("/")]
+    """What the job will not have: secret-looking files, ignored or not, and ignored files that a tracked file names."""
+    ignored = [f for f in (git(top, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory") or "").split("\0") if f]
+    out = [f"{f} (looks secret)" for f in secrets_in(top) + [f for f in ignored if is_secret(f)]]
+    ignored = [f for f in ignored if not f.endswith("/") and not is_secret(f)]
     names = sorted({os.path.basename(f) for f in ignored})[:200]
     if names:
         seen = git(top, "grep", "-hoFI", *(x for n in names for x in ("-e", n)), "--", ".", ":!*.gitignore", check=False) or ""

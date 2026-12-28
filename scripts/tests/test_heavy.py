@@ -4,6 +4,7 @@ Approach: _heavy.py's fake second machine. Each row of the design's failure tabl
 is forced here; containers and the real memory limit are in test_heavy_services.py.
 """
 
+import fcntl
 import http.server
 import json
 import os
@@ -48,6 +49,11 @@ class Run(Case):
         self.assertIn(".env (looks secret)", err)
         self.assertIn("conf.local (ignored", err)
         self.assertNotIn("quiet.local", err)
+        self.put(".gitignore", "junk/\n*.local\n.env\nsecrets/\n"), self.put("secrets/k", "x")      # ignored, and no tracked file names them
+        _, out, err = self.run_("--", "ls -a")
+        self.assertNotIn(".env", out)
+        self.assertIn(".env (looks secret)", err)
+        self.assertIn("secrets/ (looks secret)", err)
 
     def test_bring_and_history(self):
         code, out, err = self.run_("--bring", "out", "--bring", "nope", "--", "git log --oneline | wc -l; mkdir -p out/d; echo r > out/d/f")
@@ -214,16 +220,36 @@ class Queue(Case):
         self.assertEqual(a.returncode, 75)
         self.assertIn("THE QUEUE FAILED, this is not a test result", err)
         self.assertEqual(subprocess.run(["pgrep", "-g", str(self.pid(self.box + "/state", first, "exec.lock"))], capture_output=True).stdout, b"")
-        # starting: the flag is there before the supervisor gets to it
-        c = self.start("--", "echo late")
-        jid = self.until(lambda: self.records()[2:] and self.records()[2]["id"])
-        self.put(f"{self.box}/state/jobs/{jid}/cancel", "")
-        c.communicate()
-        ended = self.state(2, "stopped", "done")
-        self.assertIn("done" if ended["code"] == 0 else "stopped", self.run_("cancel", jid)[1])
-        self.assertEqual(self.records()[2], ended, "a finished job never changes")
+        # starting: the job's files are held back until the cancel is in
+        self.put(self.t + "/bin/git", f"""#!/bin/sh
+case " $* " in *" checkout -q -f "*|*" worktree add "*) while [ ! -e {self.t}/files ]; do sleep 0.05; done;; esac
+exec {shutil.which("git")} "$@"
+""")
+        os.chmod(self.t + "/bin/git", 0o755)
+        c = self.start("--", f"touch {self.t}/ran")
+        jid = self.state(2, "starting")["id"]
+        flag = f"{self.box}/state/jobs/{jid}/cancel"
+        d = self.start("cancel", jid)
+        self.until(lambda: os.path.exists(flag))
+        self.assertEqual(self.records()[2]["state"], "starting")
+        self.put(self.t + "/files", "")
+        self.assertIn("stopped: cancelled", d.communicate()[0])
+        self.assertEqual((c.communicate()[0], c.returncode, os.path.exists(self.t + "/ran")), ("", 75, False))
+        # finishing: the command has ended, its supervisor cannot record that before the cancel is in
+        e = self.start("--", self.WAIT + "echo made it; exit 4")
+        jid = self.running(3)["id"]
+        with open(self.box + "/state/lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.go()
+            self.until(lambda: os.path.exists(f"{self.box}/state/jobs/{jid}/rc.json"))
+            self.put(f"{self.box}/state/jobs/{jid}/cancel", "")        # the command itself would wait for the lock
+            self.assertEqual(self.records()[3]["state"], "running")
+        self.assertEqual((e.communicate()[0], e.returncode), ("made it\n", 4))
+        ended = self.state(3, "done")
+        self.run_("cancel", jid)
+        self.assertEqual(self.records()[3], ended, "a finished job never changes")
         self.assertEqual(self.run_("--", "echo free")[1], "free\n")
-        self.assertEqual(len(self.text(self.box + "/state/log.jsonl").splitlines()), 4, "each job ended once")
+        self.assertEqual(len(self.text(self.box + "/state/log.jsonl").splitlines()), 5, "each job ended once")
 
     def test_timeout(self):
         self.put(self.t + "/heavy.toml", self.text(self.t + "/heavy.toml").replace("timeout_min = 5", "timeout_min = 0"))

@@ -54,20 +54,26 @@ class Unclear(Stop):
 
 def marks(env=None):
     env = os.environ if env is None else env
-    return (any(env.get(k) for k in ("HERDR_ENV", "HERDR_PANE_ID", "HERDR_WORKSPACE_ID")), bool(env.get("HC_TERMINAL_ID")))
+    has = lambda *keys: any((env.get(k) or "").strip() for k in keys)
+    return has("HERDR_ENV", "HERDR_PANE_ID", "HERDR_WORKSPACE_ID"), has("HC_TERMINAL_ID")
+
+
+def clash(env=None):
+    """Why this session cannot say which Herdr it is in, "" when it can. One rule for every script: with the marks of
+    both programs nothing is chosen, because either could be left over from the terminal this one was started in."""
+    return "this session has the marks of both the Herdr app (HC_TERMINAL_ID) and the terminal version (HERDR_*)" if marks(env) == (True, True) else ""
 
 
 def pick(env=None):
     tui, app = marks(env)
     if tui == app:
-        raise Unclear("this session has the marks of both the Herdr app (HC_TERMINAL_ID) and the terminal version (HERDR_*)" if app else
-                      "neither HC_TERMINAL_ID (the Herdr app) nor HERDR_PANE_ID (the terminal version) is set")
+        raise Unclear(clash(env) or "neither HC_TERMINAL_ID (the Herdr app) nor HERDR_PANE_ID (the terminal version) is set")
     return "app" if app else "tui"
 
 
 def pick_or_terminal(env=None):
-    """For scripts older than the app: the terminal version unless the environment clearly says app."""
-    return "app" if marks(env) == (False, True) else "tui"
+    """For scripts older than the app: the terminal version when neither program is named. Both is still Unclear."""
+    return "tui" if marks(env) == (False, False) else pick(env)
 
 
 def use(kind, machine=None, run=None):
@@ -110,6 +116,7 @@ def run_json(cmd, timeout=60):
     return d.get("result", d) if isinstance(d, dict) else d
 
 
+FOLDER_WAIT = 15        # seconds a shell gets to report that it is in its folder
 QUESTION = re.compile(r"enter to confirm|esc to (exit|cancel)|then enter", re.I)
 READY = re.compile(r"^\s*(?:│\s*)?❯(?!\s*(No|Yes|Exit|\d+\.)\b)", re.M)
 
@@ -136,8 +143,18 @@ def agent_name(label):
     return (n if n[0].isalpha() else "d-" + n) + "-" + secrets.token_hex(2)
 
 
+def folder_word(folder):
+    """The folder as a shell word; a leading ~ stays the other machine's home."""
+    head, _, rest = folder.partition("/")
+    return "~" + ("/" + shlex.quote(rest) if rest else "") if head == "~" else shlex.quote(folder)
+
+
 class Ui:
-    """What both programs do the same way."""
+    """What both programs do the same way.
+
+    Whatever types into, renames or closes a terminal first asks the program for it with get(), which refuses unless the
+    answer is the very terminal named: both programs also accept other words (a name, an old id) and act on whatever has them.
+    """
 
     def __init__(self, machine=None, run=None):
         self.m, self.run = machine, run or sh
@@ -163,16 +180,27 @@ class Ui:
             time.sleep(poll)
 
     def reply(self, lane, text):
-        """Deliver an answer to a card, only to the terminal that asked."""
+        """Deliver an answer to a card: only to the terminal that asked, and only to an agent at its input line.
+        Anywhere else the text would be run by a shell or answer some other question."""
         tag = LANE_TAG.match(text)
         if not tag:
             raise Stop("reply refused: it does not open with a lane tag [lane <machine>/<workspace>/<agent> <packet-id>]")
-        host, _, agent = tag.groups()
-        there, _, own = lane.rpartition("/")
-        there = (there or self.m or this_machine()).split(".")[0].lower()
-        if (host.split(".")[0].lower(), agent) != (there, own):
-            raise Stop(f"reply refused: the card is from {agent} on {host}, not {own} on {there}")
-        self.send(lane, text)
+        host, space, agent = tag.groups()
+        w = self.who(lane)
+        if host.split(".")[0].lower() != w["host"] or agent not in w["names"] or w["space"] not in (None, space):
+            raise Stop(f"reply refused: the card is from {agent} in {space} on {host}, not {' or '.join(w['names'])}"
+                       + (f" in {w['space']}" if w["space"] else "") + f" on {w['host']}")
+        why = ""
+        if not w["agent"]:
+            why = "no agent runs there"
+        elif w["state"] not in ("idle", "done", "working"):
+            why = f"its agent is {w['state']}"
+        elif w["agent"] == "claude":
+            seen = self.screen(lane)
+            why = "Claude is asking something" if QUESTION.search(seen) else "" if READY.search(seen) else "Claude's input line is not on its screen"
+        if why:
+            raise Stop(f"reply refused: {lane} is not at its input line ({why}); the answer was not sent")
+        self.tell(lane, text)
 
 
 class Tui(Ui):
@@ -202,7 +230,17 @@ class Tui(Ui):
         return out
 
     def get(self, lane):
-        return run_json(self.h + ["pane", "get", lane])["pane"]
+        p = run_json(self.h + ["pane", "get", lane]).get("pane") or {}
+        if p.get("pane_id") != lane:
+            raise Stop(f"{lane} is not that pane's own id: the terminal version answers with {p.get('pane_id') or 'nothing'}")
+        return p
+
+    def who(self, lane):
+        """Whose cards this pane answers, and what runs in it. A card names its agent by pane id, or by the agent's own name."""
+        p = self.get(lane)
+        name = run_json(self.h + ["agent", "get", lane]).get("agent", {}).get("name") if p.get("agent") else None
+        return {"host": (self.m or this_machine()).split(".")[0].lower(), "space": p["workspace_id"], "names": [lane] + [name] * bool(name),
+                "agent": p.get("agent"), "state": p.get("agent_status") or "unknown"}
 
     def status(self, lane):
         """idle, working, blocked, done or unknown; "unreachable" when the program gives no answer."""
@@ -233,14 +271,13 @@ class Tui(Ui):
                 raise Stop(f"no lane slot: {err.strip()[:300]}")
             pane = out.split()[0]
         else:
+            self.empty(pane)
             self.name(pane, name)
-        go = f"cd {shlex.quote(cwd)}"
         if argv[0] != "claude":
-            rc, out, err = self.type(pane, f"{go} && {shlex.join(argv)}")
+            rc, out, err = self.type(pane, f"cd {folder_word(cwd)} && {shlex.join(argv)}")
         else:
-            rc, out, err = self.type(pane, go)
-            err = err if rc else self.start_in(pane, name, argv[1:])
-            rc = rc or bool(err)
+            out, err = "", self.start_in(pane, name, argv[1:], cwd)
+            rc = bool(err)
         if rc:
             raise Stop(f"{pane} is open but {argv[0]} is not ready: {(err or out).strip()[:200]}")
         return pane
@@ -273,15 +310,23 @@ class Tui(Ui):
         return me, [r for r in rows if r["ws"] == me["ws"] and r is not me]
 
     def close_space(self, ws):
-        subprocess.run(self.h + ["workspace", "close", ws], capture_output=True)
+        """Close it, or raise. One that is already gone is closed."""
+        rows = run_json(self.h + ["workspace", "list"]).get("workspaces")
+        if rows is None:
+            raise Stop(f"cannot tell whether workspace {ws} is still open")
+        if ws in [w["workspace_id"] for w in rows]:
+            run_json(self.h + ["workspace", "close", ws])
 
     def tell(self, pane, text):
+        """Say it to the agent there; never to a shell."""
+        if not self.get(pane).get("agent"):
+            raise Stop(f"no agent runs in {pane}; nothing was sent")
         run_json(self.h + ["agent", "prompt", pane, text])
 
     def open_driver(self, d, folder):
         r = run_json(self.h + ["workspace", "create", "--cwd", folder, "--label", d["space"], "--no-focus"])
+        d["ws"] = r["workspace"]["workspace_id"]      # first: whoever cleans up after a failure below needs it
         pane = r["root_pane"]["pane_id"]
-        d["ws"] = r["workspace"]["workspace_id"]
         run_json(self.h + ["tab", "rename", r["tab"]["tab_id"], d["tab"] or "1"])
         run_json(self.h + ["pane", "split", pane, "--direction", "down", "--ratio", "0.67", "--cwd", folder, "--no-focus"])
         self.name(pane, d["label"])
@@ -298,11 +343,33 @@ class Tui(Ui):
 
     def name(self, pane, label):
         if label:
+            self.get(pane)
             run_json(self.h + ["pane", "rename", pane, label])
-            run_json(self.h + ["pane", "report-metadata", pane, "--source", "port", "--display-agent", label])
+            # herdr-pane.sh's own source, so that freeing the slot clears it
+            run_json(self.h + ["pane", "report-metadata", pane, "--source", "concurrency", "--display-agent", label])
+
+    def empty(self, pane):
+        if self.get(pane).get("agent"):
+            raise Stop(f"an agent already runs in {pane}")
+
+    def enter(self, pane, folder):
+        """Put the pane's shell in `folder`, or raise. Typing a cd says nothing about where the shell ended up, so the shell
+        reports back; the quotes keep the typed command itself from looking like that report."""
+        nonce = secrets.token_hex(4)
+        rc, out, err = self.type(pane, f'cd {folder_word(folder)} && echo "in-folder"-{nonce}')
+        if rc:
+            raise Stop(f"cannot type into {pane}: {(err or out).strip()[:200]}")
+        if not self.wait(pane, output=f"in-folder-{nonce}", timeout=FOLDER_WAIT, poll=0.3):
+            raise Stop(f"its shell did not get into {folder}, so Claude was not started")
 
     def start_in(self, pane, label, argv, folder=None):
-        """"" once Claude is ready for text in an open terminal, else why not."""
+        """"" once Claude is ready for text in an open terminal, else why not. Never started outside `folder`."""
+        try:
+            self.empty(pane)
+            if folder:
+                self.enter(pane, folder)
+        except Stop as exc:
+            return str(exc)
         p = subprocess.run(self.h + ["agent", "start", agent_name(label), "--kind", "claude", "--pane", pane, "--timeout", "90000", "--", *argv],
                            capture_output=True, text=True, timeout=120)
         if p.returncode:
@@ -310,6 +377,10 @@ class Tui(Ui):
         return wait_ready(lambda: self.screen(pane))
 
     def ask(self, pane, text, seconds):
+        try:
+            self.get(pane)
+        except Stop as exc:
+            return str(exc)
         p = subprocess.run(self.h + ["agent", "prompt", pane, text, "--wait", "--timeout", str(seconds * 1000)], capture_output=True, text=True)
         return "" if p.returncode == 0 else (p.stderr or p.stdout).strip()[:200]
 
@@ -317,6 +388,17 @@ class Tui(Ui):
 class App(Ui):
     kind = "app"
     STATES = {"idle": "idle", "working": "working", "blocked": "blocked", "done": "done", "error": "blocked"}  # an error needs someone
+
+    def __init__(self, machine=None, run=None):
+        super().__init__(None if (machine or "").lower() == this_machine() else machine, run)   # the app knows its own machine by no name
+
+    @staticmethod
+    def same(a, b):
+        """Whether two addresses are one terminal: `<this machine>/t7` is `t7`, in any case."""
+        def cut(x):
+            host, _, t = (x or "").rpartition("/")
+            return ("" if host.lower() == this_machine() else host.lower()), t
+        return cut(a) == cut(b)
 
     def reachable(self, timeout=60):
         rc, out, _ = self.run(["hc", "machine", "ls", "--json"], timeout=timeout)
@@ -336,13 +418,32 @@ class App(Ui):
         return out
 
     def get(self, lane):
-        return run_json(["hc", "get", "--json", self.at(lane)])
+        g = run_json(["hc", "get", "--json", self.at(lane)])
+        if not self.same(g.get("address"), self.at(lane)):
+            raise Stop(f"{lane} is not a terminal's address: the Herdr app answers with {g.get('address') or 'nothing'}")
+        return g
+
+    def who(self, lane):
+        """As Tui.who. No workspace: a card made in the app carries the folder its agent was working in, which the app does not
+        know, and needs none, as a machine never gives a terminal id twice."""
+        g = self.get(lane)
+        host, _, t = g["address"].rpartition("/")
+        app = self.agent(g)
+        return {"host": (host or this_machine()).split(".")[0].lower(), "space": None, "names": [t],
+                "agent": "claude" if app == "claude-code" else app, "state": self.state(g)}
+
+    @staticmethod
+    def agent(g):
+        return (g.get("status") or {}).get("app") if g["state"] == "live" else None
+
+    def state(self, g):
+        return "done" if g["state"] != "live" else self.STATES.get((g.get("status") or {}).get("state"), "unknown")
 
     def status(self, lane):
         """As Tui.status. A lane whose program has ended is done."""
         try:
             g = json.loads(self.run(["hc", "get", "--json", self.at(lane)], timeout=30)[1])
-            return "done" if g["state"] != "live" else self.STATES.get((g.get("status") or {}).get("state"), "unknown")
+            return self.state(g) if self.same(g["address"], self.at(lane)) else "unreachable"
         except (ValueError, KeyError):
             return "unreachable"
 
@@ -352,8 +453,15 @@ class App(Ui):
     def list(self):
         rows = run_json(["hc", "ls", "--json"])["terminals"]
         cut = lambda t: (t["address"].rpartition("/")[0] or None)
-        return [{"lane": t["address"], "name": t.get("name") or "", "status": self.STATES.get(t.get("status"), "unknown"), "cwd": t.get("cwd") or "",
+        return [{"lane": t["address"], "name": self.called(t), "status": self.STATES.get(t.get("status"), "unknown"), "cwd": t.get("cwd") or "",
                  "machine": cut(t) or this_machine()} for t in rows if cut(t) == self.m]
+
+    def called(self, t):
+        """A listed terminal's label. `hc ls` leaves labels out, so each is asked for; one that has just gone keeps what the list said."""
+        try:
+            return self.label(self.get(t["address"]))
+        except Stop:
+            return t.get("name") or ""
 
     def start(self, name, argv, cwd=None, pane=None, scope=None, workspace=None, labels=None):
         if pane or workspace:
@@ -372,24 +480,26 @@ class App(Ui):
 
     def name(self, lane, label):
         """Rename it in the app window, when there is one here and it shows the lane, and in this tool's own label."""
-        run_json(["hc", "label", "--json", self.at(lane), f"port.name={label}"])
+        lane = self.get(lane)["address"]
+        run_json(["hc", "label", "--json", lane, f"port.name={label}"])
         try:
             spaces = json.loads(self.run(["herdr-app", "ls"])[1])["spaces"]
         except (ValueError, KeyError):
             return
-        for pane in [x["pane"] for s in spaces for t in s["tabs"] for x in t["terminals"] if x["terminal"] == self.at(lane)]:
+        for pane in [x["pane"] for s in spaces for t in s["tabs"] for x in t["terminals"] if self.same(x["terminal"], lane)]:
             run_json(["herdr-app", "do", "pane.rename", "--pane", pane, "--name", label])
 
     def send(self, lane, text):
-        self.tell(self.at(lane), text)
+        run_json(["hc", "send", "--json", self.get(lane)["address"], text])
 
     def close(self, lane, force=False):
-        lane = self.at(lane)
-        if lane == os.environ.get("HC_TERMINAL_ID"):
+        g = self.get(lane)
+        lane, own = g["address"], (os.environ.get("HC_TERMINAL_ID") or "").strip()
+        if own and self.same(lane, own):
             raise Stop("that is this session's own terminal")
-        if not force and self.status(lane) in ("working", "blocked"):
-            raise Stop(f"{lane} is {self.status(lane)}; --force to end it")
-        if self.get(lane)["state"] == "live":
+        if not force and self.state(g) in ("working", "blocked"):
+            raise Stop(f"{lane} is {self.state(g)}; --force to end it")
+        if g["state"] == "live":
             run_json(["hc", "kill", "--json", lane])
         run_json(["hc", "rm", "--json", lane])
 
@@ -400,7 +510,10 @@ class App(Ui):
         return (g.get("labels") or {}).get("port.name") or g.get("name") or ("" if title == "Claude Code" else title)
 
     def at(self, t):
-        return f"{self.m}/{t}" if self.m and "/" not in t else t
+        host, _, _ = t.rpartition("/")
+        if self.m and host and host.lower() != self.m.lower():
+            raise Stop(f"{t} is not on {self.m}")
+        return f"{self.m}/{t}" if self.m and not host else t
 
     def find(self, sid, pids):
         """As Tui.find. The app does not know conversations: `pids` is {process id: conversation}."""
@@ -426,39 +539,49 @@ class App(Ui):
         return me, others
 
     def close_space(self, ws):
-        subprocess.run(["herdr-app", "do", "space.close", "--id", ws, "--confirmed", "true"], capture_output=True)
+        """As Tui.close_space."""
+        rows = run_json(["herdr-app", "ls"]).get("spaces")
+        if rows is None:
+            raise Stop(f"cannot tell whether space {ws} is still open")
+        if ws in [s["id"] for s in rows]:
+            run_json(["herdr-app", "do", "space.close", "--id", ws, "--confirmed", "true"])
 
     def tell(self, pane, text):
-        run_json(["hc", "send", "--json", pane, text])
+        g = self.get(pane)
+        if not self.agent(g):
+            raise Stop(f"no agent runs in {pane}; nothing was sent")
+        run_json(["hc", "send", "--json", g["address"], text])
 
-    def _terminals(self, space):
-        s = next(x for x in run_json(["herdr-app", "ls"])["spaces"] if x["id"] == space)
-        return [(t["id"], x["terminal"], x["pane"]) for t in s["tabs"] for x in t["terminals"]]
+    @staticmethod
+    def made(what, need, *args):
+        """Run a command of the window that makes something, and return the ids it says it made. Those are the only proof of what
+        is ours: other sessions open spaces, tabs and terminals at the same time."""
+        r = run_json(["herdr-app", "do", what, *args])
+        if not all(r.get(k) for k in need):
+            raise Stop(f"the Herdr app did not say what {what} made")
+        return r
 
-    def _new(self, before, space):
+    def pane_of(self, term):
+        """The pane showing a terminal: space.new and tab.new name only the terminal."""
         for _ in range(40):
-            new = [x for x in self._terminals(space) if x[1] not in before]
-            if new:
-                return new[0]
+            for s in run_json(["herdr-app", "ls"])["spaces"]:
+                for t in s["tabs"]:
+                    for x in t["terminals"]:
+                        if self.same(x["terminal"], self.at(term)):
+                            return x["pane"]
             time.sleep(0.25)
-        raise Stop("the Herdr app did not show the new terminal")
+        raise Stop(f"the Herdr app does not show terminal {term}")
 
     def open_driver(self, d, folder):
-        before = {s["id"] for s in run_json(["herdr-app", "ls"])["spaces"]}
-        run_json(["herdr-app", "do", "space.new", "--name", d["space"], "--tab", d["tab"] or "1", "--folder", folder,
-                  "--machine", self.m or "", "--focus", "false"])
-        for _ in range(40):
-            new = [s["id"] for s in run_json(["herdr-app", "ls"])["spaces"] if s["id"] not in before]
-            if new and self._terminals(new[0]):
-                break
-            time.sleep(0.25)
-        else:
-            raise Stop("the Herdr app did not open the space")
-        d["ws"] = new[0]
-        _, term, pane = self._terminals(d["ws"])[0]
-        run_json(["herdr-app", "do", "pane.split", "--direction", "down", "--pane", pane])
-        self.call_it(term, pane, d["label"])
-        return self.at(term)
+        r = self.made("space.new", ("space",), "--name", d["space"], "--tab", d["tab"] or "1", "--folder", folder,
+                      "--machine", self.m or "", "--focus", "false")
+        d["ws"] = r["space"]                          # first: whoever cleans up after a failure below needs it
+        if not r.get("terminal"):
+            raise Stop("the Herdr app did not say which terminal the new space has")
+        pane = self.pane_of(r["terminal"])
+        self.made("pane.split", ("pane",), "--direction", "down", "--pane", pane)
+        self.call_it(r["terminal"], pane, d["label"])
+        return self.at(r["terminal"])
 
     def call_it(self, term, pane, label):
         if label:
@@ -467,28 +590,29 @@ class App(Ui):
 
     def open_lane(self, d, lane, folder):
         """Tabs of six, filled three columns wide then a second row, like the terminal grid."""
-        tabs = {}
-        for tab, term, pane in self._terminals(d["ws"]):
-            tabs.setdefault(tab, []).append(pane)
         label = re.sub(r" lanes( \d+)?$", "", lane["tab"]) + " lanes"
         grids = d.setdefault("grids", {}).setdefault(label, [])
-        before = {x[1] for x in self._terminals(d["ws"])}
         if not grids or len(grids[-1]["panes"]) >= 6:
-            run_json(["herdr-app", "do", "tab.new", "--name", label + (f" {len(grids) + 1}" if grids else ""), "--space", d["ws"],
-                      "--folder", folder, "--focus", "false"])
-            tab, term, pane = self._new(before, d["ws"])
-            grids.append({"tab": tab, "panes": [pane]})
+            r = self.made("tab.new", ("tab", "terminal"), "--name", label + (f" {len(grids) + 1}" if grids else ""), "--space", d["ws"],
+                          "--folder", folder, "--focus", "false")
+            term, pane = r["terminal"], self.pane_of(r["terminal"])
+            grids.append({"tab": r["tab"], "panes": [pane]})
         else:
             g = grids[-1]["panes"]
             at, way = (g[-1], "right") if len(g) < 3 else (g[len(g) - 3], "down")
-            run_json(["herdr-app", "do", "pane.split", "--direction", way, "--pane", at])
-            _, term, pane = self._new(before, d["ws"])
+            r = self.made("pane.split", ("pane", "terminal"), "--direction", way, "--pane", at)
+            term, pane = r["terminal"], r["pane"]
             g.append(pane)
         self.call_it(term, pane, lane["label"] or "lane")
         return self.at(term)
 
     def start_in(self, pane, label, argv, folder=None):
-        p = subprocess.run(["hc", "send", "--json", pane, (f"cd {shlex.quote(folder)} && " if folder else "") + shlex.join(["claude", *argv])],
+        try:
+            if self.agent(self.get(pane)):
+                return "an agent already runs there"
+        except Stop as exc:
+            return str(exc)
+        p = subprocess.run(["hc", "send", "--json", pane, (f"cd {folder_word(folder)} && " if folder else "") + shlex.join(["claude", *argv])],
                            capture_output=True, text=True, timeout=60)
         if p.returncode:
             return (p.stderr or p.stdout).strip()[:200]
@@ -503,6 +627,11 @@ class App(Ui):
         return "did not become ready in 90 s"
 
     def ask(self, pane, text, seconds):
+        try:
+            if not self.agent(self.get(pane)):
+                return "no agent runs there"
+        except Stop as exc:
+            return str(exc)
         p = subprocess.run(["hc", "send", "--json", "--wait", "--timeout", str(seconds), pane, text], capture_output=True, text=True)
         return "" if p.returncode == 0 else (p.stderr or p.stdout).strip()[:200]
 
@@ -563,8 +692,12 @@ def selftest(machines, kind):
                 bad += 1
                 print(f"FAILED {m or 'local'}: {exc}")
             finally:
-                if ws:
-                    ui.close_space(ws)
+                try:
+                    if ws:
+                        ui.close_space(ws)
+                except Stop as exc:
+                    bad += 1
+                    print(f"FAILED {m or 'local'}: workspace {ws} is still open: {exc}")
         return min(bad, 1)
     ui, driver, out = App(), None, ""
     try:

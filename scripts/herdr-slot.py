@@ -55,6 +55,18 @@ class Refused(Exception):
     pass
 
 
+def is_own(h, p):
+    """Whether pane `p` is the one this runs in, however the caller spelled it: naming this very machine with --machine, or
+    a pane that moved and got a new id. Both ends show the same terminal then; with no answer to compare, an equal id counts."""
+    me = os.environ.get("HERDR_PANE_ID")
+    if not me:
+        return False
+    own = (Herdr().call("pane", "get", me, soft=True) or {}).get("pane") or {}
+    if own.get("terminal_id") and p.get("terminal_id"):
+        return own["terminal_id"] == p["terminal_id"]
+    return p["pane_id"] == me
+
+
 def state_dir():
     return os.path.expanduser("~/.config/herdr")
 
@@ -196,6 +208,9 @@ def busy_count(h, tabs, panes, claims):
 
 def resolve(h, a, tabs, panes):
     """(workspace id, `<scope> lanes`) this caller's panes belong to."""
+    clash = herdr_ui().clash()
+    if clash and not a.workspace:
+        raise Refused(f"{clash}; name the --workspace")
     me = None if a.machine else os.environ.get("HERDR_PANE_ID")
     mine = next((p for p in panes if p["pane_id"] == me), None)
     ws = a.workspace or (mine or {}).get("workspace_id") or (None if a.machine else os.environ.get("HERDR_WORKSPACE_ID"))
@@ -280,7 +295,7 @@ def cmd_free(a):
     tab = next(t for t in h.tabs() if t["tab_id"] == p["tab_id"])
     if not LANES.match(tab["label"]):
         raise Refused(f"{a.pane} is in tab '{tab['label']}', not a lanes tab")
-    if a.pane == os.environ.get("HERDR_PANE_ID") and not a.machine:
+    if is_own(h, p):
         raise Refused("that is this session's own pane")
     names, pids, idle = h.foreground(a.pane)
     if not idle:
@@ -303,7 +318,7 @@ def cmd_free(a):
         else:
             raise Refused(f"{', '.join(names)} did not exit; {a.pane} left as it is")
     h.call("pane", "rename", a.pane, "--clear")
-    for source in ("concurrency", "promote", "review", "herdr"):
+    for source in ("concurrency", "promote", "review", "herdr", "port"):      # port: panes named before 13.1 changed it
         h.call("pane", "report-metadata", a.pane, "--source", source, "--clear-display-agent", soft=True)
     with Lock():
         claims = read_claims()

@@ -66,11 +66,13 @@ def this_host():
 
 
 # Run in the other machine's shell. Origin is asked, not the clone's own origin/main, which is as old as its last fetch.
-# A commit the clone has never seen fails merge-base too, and that is behind.
-CLONE_CHECK = """cd ~/Projects/ai-skills 2>/dev/null && git rev-parse --git-dir >/dev/null 2>&1 || { echo no-clone; exit 0; }
-want=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' git ls-remote origin refs/heads/main 2>/dev/null | cut -f1)
-[ -n "$want" ] || { echo no-origin; exit 0; }
-if git merge-base --is-ancestor "$want" HEAD 2>/dev/null; then echo current; else echo behind; fi"""
+# Behind is a commit the clone does not have, or has outside HEAD (both exit 1); any other failure of git proves nothing.
+CLONE_CHECK = """cd ~/Projects/ai-skills 2>/dev/null && [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(pwd -P)" ] || { echo no-clone; exit 0; }
+got=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' git ls-remote origin refs/heads/main 2>/dev/null) || { echo no-origin; exit 0; }
+want=$(printf '%s\\n' "$got" | sed -nE '1s,^([0-9a-f]{40}|[0-9a-f]{64})\trefs/heads/main$,\\1,p')
+[ -n "$want" ] && [ "$got" = "$(printf '%s\\trefs/heads/main' "$want")" ] || { echo no-origin; exit 0; }
+git cat-file -e "$want" 2>/dev/null && git merge-base --is-ancestor "$want" HEAD 2>/dev/null
+case $? in 0) echo current;; 1) echo behind;; *) echo no-git;; esac"""
 
 
 def clone_refusal(host, timeout=30):
@@ -89,6 +91,7 @@ def clone_refusal(host, timeout=30):
         return (f"{host}'s ai-skills clone is behind origin/main, so a lane there would run old rules. Fix: "
                 f"ssh {host} 'git -C ~/Projects/ai-skills pull --ff-only origin main'")
     why, fix = {"no-clone": ("it has no clone at ~/Projects/ai-skills", "git clone https://github.com/ak-devmode/ai-skills ~/Projects/ai-skills"),
+                "no-git": ("git cannot compare it with origin/main there", "git -C ~/Projects/ai-skills fsck --connectivity-only"),
                 "no-origin": ("origin does not answer there", "git -C ~/Projects/ai-skills ls-remote origin refs/heads/main")}.get(
         said, (f"ssh gave no answer (rc {rc}{': ' + err.strip()[:120] if err.strip() else ''})", "git -C ~/Projects/ai-skills status"))
     return f"{host}'s ai-skills clone cannot be checked: {why}. Fix, starting with: ssh {host} '{fix}'"

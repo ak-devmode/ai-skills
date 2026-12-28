@@ -10,6 +10,7 @@ ssh (--remote-url) — the fetch and its read-back are the real code paths.
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -231,6 +232,26 @@ class Clone(unittest.TestCase):
             self.assertIn("ssh box 'git -C ~/Projects/ai-skills pull --ff-only origin main'", why)
             self.git(self.clone, "fetch", "-q")
         self.assertEqual(self.git(self.clone, "rev-parse", "HEAD"), head, "the check never moves the clone")
+
+    def test_an_answer_that_is_not_whole_proves_nothing(self):
+        """git itself says the wrong thing: a wrapper of it, first on the other machine's PATH."""
+        git = shutil.which("git")
+        for case, does, says in (("ls-remote answers, then fails", f'{git} "$@"; r=$?; [ "$1" = ls-remote ] && exit 1; exit $r', "origin does not answer"),
+                                 ("two lines", f'{git} "$@" || exit; [ "$1" = ls-remote ] && {git} "$@"; exit 0', "origin does not answer"),
+                                 ("not a commit id", f'[ "$1" = ls-remote ] && {{ echo sorry; exit 0; }}; exec {git} "$@"', "origin does not answer"),
+                                 ("merge-base breaks", f'[ "$1" = merge-base ] && exit 128; exec {git} "$@"', "cannot compare")):
+            with self.subTest(case):
+                with open(os.path.join(self.home, "box-bin/far/git"), "w") as f:
+                    f.write("#!/bin/sh\n" + does + "\n")
+                os.chmod(f.name, 0o755)
+                self.assertIn(says, self.m.clone_refusal("box"))
+
+    def test_a_folder_inside_another_repo_is_no_clone(self):
+        shutil.rmtree(self.clone)
+        os.makedirs(self.clone)
+        subprocess.run(["git", "clone", "-q", self.home + "/origin.git", self.home + "/box/outer"], check=True, capture_output=True)
+        os.rename(self.home + "/box/outer/.git", self.home + "/box/Projects/.git")
+        self.assertIn("no clone", self.m.clone_refusal("box"))
 
     def test_what_cannot_be_checked_is_refused(self):
         self.git(self.clone, "remote", "set-url", "origin", os.path.join(self.home, "gone.git"))

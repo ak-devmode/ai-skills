@@ -1,0 +1,163 @@
+{
+  "verdicts": [
+    {
+      "check_id": "p2-names-resolve",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "The pending runner record is pinned to 8913bb33 and resolves all four detected identifiers. The declarations and revision diff agree."
+    },
+    {
+      "check_id": "p2-scope-deliverables",
+      "verdict": "fail",
+      "rung_reached": 4,
+      "reason": "The queue, shared snapshot library, isolation, services, recovery and skill changes landed. However, the promised naming of left-behind files remains incomplete: referenced files inside ignored directories are silently omitted. An independent in-memory contract probe against the reviewed source failed."
+    },
+    {
+      "check_id": "p2-no-overbuild",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "The shared snapshot and transport code serves both existing callers; Group/Systemd implement the required platform differences. The Docker relay addresses testcontainers directly. No unnecessary framework or parallel implementation was found."
+    },
+    {
+      "check_id": "p2-rejections-justified",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "Read all three rejections and inspected the fix commits. Folder reuse is specified; the macOS leader-kill limitation and intact dependency caches are explicitly accepted in progress.md. Follow-up commits address the earlier cleanup and process-identity gaps."
+    },
+    {
+      "check_id": "heavy-tests",
+      "verdict": "fail",
+      "rung_reached": 4,
+      "reason": "The pinned runner executed 36 passing tests, but their left-behind checks miss ignored directory contents. A separate assertion against the reviewed implementation failed for an ignored fixtures/needed.json referenced by tracked code."
+    },
+    {
+      "check_id": "port-still-works",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "The pinned runner passed all 20 unchanged port-driver tests. Comparing the original implementation with snapshot_lib confirms shared extraction and the documented scratch-index and transport changes."
+    },
+    {
+      "check_id": "heavy-told",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "plan/SKILL.md §6.3.1 defines the rule. Concurrency's lane brief, review and herdr point to it and instruct sessions to use heavy."
+    },
+    {
+      "check_id": "heavy-week-1",
+      "verdict": "inconclusive",
+      "rung_reached": 2,
+      "reason": "Local queue records independently confirm five completed Mac jobs and the reported long waits. The remaining homelab and direct-session aggregates are only summarized in the artifact; their inputs were unavailable. Homelab's hostname did not resolve. The shorter measurement window is a recorded decision."
+    },
+    {
+      "check_id": "heavy-db-tests",
+      "verdict": "inconclusive",
+      "rung_reached": 4,
+      "reason": "The pinned runner passed all 14 tests without skips. They exercise both services after pass and failure, but the kill and killed-supervisor cases request Postgres alone. The command does not demonstrate RabbitMQ cleanup after a kill."
+    },
+    {
+      "check_id": "database-trial",
+      "verdict": "inconclusive",
+      "rung_reached": 1,
+      "reason": "database-trial.md reports successful backbone and consultation runs, but supplies no raw outputs or job records establishing their results and overlap. Homelab records could not be accessed."
+    },
+    {
+      "check_id": "slots-measured",
+      "verdict": "inconclusive",
+      "rung_reached": 1,
+      "reason": "slot-test.md describes three-slot and four-slot trials, but contains no supporting job records or captured measurements to check independently. Homelab records could not be accessed."
+    },
+    {
+      "check_id": "p2-failures-tested",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "Mapped every non-AWS row in design.md §8 to forcing tests in test_heavy.py and test_heavy_services.py, including startup/completion cancellation barriers, connection loss, reboot records, memory exhaustion, missing modules, altered trees, late containers, dead supervisors, unwritable state and unreachable fallback."
+    }
+  ],
+  "findings": [
+    {
+      "check_id": "p2-scope-deliverables",
+      "lens": "conformance",
+      "severity": "medium",
+      "where": "scripts/heavy.py:963 at 8913bb33",
+      "text": "The non-secret ignored-file scan uses --directory and discards directory entries. Consequently fixtures/needed.json is never checked against tracked references when fixtures/ is ignored. This violates design.md §5's requirement to name ignored files referenced by tracked code. Separately, cmd_run at line 1184 names only the first 12 omissions."
+    },
+    {
+      "check_id": "heavy-tests",
+      "lens": "evidence",
+      "severity": "medium",
+      "where": "scripts/tests/test_heavy.py:45",
+      "text": "The passing warning test covers a referenced ignored file at the repo root and secret-looking files inside ignored directories. It misses referenced non-secret files inside ignored directories. An independent probe using the reviewed implementation fails that contract assertion."
+    },
+    {
+      "check_id": "heavy-db-tests",
+      "lens": "evidence",
+      "severity": "medium",
+      "where": "scripts/tests/test_heavy_services.py:92 and :109",
+      "text": "Both kill regressions start --db without --mq. Passing these tests establishes Postgres cleanup, while the finish condition explicitly requires both Postgres and RabbitMQ gone after a kill."
+    },
+    {
+      "check_id": "heavy-week-1",
+      "lens": "evidence",
+      "severity": "medium",
+      "where": "plans/12-heavy-work-queue/artifacts/heavy-week-1.md",
+      "text": "The five Mac queue records corroborate part of the report. The 123 homelab jobs, direct-work totals and session-awareness classification lack attached inputs or a reproducible aggregation command, so the full comparison cannot be independently confirmed here."
+    },
+    {
+      "check_id": "database-trial",
+      "lens": "evidence",
+      "severity": "medium",
+      "where": "plans/12-heavy-work-queue/artifacts/database-trial.md",
+      "text": "The result table is an author-written summary. No job IDs, timestamped records or suite outputs are attached to establish successful execution through heavy with both suites overlapping."
+    },
+    {
+      "check_id": "slots-measured",
+      "lens": "evidence",
+      "severity": "medium",
+      "where": "plans/12-heavy-work-queue/artifacts/slot-test.md",
+      "text": "The report gives useful timing and capacity summaries, but no raw queue records or resource/probe samples support them. The report also states these trials preceded the later four-core limit."
+    },
+    {
+      "check_id": "p2-rejections-justified",
+      "lens": "rejection-audit",
+      "severity": "low",
+      "where": "plans/12-heavy-work-queue/artifacts/review-12.2.jsonl: disposition 12.2-r2-06",
+      "text": "review.py misfiled: this rejection combines the legitimate folder-reuse decision with implemented stale-settings cleanup, citing 5667299 and subsequently completed by 19e8f872 outside the accepted dependency-cache exception. Record the fixed portion separately from the rejected fresh-folder proposal."
+    }
+  ],
+  "nit_checks": [
+    {
+      "finding_id": "12.2-r8-01",
+      "verdict": "misfiled",
+      "reason": "snapshot_lib.py's directory rule recognizes secrets/ but not credentials/; the reviewed is_secret('credentials/token.json') returns false. This affects warning and transfer behavior, so it is a deferred defect rather than a process nit."
+    }
+  ],
+  "lever_candidates": [
+    {
+      "lever_id": "reproducible-usage-report",
+      "check_id": "heavy-week-1",
+      "gap": "Only the local queue portion could be independently checked.",
+      "lever": "Retain the bounded queue/session inputs and an aggregation script reproducing the report's window, totals and classifications."
+    },
+    {
+      "lever_id": "service-cleanup-kill-matrix",
+      "check_id": "heavy-db-tests",
+      "gap": "No kill test starts RabbitMQ.",
+      "lever": "Run a --db --mq job, cancel or kill it, and assert both labeled services are absent."
+    },
+    {
+      "lever_id": "retained-suite-receipts",
+      "check_id": "database-trial",
+      "gap": "Successful results and concurrent execution are supported only by a summary.",
+      "lever": "Attach both heavy job records with start/end times, reviewed commits, exit codes and suite output."
+    },
+    {
+      "lever_id": "retained-capacity-receipts",
+      "check_id": "slots-measured",
+      "gap": "The three-slot and four-slot measurements lack inspectable underlying records.",
+      "lever": "Retain each round's runner configuration, job records and timestamped resource/probe samples."
+    }
+  ],
+  "feature_map": "n/a",
+  "judge": "codex gpt-6.1-sol",
+  "run_id": "12.2-20261228T122710-a249"
+}

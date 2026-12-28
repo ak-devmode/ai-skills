@@ -29,7 +29,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.4 done and merged 2026-12-28 (#74): /verify tests a clean copy and uses `heavy` for long checks
-**Next action:** Alex decides on the warning fix (branch `fix/12-heavy-named-secrets`), then the second `/verify 12.2` and closeout
+**Next action:** Alex: accept 12.2's gate as reported, or one more run; then mark 12.2 Done and closeout
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
@@ -172,7 +172,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.2)
 **Last action:** Tasks 2.1 to 2.7 and 2.R done; the global CLAUDE.md now tells every session about `heavy` (2026-12-28)
-**Next action:** Alex answers on review finding 12.2-r8-01 and the merge; then `/verify 12.2` run 2 of 2 with the fix commits in range, mark Done, closeout
+**Next action:** Alex: accept the gate as reported (recommended), or one more run; then mark Done through `plans-index.py status`, closeout
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`); both clean and merged,
   kept for fixes the measuring turns up
@@ -315,6 +315,13 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - On homelab at `f395ce7`: test_heavy 36 and test_heavy_services 14 pass. At `595369d`: test_heavy_vm and test_port_driver pass.
 - Review r7 SHIP, 1 finding (fixed); r8 DO NOT SHIP, 1 should-fix that reopens it: files in an ignored `credentials/` folder are not named, because the
   shared rule for "looks secret" knows only `secrets/` as a folder. Round 3 and cascade stops both fired; open until Alex answers.
+- Alex 2026-12-28: not a blocker, get it to main. Merged as #76 (`ab3e064`), both machines updated; r8-01 is in TO-DO.md (recorded `accepted`: the tool refuses `deferred` before round 4).
+- Run 2 of 2, `12.2-20261228T122710-a249`: 6 pass, 2 fail, 4 inconclusive. It ran on local branch `verify/12.2` (`8913bb3`): 12.2's own commits plus the two fixes,
+  same patch ids as on `main`, because `main` by then held 12.3, 12.4 and other work. Worktree ~/.herdr/worktrees/ai-skills/verify-12.2, kept until closeout.
+  - Fail (two checks, one cause): a file inside an ignored folder that a tracked file names is not named. Only the warning is missing.
+  - Inconclusive: RabbitMQ clean-up after a kill has no test of its own (the kill tests start Postgres only).
+  - Inconclusive: heavy-week-1, database-trial, slots-measured. This judge could not reach homelab2026's records; run 1's judge read them and passed all three. Artifacts unchanged.
+  - The gate also says "commits in range were never reviewed": it reads all of `main` since 12.2's base. 12.2's own commits are covered by r2 to r8.
 
 ## Plan 12.3: AWS on demand
 

@@ -68,7 +68,7 @@ class Case(unittest.TestCase):
         self.git("add", "-A"), self.git("commit", "-qm", "one")
 
     def clean(self):
-        for where in (self.box + "/state", self.t + "/mine"):         # nothing a test started may outlive it
+        for where in (self.box + "/state", self.t + "/aws/state", self.t + "/mine"):         # nothing a test started may outlive it
             for j in self.records(where):
                 if j["state"] in heavy.FINAL:
                     continue

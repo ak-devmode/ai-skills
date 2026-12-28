@@ -48,6 +48,7 @@ scripts/placement.py            — /concurrency §5.1 facts: headroom per machi
 scripts/herdr-pane.sh           — herdr pane identity (rename + metadata) + grid builder
 scripts/herdr-slot.py           — claim / free / status for the panes of the 3x2 lanes grid
 scripts/heavy.py                — run a big test or build on another machine, queued (/plan §6.3.1)
+scripts/heavy_vm.py             — its AWS machine on demand: heavy-vm.yaml (stack), heavy-vm-setup.sh (tools), heavy-vm-gate.py (the yes)
 scripts/snapshot_lib.py         — a repo's exact files on another machine; shared by heavy.py and port-driver.py
 scripts/port-driver.py          — move a driver, its lanes and unsaved work between machines (/port-to-homelab)
 scripts/ship-handoff.py         — /promote §3.2.1: steward file from ship.toml, pane for the built-in /ship, wait on the PR

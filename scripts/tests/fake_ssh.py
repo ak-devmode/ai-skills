@@ -4,7 +4,8 @@
 Approach: it runs the command it is given, as sshd would, and drops the connection where a test asks.
 Its folder is box/ beside the bin/ it is linked into. box/faults holds one fault per line, used up in order: "<when> <what>", where <what> is the op's name or
 "git-receive-pack", and <when> is before (never arrives), after (arrives, the answer is lost) or mid (cut
-after the first output). A file box/down makes the machine unreachable.
+after the first output). A file box/down makes the machine unreachable. A host named i-… is the AWS machine: the same,
+in aws/, and its setup script is noted in aws/setup instead of run.
 """
 import base64
 import json
@@ -13,14 +14,23 @@ import re
 import subprocess
 import sys
 
-box = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0]))), "box")
 args = sys.argv[1:]
 while args and args[0].startswith("-"):
-    args = args[2:] if args[0] == "-o" else args[1:]
+    args = args[2:] if args[0] in ("-o", "-F") else args[1:]
+box = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0]))), "aws" if args[0].startswith("i-") else "box")
 cmd = " ".join(args[1:])
 if os.path.exists(f"{box}/down"):
     print("ssh: no route to host", file=sys.stderr)
     sys.exit(255)
+if "heavy-vm-setup.sh" in cmd:
+    sys.stdin.buffer.read()
+    with open(f"{box}/setup", "w") as f:
+        f.write(cmd)
+    if os.path.exists(f"{box}/broken"):
+        sys.exit("no tools today")
+    os.makedirs(f"{box}/state", exist_ok=True)
+    open(f"{box}/state/ready", "w").close()
+    sys.exit(0)
 data, what = None, cmd
 if cmd == "python3 -":
     data = sys.stdin.buffer.read()

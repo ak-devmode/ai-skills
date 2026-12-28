@@ -462,9 +462,14 @@ seconds, and every test that needs Postgres or RabbitMQ.
   included, and returns its output and exit code. With no config it runs here.
 - `--db` and `--mq` give the run its own servers and remove them. Don't start test containers yourself.
 - **A last line `THE QUEUE FAILED` (exit 75) is no test result.** It says why; then run it again.
-- If your tool call times out, the job goes on: the same command on the same files rejoins it.
+- If your tool call times out, the job goes on: the same command on the same files, from the same machine, rejoins it.
 - Ignored files are not sent. Put the install in the command: `-- 'pnpm install && pnpm test'`.
 - Run directly what needs this machine: a local browser, an AWS login, a server running here.
+- **More room, on AWS.** When a job has waited ten minutes or the other machine is unreachable, `heavy` prints
+  "ask your person whether to start the AWS machine" with this month's cost. Ask, inline; also start one when
+  asked for it. Only after a yes: `heavy.py vm up` in a tool call of its own (a hook asks once more), then cancel
+  the waiting job and run it again. On a no, wait. A lane never starts it: it reports the line to its driver.
+  The machine ends itself when idle, so `heavy.py vm down` is only for ending it sooner.
 
 6.4 If the next task is type `AI+HUMAN_REVIEW`, execute it fully, log the result, then STOP and ask the human to review before continuing.
 

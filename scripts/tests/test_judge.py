@@ -387,6 +387,34 @@ class TestJudge(unittest.TestCase):
         self.assertIn("⚠ verify advisory: 1 blocked — see artifacts/verify-9.1-report.md", p.stdout)
         self.assertNotIn("(review:svc", p.stdout)
 
+    def test_a_lanes_review_log_reaches_the_judge(self):
+        # WellMed 246.4: the phase's rejections and nits sit in its lanes' logs (§6.6)
+        self.ledger(self.base)
+        for unit in ("9.1-lab", "9.10-x"):
+            with open(os.path.join(self.scope, "artifacts", f"review-{unit}.jsonl"), "w") as fh:
+                for r in ({"record": "finding", "finding_id": f"{unit}-r1-01", "severity": "note", "file": "a.py",
+                           "line": 3, "text": "comment drift"},
+                          {"record": "disposition", "finding_id": f"{unit}-r1-01", "disposition": "accepted",
+                           "reason": "wording"}):
+                    fh.write(json.dumps(r) + "\n")
+        _, prompt = self.prepared()
+        self.assertIn("review-9.1-lab.jsonl`", prompt)
+        self.assertIn("`9.1-lab-r1-01` · note · a.py:3", prompt)
+        self.assertNotIn("9.10-x", prompt)
+
+    def test_a_judge_only_repo_reviewed_in_a_lane_needs_a_named_head(self):
+        # review adhoc-01: no row ran there, so only --range says which head is the phase's
+        self.ledger(self.base)
+        self.prepared()
+        recs = [json.loads(x) for x in read(self.log).splitlines()]
+        with open(self.log, "w") as fh:
+            fh.writelines(json.dumps(dict(r, command="judge", ran_at=None)) + "\n" for r in recs)
+        with open(os.path.join(self.scope, "artifacts", "review-9.1-lab.jsonl"), "w") as fh:
+            fh.write(json.dumps({"record": "review", "review_id": "9.1-lab-r1", "range": {"svc": "a..b"}}) + "\n")
+        p = self.judge("prepare")
+        self.assertEqual(p.returncode, 3, p.stdout)
+        self.assertIn("reviewed in lanes", p.stderr)
+
     def test_accepted_nits_are_spot_checked_inside_the_run(self):
         # Alex 2026-10-18 (verify-contracts §4.4.1): one judge line per accepted nit, in the same
         # run; only `misfiled` surfaces, as a finding of the run — no gate block, no new run

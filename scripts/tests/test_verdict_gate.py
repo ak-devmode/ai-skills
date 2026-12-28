@@ -71,9 +71,10 @@ class Fixture(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         return p
 
-    def verify(self, judge=None, items=None):
+    def verify(self, judge=None, items=None, extra=()):
         """run → (judged) → finalize; returns run_id."""
-        p = run("verify-run.py", "run", "--table", self.table, "--log", self.log, "--owner", "5.1", env=self.env)
+        p = run("verify-run.py", "run", "--table", self.table, "--log", self.log, "--owner", "5.1", *extra,
+                env=self.env)
         rid = p.stdout.split("run_id: ")[1].split()[0]
         if items is not None:
             path = os.path.join(self.tmp.name, "j.json")
@@ -666,6 +667,126 @@ class TestReviewRequired(Fixture):
 
 
 APP = "".join(f"func f{i}() int {{\n\treturn value{i}\n}}\n\n" for i in range(10))
+
+
+class TestLaneUnitReviews(Fixture):
+    """WellMed 246.4: a phase run as lanes logs each /review under `<phase>-<lane>`; the gate reads
+    those logs as the phase's own — for coverage AND for what each log still owes."""
+
+    def setUp(self):
+        super().setUp()
+        self.ledger()
+        self.b = git(self.svc, "rev-parse", "HEAD")
+        git(self.svc, "commit", "-q", "--allow-empty", "-m", "lane work")
+        self.h = git(self.svc, "rev-parse", "HEAD")
+
+    def log_for(self, unit, *recs):
+        with open(os.path.join(self.scope, "artifacts", f"review-{unit}.jsonl"), "a") as fh:
+            fh.writelines(json.dumps({"schema": "verify/1", "ts": "t", **r}) + "\n" for r in recs)
+
+    def review(self, unit, base, head, n=1, reviewer="codex gpt-test", ts="t"):
+        self.log_for(unit, {"record": "review", "review_id": f"{unit}-r{n}", "reviewer": reviewer,
+                            "range": {"svc": f"{base}..{head}"}, "shas": {"base": base, "head": head},
+                            "passes": "p", "findings": 0, "verdict": "SHIP", "ts": ts})
+
+    def finding(self, unit, severity="should-fix"):
+        self.log_for(unit, {"record": "finding", "review_id": f"{unit}-r1", "finding_id": f"{unit}-r1-01",
+                            "reviewer": "codex gpt-test", "range": {"svc": f"{self.b}..{self.h}"},
+                            "file": "a", "line": 1, "severity": severity})
+
+    def checked(self):  # a phase run as lanes names its head (§6.6)
+        head = git(self.svc, "rev-parse", "HEAD")
+        self.verify("codex gpt-test", [self.v("ok", "pass")], ("--range", f"svc={self.b}..{head}"))
+
+    def blocks(self):
+        self.checked()
+        code, doc = self.gate_json("--blocking")
+        self.assertEqual(code, 1 if doc["blocks"] else 0, doc)
+        return [b["id"] for b in doc["blocks"]]
+
+    def test_lane_reviews_cover_the_phase(self):
+        self.review("5.1-lab", self.b, self.h)
+        self.review("5.1-w2-bpjs", self.h, self.h)
+        self.assertEqual(self.blocks(), [])
+
+    def test_a_commit_outside_every_lane_review_still_blocks(self):
+        git(self.svc, "commit", "-q", "--allow-empty", "-m", "second lane")
+        self.review("5.1-lab", self.h, git(self.svc, "rev-parse", "HEAD"))
+        self.assertEqual(self.blocks(), ["review:svc"])
+
+    def test_another_phases_lane_never_counts(self):
+        for unit in ("5.10-x", "5.2-x", "5.1x-lab", "15.1-x", "5.1.2-x"):
+            self.review(unit, self.b, self.h)
+        self.assertEqual(self.blocks(), ["review:svc"])
+
+    def test_a_lane_finding_without_a_disposition_blocks(self):
+        self.review("5.1-lab", self.b, self.h)
+        self.finding("5.1-lab")
+        self.assertEqual(self.blocks(), ["5.1-lab-r1-01"])
+
+    def test_a_lanes_blocking_fix_needs_a_later_review_of_that_lane(self):
+        self.review("5.1-lab", self.b, self.h)
+        self.finding("5.1-lab", "blocking")
+        git(self.svc, "commit", "-q", "--allow-empty", "-m", "the fix")
+        fix = git(self.svc, "rev-parse", "HEAD")
+        self.log_for("5.1-lab", {"record": "disposition", "finding_id": "5.1-lab-r1-01", "disposition": "fixed",
+                                 "sha": fix, "via": "anchor", "by": "t"})
+        self.review("5.1-jurnal", self.b, fix, n=2)  # round numbers of two lanes are not comparable
+        self.assertEqual(self.blocks(), ["rereview:5.1-lab-r1-01"])
+        self.review("5.1-lab", self.h, fix, n=2)
+        self.assertEqual(self.blocks(), [])
+
+    def test_an_approved_table_wants_each_lanes_outcomes_accepted(self):
+        with open(self.table) as fh:
+            text = fh.read()
+        with open(self.table, "w") as fh:
+            fh.write(text.replace("**Revision:** 1\n", "**Revision:** 1\n**Approved:** rev 1 — t, 2026-12-28\n"))
+        self.review("5.1-lab", self.b, self.h)
+        self.finding("5.1-lab")
+        self.log_for("5.1-lab", {"record": "disposition", "finding_id": "5.1-lab-r1-01", "disposition": "rejected",
+                                 "reason": "fine", "by": "t"})
+        self.assertEqual(self.blocks(), ["review-acceptance:5.1-lab"])
+        self.log_for("5.1-lab", {"record": "acceptance", "by": "t"})
+        self.assertEqual(self.blocks(), [])
+
+    def test_a_lanes_fallback_reviewer_is_marked(self):
+        self.review("5.1-lab", self.b, self.h, reviewer="claude-lean sonnet", ts="2026-12-28T02:00:00Z")
+        # a codex review elsewhere clears it only when it is later AND covers it (§5.3)
+        self.review("5.1", self.b, self.h, ts="2026-12-28T01:00:00Z")
+        self.review("5.1", self.h, self.h, n=2, ts="2026-12-28T03:00:00Z")
+        self.checked()
+        code, doc = self.gate_json("--blocking")
+        self.assertEqual((code, doc["marker"]), (0, "⚠ judge: review claude-lean sonnet"), doc)
+        self.review("5.1", self.b, self.h, n=3, ts="2026-12-28T04:00:00Z")
+        code, doc = self.gate_json("--blocking")
+        self.assertEqual((code, doc["marker"]), (0, ""), doc)
+
+    def test_a_lane_reviewed_repo_runs_only_at_a_named_head(self):
+        # review adhoc-01: an older phase review pinned the run to code from before the lane's fix
+        self.review("5.1", self.b, self.h)
+        git(self.svc, "commit", "-q", "--allow-empty", "-m", "lane fix")
+        fix = git(self.svc, "rev-parse", "HEAD")
+        self.review("5.1-lab", self.h, fix)
+        args = ("run", "--table", self.table, "--log", self.log, "--owner", "5.1")
+        p = run("verify-run.py", *args, env=self.env)
+        self.assertEqual(p.returncode, 3, p.stdout)
+        self.assertIn("--range svc=", p.stderr)
+        self.assertFalse(os.path.exists(self.log))
+        self.assertEqual(run("verify-run.py", *args, "--range", f"svc={self.b}..{fix}", env=self.env).returncode, 0)
+        self.assertEqual(json.loads(open(self.log).readline())["ran_at"], fix)
+
+    def test_a_lanes_rejection_is_audited(self):
+        self.set_table([row("ok", "true"), row("p1-rejections-justified", "judge", rung="2")])
+        self.log_for("5.10-x", {"record": "disposition", "finding_id": "5.10-x-r1-01", "disposition": "rejected"})
+        self.log_for("5.1-lab", {"record": "disposition", "finding_id": "5.1-lab-r1-01", "disposition": "fixed"})
+
+        def command():
+            rid = self.verify()
+            return [r["command"] for r in map(json.loads, open(self.log)) if r.get("run_id") == rid
+                    and r.get("check_id") == "p1-rejections-justified" and r["run_state"] == "pending"]
+        self.assertEqual(command(), ["auto: no rejected disposition in review-5.1.jsonl or its 1 lane log(s)"])
+        self.log_for("5.1-lab", {"record": "disposition", "finding_id": "5.1-lab-r1-02", "disposition": "rejected"})
+        self.assertEqual(command(), ["judge"])
 
 
 class TestLandedThroughSquash(Fixture):

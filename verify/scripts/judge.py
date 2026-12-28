@@ -63,7 +63,8 @@ def paths(scope, unit, projects=None):
     art, evidence = os.path.join(scope, "artifacts"), vl.evidence_dir(scope, projects)
     return {"progress": progress_file(scope), "table": os.path.join(scope, "finish-conditions.md"), "art": art,
             "evidence": evidence, "log": os.path.join(evidence, f"verify-{unit}.jsonl"), "ledger": os.path.join(scope, "closeout-prep.md"),
-            "review": os.path.join(art, f"review-{unit}.jsonl"), "scope_md": os.path.join(scope, "scope.md")}
+            "reviews": [p for p in (os.path.join(art, f"review-{unit}.jsonl"), *vl.lane_logs(scope, unit))
+                        if os.path.exists(p)], "scope_md": os.path.join(scope, "scope.md")}
 
 
 def err(what, expected, found, where, nxt, cause="tooling"):
@@ -71,10 +72,11 @@ def err(what, expected, found, where, nxt, cause="tooling"):
     return vl.EXIT_EVAL
 
 
-def nits_of(review):
-    """The unit's accepted process nits from its review log, [(finding, disposition)]; none
-    without a log. Every one is spot-checked by the judge inside the run (§4.4)."""
-    return vl.accepted_nits(vl.read_jsonl(review)) if os.path.exists(review) else []
+def nits_of(reviews):
+    """The unit's accepted process nits from its review logs, its lanes' included (§6.6),
+    [(finding, disposition)]; none without a log. Every one is spot-checked by the judge inside
+    the run (§4.4)."""
+    return [nit for log in reviews for nit in vl.accepted_nits(vl.read_jsonl(log))]
 
 
 def nit_lines(nits):
@@ -143,6 +145,10 @@ def cmd_prepare(a):
             want, source = ran[repo], "this run's rows"
         elif repo in overrides:
             want, source = None, None  # the operator's range decides
+        elif vl.canonical_key(repo, a.projects) in vl.lane_reviewed(a.scope, a.unit, a.projects):
+            return err(f"{repo} was reviewed in lanes and no head is named", "--range ending at the head that "
+                       "holds every lane (verify-contracts.md §6.6)", "no --range, and no row ran there", p["log"],
+                       f"judge.py prepare ... --range {repo}=<base>..<head>")
         else:
             want, source = reviewed.get(vl.canonical_key(repo, a.projects), (None, None))
         if want:
@@ -202,9 +208,9 @@ def cmd_prepare(a):
     fill = {"UNIT": a.unit, "RUN_ID": a.run_id, "SCOPE_MD": p["scope_md"], "TABLE": p["table"],
             "TABLE_REV": str(table["revision"]), "LOG": p["log"], "RANGES": "\n".join(ranges),
             "TEST_PLAN": ", ".join(f"`{x}`" for x in plans) or "none",
-            "REVIEW_LOG": f"`{p['review']}`" if os.path.exists(p["review"]) else "none",
+            "REVIEW_LOG": ", ".join(f"`{x}`" for x in p["reviews"]) or "none",
             "PROGRESS": f"`{p['progress']}`" if p["progress"] else "none",
-            "ACCEPTED_NITS": nit_lines(nits_of(p["review"])),
+            "ACCEPTED_NITS": nit_lines(nits_of(p["reviews"])),
             "CHECKS": "\n".join(checks)}
     with open(PROMPT, encoding="utf-8") as fh:
         text = fh.read()
@@ -300,7 +306,8 @@ def lean_bundle(full, p, unit, run_id, plans, judged):
     inline("Verdict log — this run's records", p["log"], lambda ln: f'"{run_id}"' in ln)
     if p["progress"]:
         inline("Progress — decisions and unplanned entries", p["progress"], keep=logged_scope)
-    inline("Review disposition log", p["review"])
+    for log in p["reviews"]:
+        inline("Review disposition log", log)
     for plan in plans:
         inline("Test plan", plan)
     budget = vl.LEAN_CAP
@@ -392,7 +399,7 @@ def cmd_record(a):
     try:
         with open(a.input, encoding="utf-8") as fh:
             doc = json.load(fh)
-        problems = validate(doc, ids, [d.get("finding_id") for _, d in nits_of(p["review"])])
+        problems = validate(doc, ids, [d.get("finding_id") for _, d in nits_of(p["reviews"])])
     except (OSError, ValueError) as exc:
         problems = [str(exc)]
     if problems:

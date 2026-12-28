@@ -1,6 +1,6 @@
 ---
 name: verify
-version: 0.11.2
+version: 0.11.3
 description: |
   Independent verification of a unit of scoped work. A deterministic runner executes
   every finish-condition row the unit owns and records evidence; a judge from the
@@ -73,7 +73,8 @@ that `/plan` drafts a table for Alex to confirm once. Do not invent rows here.
 
 2.3 **Revision range** — per repo, `base..HEAD`, base from the ledger
 (`ledger-init.sh --repo`). An older phase with no recorded base: pass
-`--range REPO=BASE..HEAD` explicitly and say where the base came from. **An empty range
+`--range REPO=BASE..HEAD` explicitly and say where the base came from. A repo reviewed in lanes
+(`verify-contracts.md` §6.6) always needs it, ending at the head that holds every lane. **An empty range
 is a failure**, never a clean pass — on a direct-to-main repo a branch diff is empty by
 construction, which is why the range is explicit. A **commit-less unit** (its plan stub
 has no Review task, `/scope` §5.9: wiring inside a third-party app, a human-only step)

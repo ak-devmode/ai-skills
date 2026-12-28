@@ -149,12 +149,13 @@ REJECTIONS_ROW = re.compile(r"(^|-)rejections-justified$")  # the standard row (
 
 def rejections(scope, unit):
     """How many of the unit's findings currently stand `rejected` (latest disposition wins), from
-    `artifacts/review-<unit>.jsonl`; 0 with no review log — there is nothing to audit."""
-    log = os.path.join(scope or "", "artifacts", f"review-{unit}.jsonl")
+    `artifacts/review-<unit>.jsonl` and its lanes' logs (`vl.lane_logs`); 0 with no review log —
+    there is nothing to audit."""
     latest = {}
-    for r in vl.read_jsonl(log) if os.path.exists(log) else []:
-        if r.get("record") == "disposition":
-            latest[r.get("finding_id")] = r.get("disposition")
+    for log in [os.path.join(scope or "", "artifacts", f"review-{unit}.jsonl"), *vl.lane_logs(scope, unit)]:
+        for r in vl.read_jsonl(log):
+            if r.get("record") == "disposition":
+                latest[r.get("finding_id")] = r.get("disposition")
     return sum(1 for d in latest.values() if d == "rejected")
 
 
@@ -316,7 +317,9 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
         n = rejections(scope, own) if REJECTIONS_ROW.search(row["check_id"]) else None
         if n == 0:
             # nothing to audit: decided here from the review log, never sent to a judge (Alex, 2026-10-02)
-            rec.update(command=f"{vl.AUTO_PREFIX}no rejected disposition in review-{own}.jsonl", result="pass",
+            lanes = len(vl.lane_logs(scope, own))
+            rec.update(command=f"{vl.AUTO_PREFIX}no rejected disposition in review-{own}.jsonl"
+                       + (f" or its {lanes} lane log(s)" if lanes else ""), result="pass",
                        rung_reached=4, reason="0 rejected dispositions in the review log — nothing to audit")
             return rec
         rec.update(result="inconclusive", reason="judge row: awaiting judge")
@@ -408,6 +411,15 @@ def cmd_run(a):
         repo, _, rng = spec.partition("=")
         if repo and ".." in rng:
             explicit[repo] = rng.split("..", 1)
+    named = {vl.canonical_key(repo, a.projects) for repo, (_, h) in explicit.items() if h}
+    unnamed = sorted({r["repo"] for r in rows if not r["is_judge"] and vl.canonical_key(r["repo"], a.projects)
+                      in vl.lane_reviewed(scope, r["owner"].split("/")[0], a.projects) - named})
+    if unnamed:
+        print(vl.message("ERROR", "a repo reviewed in lanes has no named head", "--range for each, ending at the "
+                         "head that holds every lane", ", ".join(unnamed), a.table, "tooling",
+                         "add " + " ".join(f"--range {r}=<base>..<head>" for r in unnamed),
+                         f"{vl.CONTRACT} §6.6"), file=sys.stderr)
+        return vl.EXIT_EVAL
     ctx = {}
 
     def context(row):

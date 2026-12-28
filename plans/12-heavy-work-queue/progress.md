@@ -393,8 +393,8 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.4)
 **Last action:** Task 4.1 done on `feature/12-heavy-verify` (2026-12-28)
-**Next action:** Alex's answer on finding 12.4-r2-01, then 4.V
-**Open blockers:** 12.4-r2-01 (cascade stop): a failed install in the queue is recorded as if the check itself had started; the result is `inconclusive` either way
+**Next action:** Alex's answer after review round 3: take the reframe and run a fourth round, or stop
+**Open blockers:** 12.4-r3-01 (blocking) and 12.4-r3-02; not fixed (round cap and cascade stop)
 **Key files changed:** scripts/verify-run.py, templates/verify-contracts.md, verify/SKILL.md
 
 ### Session: 2026-12-28
@@ -432,6 +432,10 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 | 153.2 lint | pass, 113 s | pass, 15 s | same |
 
 Quick rows ran here both times, with the same verdicts. 211.9 and 22.2 ran on `68b0135`, before the review fixes; 153.2 on `a78b954`.
+
+- Verify run 1 (`12.4-20261228T073041-70bc`): 3 of 6 rows failed: rows here shared a changed worktree; r2-01's rejection (Alex had accepted it) judged wrong; 211.9's backbone differed. The first two fixed in `291ccd5`; the third is being rerun both ways.
+- Round 3: SHIP AFTER BLOCKING. r3-01: the reuse check misses ignored files, so a row here can still see an earlier one's build output. r3-02: an install that times out in the queue is still recorded as a started check.
+- Proposed reframe, not built: a new worktree for every row (deletes the sharing and its check), and a marker the job prints right before the check, from which machine and ran_at come (deletes the install messages it matches now).
 
 ### Task Detail
 - **4.1** "Rows" means rows with a time limit over the default 120 s. A quick check gains nothing from a slot and could wait behind long jobs.

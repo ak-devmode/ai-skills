@@ -7,13 +7,16 @@ and from the commits labelled with the phase, never typed by an agent.
   expected  tasks x median hours-per-task of the last 40 phases finished by then, to the nearest
             half hour. Set by `estimate`, worked out again by the first `start`, then fixed.
             No history: 2 hours, and it says so.
-  worked    half an hour lead-in, plus the gaps between labelled commits that are under 90 minutes
-            once waiting is taken out of them.
+  worked    the half hour before the first labelled commit and each gap up to the next one, with
+            waiting taken out; a stretch that is still 90 minutes or more is not work. The time
+            since the last commit counts once the next one lands, so finishing changes no hours.
   waiting   a card the phase cannot continue without is open (`wait` .. `resume`; overlaps count once).
   paused    the rest of the time since the start: asleep, out of credit.
 
 `history` fills past phases in once from commits, marked "from history". History and live phases
-use the same arithmetic. Nothing is ever written inside ai-skills: that repo is public.
+use the same arithmetic. Times are written into a private repo only (`verify_lib.not_private`):
+a public one is skipped and said, one whose origin cannot be read is an error. A git command that
+fails is an error too: hours counted from half the commits are never saved.
 
 A label is `13.0` in a subject with a `[` or `(`. It belongs to the plan of that number in the
 commit's own repo, else to one in its group: repos in one business folder, or the standalone repos
@@ -49,15 +52,22 @@ UNIT = re.compile(r"^(\d{1,3}(?:\.\d{1,2})?)-.*PLAN\.md$")
 
 # ---------- where things are ---------------------------------------------------------
 
-def git(path, *args):
+def git(path, *args, may_be_unset=False):
+    """git's output. A failure raises, since an empty answer would read as "no commits"; only a
+    config key may be unset (exit 1), which is ''."""
     p = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, timeout=80)
-    return p.stdout.strip() if p.returncode == 0 else ""
+    if p.returncode and not (may_be_unset and p.returncode == 1):
+        raise vl.ContractError(f"phase-clock: not saved, git {args[0]} failed in {path}: "
+                               f"{p.stderr.strip() or 'exit ' + str(p.returncode)}")
+    return p.stdout.strip()
 
 
 def main_repo(path):
-    """The main checkout holding `path` (a worktree maps to its main one), or ''."""
-    common = git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    return os.path.realpath(os.path.dirname(common)) if common else ""
+    """The main checkout holding `path` (a worktree maps to its main one), or '' outside any repo."""
+    top, _ = vl.destination(os.path.join(path, "x"))
+    if top is None:
+        return ""
+    return os.path.realpath(os.path.dirname(git(top, "rev-parse", "--path-format=absolute", "--git-common-dir")))
 
 
 def plan_files(root):
@@ -74,15 +84,19 @@ def plan_files(root):
 
 class World:
     """The repos under the projects root and the plans folders they hold. Worktrees (`.git` is a
-    file) and second clones of one origin are left out: their commits and plans are the first's."""
+    file) are left out: they share their main checkout's refs. Clones of one origin count as one
+    repo: the first holds its plans, and the commits of all of them are read, since any may hold
+    some it has not pushed (a commit two clones share has one time, so it counts once)."""
 
     def __init__(self, projects):
         self.projects = os.path.realpath(projects)
         found = [os.path.dirname(g) for pat in ("*/.git", "*/*/.git")
                  for g in glob.glob(os.path.join(self.projects, pat)) if os.path.isdir(g)]
-        self.first = {}                                   # origin (or path) -> the clone that counts
+        # a `.git` folder git itself calls no repo has no commits; any other trouble with one raises
+        found = [r for r in found if vl.destination(os.path.join(r, "x"))[0] == os.path.realpath(r)]
+        self.first, self.clones = {}, {}      # origin (or path) -> the clone that counts -> all of them
         for r in sorted(found, key=lambda r: (len(r), r)):
-            self.first.setdefault(self.origin(r), r)
+            self.clones.setdefault(self.first.setdefault(self.origin(r), r), []).append(r)
         self.repos = sorted(self.first.values())
         self.plans, self.roots = {}, []
         for r in self.repos:
@@ -95,12 +109,18 @@ class World:
 
     @staticmethod
     def origin(repo):
-        return git(repo, "config", "--get", "remote.origin.url") or repo
+        return git(repo, "config", "--get", "remote.origin.url", may_be_unset=True) or repo
 
     def home(self, path):
-        """The counted repo that holds `path`, or ''."""
+        """The counted repo that holds `path`, or ''. The checkout `path` is in joins its clones."""
         repo = main_repo(path)
-        return self.first.get(self.origin(repo), repo) if repo else ""
+        if not repo:
+            return ""
+        first = self.first.setdefault(self.origin(repo), repo)
+        clones = self.clones.setdefault(first, [])
+        if repo not in clones:
+            clones.append(repo)
+        return first
 
     def owners(self, repo, unit):
         """The repos whose plan a `unit` label in `repo` can mean."""
@@ -110,14 +130,13 @@ class World:
 
     def commits(self, home=None, unit=None):
         """{(repo holding the plan, unit): set of commit times}, for one phase or for all."""
-        repos = [r for r in self.repos if home is None or os.path.dirname(r) == os.path.dirname(home)]
-        if home and home not in repos:
-            repos.append(home)
+        repos = [(first, r) for first, clones in self.clones.items() for r in clones
+                 if home is None or os.path.dirname(first) == os.path.dirname(home)]
         out = {}
         with ThreadPoolExecutor(6) as ex:
-            logs = ex.map(lambda r: git(r, "log", "--all", "--no-merges", f"--since={SINCE}",
+            logs = ex.map(lambda r: git(r[1], "log", "--all", "--no-merges", f"--since={SINCE}",
                                         "--format=%at%x09%s"), repos)
-            for repo, log in zip(repos, logs):
+            for (repo, _), log in zip(repos, logs):
                 for line in log.splitlines():
                     at, _, subject = line.partition("\t")
                     if "[" not in subject and "(" not in subject:
@@ -125,15 +144,24 @@ class World:
                     for u in set(LABEL.findall(subject)) | set(WHOLE.findall(subject)):
                         if unit and u != unit:
                             continue
-                        for owner in self.owners(repo, u) or ([home] if repo == home else []):
+                        for owner in self.owners(repo, u):
                             out.setdefault((owner, u), set()).add(int(at))
         return out
 
 
 def tasks_in(plan):
+    """The plan's tasks: headings that say `Task `, or hold the `**Type**:` field of
+    /markdown-style §8.6.1 (`### 1.1 First change`). Phase and checkpoint headings are not tasks.
+    A plan with neither counts its checkboxes."""
     with open(plan, encoding="utf-8", errors="ignore") as fh:
         text = fh.read()
-    return len(re.findall(r"^#+ .*Task ", text, re.M)) or len(re.findall(r"^\s*- \[[ x]\]", text, re.M))
+    n = 0
+    for part in re.split(r"^(?=#+ )", text, flags=re.M):
+        head, _, body = part.partition("\n")
+        if not head.startswith("#") or re.match(r"#+ (Phase\b|\W*CHECKPOINT\b)", head):
+            continue
+        n += bool("Task " in head or re.search(r"^\s*- \*\*Type(\*\*:|:\*\*)", body, re.M))
+    return n or len(re.findall(r"^\s*- \[[ x]\]", text, re.M))
 
 
 # ---------- the arithmetic -----------------------------------------------------------
@@ -148,15 +176,13 @@ def overlap(a, b, spans):
     return total
 
 
-def worked(times, waits=(), until=None):
-    """Seconds of work: the lead-in plus every gap that is under 90 minutes without its waiting."""
+def worked(times, waits=()):
+    """Seconds of work: the lead-in and the gaps between commits, each without its waiting, that
+    are under 90 minutes."""
     pts = sorted(times)
-    if not pts:
-        return 0
-    if until and until > pts[-1]:
-        pts.append(until)
-    gaps = [b - a - overlap(a, b, waits) for a, b in zip(pts, pts[1:])]
-    return LEAD + sum(g for g in gaps if g < GAP)
+    spans = [(pts[0] - LEAD, pts[0]), *zip(pts, pts[1:])] if pts else []
+    net = [b - a - overlap(a, b, waits) for a, b in spans]
+    return sum(n for n in net if n < GAP)
 
 
 def expected(tasks, past, now):
@@ -170,14 +196,14 @@ def expected(tasks, past, now):
 
 def state(records, unit):
     """One phase's events folded into {expected_hours, basis, began, ended, waits, ...}, or None."""
-    st = {"unit": unit, "began": None, "ended": None, "waits": [], "open": {}, "last": None}
+    st = {"unit": unit, "began": None, "ended": None, "waits": [], "open": {}, "last": None, "fixed": False}
     seen = False
     for r in records:
         if r["unit"] != unit:
             continue
         seen, ev = True, r["event"]
-        if ev == "estimate" or (ev == "start" and st["began"] is None):
-            st.update({k: r[k] for k in ("expected_hours", "basis", "tasks")})
+        if "expected_hours" in r:      # an estimate, or the first start: one filled in from history has none
+            st.update({k: r[k] for k in ("expected_hours", "basis", "tasks")}, fixed=ev == "start")
         if ev == "start":
             st["began"], st["ended"] = st["began"] or r["at"], None
         elif ev == "wait":
@@ -195,7 +221,7 @@ def state(records, unit):
 def measure(st, times, now):
     """{worked,waiting,paused}_hours of a phase up to `now` (its end, once finished)."""
     waits = st["waits"] + [(at, now) for at in st["open"].values()]
-    work = worked(times, waits, None if st["ended"] else now)
+    work = worked(times, waits)
     began = min([st["began"] or now] + [t - LEAD for t in times])
     wait = overlap(began, now, waits)
     return {"worked_hours": round(work / 3600, 2), "waiting_hours": round(wait / 3600, 2),
@@ -229,12 +255,26 @@ def past_phases(world):
     return out
 
 
+def target(scope):
+    """The real path of a scope's times.jsonl, or None (and said) in a public repo. Raises when the
+    repo it is in cannot be told to be private."""
+    path = os.path.realpath(os.path.join(scope, "times.jsonl"))
+    top, slug = vl.destination(path)
+    why = vl.not_private(top, slug)
+    if why and slug in vl.PUBLIC_REMOTES:
+        print(f"phase-clock: not saved, {scope} is {why}")
+        return None
+    if why:
+        raise vl.ContractError(f"phase-clock: not saved, {path} is {why}")
+    return path
+
+
 def save(scope, recs):
-    """Append, read back. False (and said) for a scope inside ai-skills: that repo is public."""
-    if main_repo(scope) and main_repo(scope) == main_repo(os.path.dirname(os.path.abspath(__file__))):
-        print("phase-clock: not saved, times never go into ai-skills (public)")
+    """Append, read back. False (and said) in a public repo."""
+    path = target(scope)
+    if path is None:
         return False
-    vl.append_verified(os.path.join(scope, "times.jsonl"), recs)
+    vl.append_verified(path, recs)
     return True
 
 
@@ -242,23 +282,25 @@ def save(scope, recs):
 
 def cmd_estimate(a, world, st):
     """Set the expected time; once the phase has started it only repeats the fixed one."""
-    if st and st["began"]:
+    if st and st["fixed"]:
         print(f"{a.unit}: expected {st['expected_hours']} h, fixed when the phase started")
         return
     n = tasks_in(a.plan)
     hours, basis = expected(n, past_phases(world), a.now)
     print(f"{a.unit}: expected {hours} h ({n} tasks, {basis})")
-    if not st or st["tasks"] != n or st["expected_hours"] != hours:
+    if not st or st.get("tasks") != n or st.get("expected_hours") != hours:
         save(a.scope, [{"event": "estimate", "unit": a.unit, "at": a.now, "tasks": n,
                         "expected_hours": hours, "basis": basis}])
 
 
 def cmd_start(a, world, st):
+    if target(a.scope) is None:
+        return
     if st and st["began"] and not st["ended"]:
         print(f"{a.unit}: clock already running, expected {st['expected_hours']} h")
         return
     rec = {"event": "start", "unit": a.unit, "at": a.now}
-    if st and st["began"]:
+    if st and st["fixed"]:
         print(f"{a.unit}: clock continues, earlier time kept")
     else:
         n = tasks_in(a.plan)
@@ -281,15 +323,19 @@ def cmd_wait(a, world, st):
 
 
 def times_of(a, world):
+    """The times of the phase's commits up to now."""
     home = world.home(a.scope)
-    return world.commits(home, a.unit).get((home, a.unit), set()) if home else set()
+    if not home:
+        return set()
+    world.plans.setdefault(home, {}).setdefault(a.unit, a.plan)     # the first clone may not have it yet
+    return {t for t in world.commits(home, a.unit).get((home, a.unit), ()) if t <= a.now}
 
 
 def cmd_finish(a, world, st):
     if st and st["ended"]:
         print(f"{a.unit}: clock already finished")
         return
-    times = {t for t in times_of(a, world) if t <= a.now}
+    times = times_of(a, world)
     if not (st and st["began"]) and (not a.plan or len(times) < ENOUGH):
         print(f"{a.unit}: the clock never started and too few commits carry its label, not timed")
         return
@@ -343,20 +389,27 @@ def is_done(plan, unit):
     try:
         with open(os.path.join(folder, "PLANS-INDEX.md"), encoding="utf-8") as fh:
             rows = [[c.strip() for c in line.split("|")] for line in fh if line.startswith("|")]
-    except OSError:
+    except FileNotFoundError:
         return False
     return any(len(r) > 2 and r[1].strip("*") == unit and re.search(r"✅|\bdone\b", r[2], re.I) for r in rows)
 
 
 def cmd_history(a, world):
     """The one-time fill: every finished phase with enough commits and no clock record yet."""
-    here = main_repo(os.path.dirname(os.path.abspath(__file__)))
-    filled = 0
+    filled, targets, refused = 0, {}, []
     for (repo, unit), times in sorted(world.commits().items()):
         plan = world.plans.get(repo, {}).get(unit)
-        if repo == here or not plan or len(times) < ENOUGH or not is_done(plan, unit):
+        if not plan or len(times) < ENOUGH or not is_done(plan, unit):
             continue
         scope = os.path.dirname(plan)
+        if scope not in targets:
+            try:
+                targets[scope] = target(scope)
+            except vl.ContractError as exc:      # one unreadable repo must not hold back the others
+                targets[scope] = None
+                refused.append(exc.msg)
+        if targets[scope] is None:
+            continue
         st = state(read(scope), unit)
         if st and st["began"]:
             continue
@@ -365,6 +418,8 @@ def cmd_history(a, world):
             continue
         filled += 1
     print(f"history: {filled} past phases {'would be ' if a.dry_run else ''}filled in from commits")
+    if refused:
+        raise vl.ContractError("\n".join(refused))
 
 
 def main():

@@ -1,0 +1,67 @@
+{
+  "verdicts": [
+    {
+      "check_id": "p3-names-resolve",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "Independently reran the resolver against the exact revision range: seven identifiers resolved, zero unresolved."
+    },
+    {
+      "check_id": "p3-scope-deliverables",
+      "verdict": "fail",
+      "rung_reached": 3,
+      "reason": "Completed results remain vulnerable before the asynchronous upload. A freeze during that interval followed by AWS termination deletes their only copy, violating the persistence deliverable."
+    },
+    {
+      "check_id": "p3-no-overbuild",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "The range adds focused lifecycle, stack, setup, approval and test code while reusing the existing queue and snapshot machinery."
+    },
+    {
+      "check_id": "p3-rejections-justified",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "The two deployment-order rejections are supported by the consumer and approval guards. The former r4-01 rejection is superseded by a fixed disposition; independently exercising 2e38685 confirms conservative replacement accounting."
+    },
+    {
+      "check_id": "vm-tests",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "The pinned runner passed 35 tests. Inspected tests exercise missing config, approval reuse, unreadable records, cap admission, concurrent starts, interrupted startup, unconfirmed deadlines and idle termination."
+    },
+    {
+      "check_id": "vm-live-run",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "Inspected original job outputs and freeze script/log. Post-termination result files match all four receipt hashes and have timestamps after removal. Retained AWS responses show scheduled frozen-instance removal, an empty group and zero remaining volumes."
+    },
+    {
+      "check_id": "p3-failures-tested",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "Mapped all seven AWS failure rows to forced tests or retained live evidence, including startup interruptions, deadline refusal, approval, concurrent writes, cap/record failures, expired login, freezing and post-removal retrieval."
+    }
+  ],
+  "findings": [
+    {
+      "check_id": "p3-scope-deliverables",
+      "lens": "conformance",
+      "severity": "high",
+      "where": "scripts/heavy.py:526; scripts/heavy_vm.py:249-278; scripts/heavy-vm.yaml:110",
+      "text": "finish() publishes completion before any durable upload. Only the separate watcher uploads results, polling every ten seconds. If the machine freezes after completion and before upload, its arranged termination deletes the disk, losing output, result metadata and brought files. No recorded decision exempts this persistence gap."
+    },
+    {
+      "check_id": "p3-scope-deliverables",
+      "lens": "rejection-audit",
+      "severity": "medium",
+      "where": "artifacts/review-12.3.jsonl: 12.3-r1-05; scripts/tests/test_heavy_vm.py:431-445",
+      "text": "The recorded fix 50d7d98 protects graceful shutdown but does not complete r1-05's durability requirement near the independent deadline. The persistence test explicitly uploads through watch() before removing the machine, excluding the remaining loss window."
+    }
+  ],
+  "nit_checks": [],
+  "lever_candidates": [],
+  "feature_map": "n/a",
+  "judge": "codex gpt-6.1-sol",
+  "run_id": "12.3-20261228T055518-94bd"
+}

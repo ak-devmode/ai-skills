@@ -45,3 +45,5 @@ Afterwards: all four results read from the bucket with their output and exit cod
 starts together. The one-time end (08:19:41) was still arranged and sets a group of zero to zero.
 
 A ready-made machine image was considered (Alex) and left out: it would save under a minute of setup, and part of a project's first run.
+
+Raw answers behind the last part: `aws-live-receipts.md`.

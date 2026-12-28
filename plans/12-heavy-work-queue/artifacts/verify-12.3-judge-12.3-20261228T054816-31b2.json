@@ -1,0 +1,88 @@
+{
+  "verdicts": [
+    {
+      "check_id": "p3-names-resolve",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "Independently reran the resolver on the exact revision range: seven identifiers resolved, zero unresolved."
+    },
+    {
+      "check_id": "p3-scope-deliverables",
+      "verdict": "fail",
+      "rung_reached": 4,
+      "reason": "The AWS lifecycle, approval, overflow and persistence code landed, but replacement-instance accounting can permit a reservation beyond the monthly cap. An assertion against the real settle(), spent() and up() functions reproduced this."
+    },
+    {
+      "check_id": "p3-no-overbuild",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "The range adds focused AWS lifecycle code, one stack, setup, approval hook and tests, while reusing the existing queue and snapshot machinery."
+    },
+    {
+      "check_id": "p3-rejections-justified",
+      "verdict": "fail",
+      "rung_reached": 4,
+      "reason": "The two deployment-order rejections are supported by the consumer and approval checks. However, rejected finding 12.3-r4-01 remains reproducible and permits starts beyond the cap. Its recorded risk acceptance does not establish the unchanged finish condition."
+    },
+    {
+      "check_id": "vm-tests",
+      "verdict": "fail",
+      "rung_reached": 4,
+      "reason": "The pinned runner genuinely passed 34 tests, but their cap coverage omits replacement intervals. A separate assertion reproduced up() requesting capacity one when actual monthly usage plus the new maximum age exceeded the cap."
+    },
+    {
+      "check_id": "vm-live-run",
+      "verdict": "inconclusive",
+      "rung_reached": 2,
+      "reason": "Inspected raw job outputs and freeze.log supporting successful AWS jobs and scheduled removal of the frozen instance. Post-removal bucket reads and the final resource inventory remain unconfirmed independently; the read-only AWS query failed because its endpoint was inaccessible."
+    },
+    {
+      "check_id": "p3-failures-tested",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "Mapped all seven AWS failure rows to forced tests or raw live evidence: crash points, refused/unconfirmed end, absent/reused approval, concurrent starts/cap/unreadable record, expired login, frozen-machine removal, and retrieval after removal."
+    }
+  ],
+  "findings": [
+    {
+      "check_id": "p3-scope-deliverables",
+      "lens": "conformance",
+      "severity": "medium",
+      "where": "scripts/heavy_vm.py:164-174,328-345",
+      "text": "Settlement combines separate instance lifetimes at the earliest launch timestamp, losing replacement gaps when allocating usage across months. A read-only probe produced 340 recorded January minutes versus 400 actual minutes, then up() allowed another 240-minute maximum lifetime under a 600-minute cap. This is a recorded accepted risk, not an unplanned change, but the strict cap deliverable remains unmet."
+    },
+    {
+      "check_id": "p3-rejections-justified",
+      "lens": "rejection-audit",
+      "severity": "medium",
+      "where": "artifacts/review-12.3.jsonl:46",
+      "text": "12.3-r4-01 was rejected because the undercount was considered an acceptable estimate. Independently reproduced both its reported 55-versus-60-minute discrepancy and a larger replacement-gap case that permits exceeding the cap. The rejection leaves the technical defect unfixed."
+    },
+    {
+      "check_id": "vm-tests",
+      "lens": "evidence",
+      "severity": "medium",
+      "where": "scripts/tests/test_heavy_vm.py:241-256,284-292",
+      "text": "The cap tests cover ordinary reservations, month overlap and one delayed launch, but not multiple replacement intervals across a month boundary. Their passing result therefore does not prove the row's cap guarantee; an additional assertion against the production functions failed."
+    },
+    {
+      "check_id": "vm-live-run",
+      "lens": "evidence",
+      "severity": "medium",
+      "where": "artifacts/aws-live-run.md:44-45",
+      "text": "The post-removal result reads and absence of chargeable leftovers are stated in prose. Available raw job and freeze logs substantiate other parts of the condition, but I could not confirm these final claims from AWS or retained response receipts."
+    }
+  ],
+  "nit_checks": [],
+  "lever_candidates": [
+    {
+      "lever_id": "durable-live-run-evidence",
+      "check_id": "vm-live-run",
+      "gap": "Post-termination result retrieval and final resource inventory lack independently accessible receipts; AWS access was unavailable.",
+      "lever": "A read-only collector that retains timestamped ASG/EC2/EBS inventory, post-termination S3 result reads and the tested SHA beside the scope."
+    }
+  ],
+  "feature_map": "n/a",
+  "judge": "codex gpt-6.1-sol",
+  "run_id": "12.3-20261228T054816-31b2"
+}

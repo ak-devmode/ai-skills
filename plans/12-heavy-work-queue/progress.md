@@ -393,7 +393,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.4)
 **Last action:** Task 4.1 done on `feature/12-heavy-verify` (2026-12-28)
-**Next action:** review round 4 and the comparison on `66e693e`, then verify run 2; merge only if both pass
+**Next action:** 22.2 once more both ways, then verify run 2 (the last without asking); merge only if it passes
 **Open blockers:** none
 **Key files changed:** scripts/verify-run.py, templates/verify-contracts.md, verify/SKILL.md
 
@@ -439,6 +439,22 @@ Quick rows ran here both times, with the same verdicts. 211.9 and 22.2 ran on `6
 
 - Alex, 2026-12-28: yes to the reframe, a fourth round, and merging into `main` only if that review and the final check both pass. Built in `66e693e`; its test fails on the old code.
 - Second comparison (`291ccd5`): all rows the same except 22.2's suites, pass here and fail on homelab: IRIS's `TestPHITypesRedactInLogs` looks for "1980" in the whole log line and the time read 53.02919806. A flaky IRIS test, still on its `main`; not touched.
+
+- Round 4 (a new lineage, `291ccd5..66e693e`): SHIP, no findings.
+- Third comparison, all three units on the final code `66e693e` (seconds here / on homelab):
+
+| Unit, check | Here | Through the queue | |
+|---|---|---|---|
+| 211.9 consultation | pass, 13 | pass, 2 | same |
+| 211.9 radiology | pass, 8 | pass, 3 | same |
+| 211.9 backbone | fail, 374 | fail, 276 | same: the two eticket tests |
+| 22.2 migration | pass, 104 | pass, 67 | same |
+| 22.2 spine | pass, 17 | pass, 15 | same |
+| 22.2 suites | fail, 125 | pass, 162 | the flaky IRIS test again, here this time: "1980" in the time 04.19809 |
+| 22.2 web | pass, 88 | pass, 123 (stays here) | same |
+| 153.2 lint | pass, 33 | pass, 16 | same |
+
+- An extra queue run of 22.2 on `291ccd5`, overlapping this comparison: suites pass on homelab; web fail here, ten unit tests over their 5 s limit under load.
 
 ### Task Detail
 - **4.1** "Rows" means rows with a time limit over the default 120 s. A quick check gains nothing from a slot and could wait behind long jobs.

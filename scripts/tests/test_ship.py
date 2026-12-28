@@ -514,6 +514,43 @@ class Picks(Fixture):
                 self.assertEqual(rc, int(want == both), self.out)
                 self.assertIn(want, self.stop() if rc else "\n".join(self.out))
 
+    def test_go_mod_requirements_never_decide_a_partial_landing(self):
+        # WellMed 246: backbone #1185 "kept" 5 of 3151 edits on staging — go.mod requirements a separate
+        # dependency bump had put there — which stopped the plan although nothing of #1185 was on staging.
+        mod = ("module example.org/svc\n\ngo 1.22\n\nrequire (\n\tx.org/crypto v0.1.0\n\tx.org/keep v1.0.0\n"
+               "\tx.org/net v0.1.0 // indirect\n)\n\nrequire x.org/one v0.1.0\n\nexclude (\n\tx.org/bad v0.1.0\n)\n")
+        real, real2 = ("a.txt", "line 3\n", "line 3 one\n"), ("a.txt", "line 10\n", "line 10 one\n")
+        crypto = ("go.mod", "crypto v0.1.0", "crypto v0.60.0")
+        net = ("go.mod", "net v0.1.0 // indirect", "net v0.64.0 // indirect")
+        one = ("go.mod", "require x.org/one v0.1.0", "require x.org/one v0.2.0")
+        brace = ("a.txt", "line 20\n", "line 20\n}\n")
+        repl = ("go.mod", "\nexclude (", "\nreplace x.org/keep => ../keep\n\nexclude (")
+        excl = ("go.mod", "\tx.org/bad v0.1.0\n", "\tx.org/bad v0.1.0\n\tx.org/bad v0.2.0\n")
+        absent, landed, part = "pick #1  landed -", "pick -  landed #1", "partly on origin/staging"
+        for name, pr, on_target, want in (
+                ("requirements there, real edit absent", [real, crypto, net, one], [crypto, net, one], absent),
+                ("one requirement and a brace there", [real, crypto, net, brace], [crypto, brace], absent),
+                ("every edit there", [real, crypto, net], [real, crypto, net], landed),
+                ("one real edit of two", [real, real2, crypto], [real, crypto], part),
+                ("real edit there, its requirement missing", [real, crypto], [real], part),
+                ("only requirements, there", [crypto, net], [crypto, net], landed),
+                ("only requirements, absent", [crypto, net], [], absent),
+                ("only requirements, one of two", [crypto, net], [crypto], part),
+                ("a replace there", [real, crypto, repl], [crypto, repl], part),
+                ("an exclude there", [real, crypto, excl], [crypto, excl], part)):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                self.repo("svc", {"a.txt": "".join(f"line {i}\n" for i in range(30)), "go.mod": mod})
+                self.config({"svc": ""})
+                self.feature("svc", 1, pr)
+                for e in on_target:
+                    self.hotfix("svc", "staging", *e, "another change")
+                self.scope("s1", [("svc", 1)])
+                rc = self.ship("plan", "--config", self.cfg, "--to", "staging", "s1")
+                self.assertEqual(rc, int(want == part), self.out)
+                self.assertIn(want, self.stop() if rc else "\n".join(self.out))
+
     def test_lines_the_target_never_had_are_not_a_partial_landing(self):
         self.repo("svc")
         self.config({"svc": ""})

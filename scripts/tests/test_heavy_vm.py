@@ -1,8 +1,10 @@
 """heavy_vm.py: nothing in AWS without the private config and a person's yes. AWS is a stand-in on PATH."""
 
+import ipaddress
 import json
 import os
 import pty
+import re
 import subprocess
 import sys
 import tempfile
@@ -21,6 +23,8 @@ isolation = "none"
 profile = "testing"
 region = "nowhere-1"
 machine = "m1.test"
+network = "vpc-test"
+subnets = ["subnet-a", "subnet-b"]
 disk_gb = 10
 usd_per_100_hours = 53
 cap_usd_month = 50
@@ -32,6 +36,7 @@ FAKE = """#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["AWS_CALLS"], "a") as f: f.write(json.dumps(sys.argv[1:]) + "\\n")
 if sys.argv[1] == "sts": print(json.dumps({"Account": "000000000000", "Arn": "arn:aws:iam::000000000000:user/tester"}))
+if sys.argv[2] == "describe-vpcs": print(json.dumps(["Shared"]))
 if sys.argv[2] == "list-roles": print(json.dumps({"Roles": [{"RoleName": "AWSServiceRoleForAutoScaling"}]}))
 """
 
@@ -87,13 +92,15 @@ class Setup(unittest.TestCase):
         self.assertIn("no [aws]", out)
 
     def test_a_bad_setting_is_refused(self):
-        for bad in (("cap_usd_month = 50", "cap_usd_month = 0"), ("cap_usd_month = 50\n", ""), ('machine = "m1.test"', 'machine = ""')):
+        for bad in (("cap_usd_month = 50", "cap_usd_month = 0"), ("cap_usd_month = 50\n", ""), ('machine = "m1.test"', 'machine = ""'),
+                    ('network = "vpc-test"\n', ''), ('["subnet-a", "subnet-b"]', '[]')):
             self.config(CONF.replace(*bad))
             self.assertEqual((self.in_terminal("yes")[0], self.calls()), (1, []), bad)
 
     def test_anything_but_yes_changes_nothing(self):
         code, out = self.in_terminal("y")
-        self.assertEqual((code, [c[0] for c in self.calls()]), (1, ["sts"]))
+        self.assertEqual((code, [c[0] for c in self.calls()]), (1, ["sts", "ec2"]))
+        self.assertIn("Shared (vpc-test)", out)
         self.assertIn("nothing changed", out)
 
     def test_yes_deploys_to_the_configured_account(self):
@@ -105,7 +112,19 @@ class Setup(unittest.TestCase):
         self.assertEqual(call[call.index("--profile") + 1], "testing")
         self.assertEqual(call[call.index("--region") + 1], "nowhere-1")
         self.assertIn("Machine=m1.test", call)
+        self.assertIn("Network=vpc-test", call)
+        self.assertIn("Subnets=subnet-a,subnet-b", call)
         self.assertIn('SshKeys=["ssh-ed25519 AAAAkey"]', call, "the comment names a person and stays behind")
+
+
+    def test_the_machine_reaches_every_public_address_and_no_private_one(self):
+        with open(os.path.join(os.path.dirname(VM), "heavy-vm.yaml")) as f:
+            text = f.read()
+        self.assertIn("SecurityGroupIngress: []", text)
+        out = [ipaddress.ip_network(n) for n in re.findall(r"CidrIp: ([0-9./]+)", text)]
+        private = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+        self.assertFalse([(o, p) for o in out for p in private if o.overlaps(p)])
+        self.assertEqual(list(ipaddress.collapse_addresses(out + private)), [ipaddress.ip_network("0.0.0.0/0")])
 
 
 if __name__ == "__main__":

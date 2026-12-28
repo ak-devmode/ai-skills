@@ -1,5 +1,5 @@
-# heavy-vm.yaml — what heavy_vm.py needs in AWS, as one CloudFormation stack: a network of its own, a group of at
-# most one machine (normally none), its launch settings, its role, and a bucket for results and the hours record.
+# heavy-vm.yaml — what heavy_vm.py needs in AWS, as one CloudFormation stack: a group of at most one machine
+# (normally none) in a network that already exists, its launch settings, its role, and a bucket for results and hours.
 # Nothing here costs money while no machine runs, beyond stored results. No account details: this repo is public.
 # Deployed only by a person, with `heavy_vm.py setup`. Deleting the stack removes everything; empty the bucket first.
 AWSTemplateFormatVersion: "2010-09-09"
@@ -7,6 +7,8 @@ Description: heavy - one build and test machine on demand
 
 Parameters:
   Machine: {Type: String}
+  Network: {Type: "AWS::EC2::VPC::Id"}
+  Subnets: {Type: "List<AWS::EC2::Subnet::Id>", Description: "public ones, with a route to the internet"}
   DiskGb: {Type: Number}
   SshKeys: {Type: String, Description: "JSON list of the public keys that may log in, through Session Manager only"}
   Image:
@@ -14,43 +16,46 @@ Parameters:
     Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
 
 Resources:
-  Network:
-    Type: AWS::EC2::VPC
-    Properties:
-      CidrBlock: 10.250.0.0/24
-      EnableDnsSupport: true
-      EnableDnsHostnames: true
-      Tags: [{Key: Name, Value: heavy-runner}]
-  Internet:
-    Type: AWS::EC2::InternetGateway
-  Attach:
-    Type: AWS::EC2::VPCGatewayAttachment
-    Properties: {VpcId: !Ref Network, InternetGatewayId: !Ref Internet}
-  Routes:
-    Type: AWS::EC2::RouteTable
-    Properties: {VpcId: !Ref Network}
-  Out:
-    Type: AWS::EC2::Route
-    DependsOn: Attach
-    Properties: {RouteTableId: !Ref Routes, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Internet}
-  SubnetA:
-    Type: AWS::EC2::Subnet
-    Properties: {VpcId: !Ref Network, CidrBlock: 10.250.0.0/26, AvailabilityZone: !Select [0, !GetAZs ""]}
-  SubnetB:
-    Type: AWS::EC2::Subnet
-    Properties: {VpcId: !Ref Network, CidrBlock: 10.250.0.64/26, AvailabilityZone: !Select [1, !GetAZs ""]}
-  RouteA:
-    Type: AWS::EC2::SubnetRouteTableAssociation
-    Properties: {SubnetId: !Ref SubnetA, RouteTableId: !Ref Routes}
-  RouteB:
-    Type: AWS::EC2::SubnetRouteTableAssociation
-    Properties: {SubnetId: !Ref SubnetB, RouteTableId: !Ref Routes}
-  NothingIn:
+  # The network is shared with real servers, and tests run any code: every private address (10/8, 172.16/12, 192.168/16)
+  # is left out here, because a security group can only allow. Tests: test_heavy_vm.py works the list out again.
+  PublicOnly:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: heavy runner - no way in, everything out
+      GroupDescription: heavy runner - no way in, and out to public addresses only
       VpcId: !Ref Network
       SecurityGroupIngress: []
+      SecurityGroupEgress:
+        - {IpProtocol: "-1", CidrIp: 0.0.0.0/5}
+        - {IpProtocol: "-1", CidrIp: 8.0.0.0/7}
+        - {IpProtocol: "-1", CidrIp: 11.0.0.0/8}
+        - {IpProtocol: "-1", CidrIp: 12.0.0.0/6}
+        - {IpProtocol: "-1", CidrIp: 16.0.0.0/4}
+        - {IpProtocol: "-1", CidrIp: 32.0.0.0/3}
+        - {IpProtocol: "-1", CidrIp: 64.0.0.0/2}
+        - {IpProtocol: "-1", CidrIp: 128.0.0.0/3}
+        - {IpProtocol: "-1", CidrIp: 160.0.0.0/5}
+        - {IpProtocol: "-1", CidrIp: 168.0.0.0/6}
+        - {IpProtocol: "-1", CidrIp: 172.0.0.0/12}
+        - {IpProtocol: "-1", CidrIp: 172.32.0.0/11}
+        - {IpProtocol: "-1", CidrIp: 172.64.0.0/10}
+        - {IpProtocol: "-1", CidrIp: 172.128.0.0/9}
+        - {IpProtocol: "-1", CidrIp: 173.0.0.0/8}
+        - {IpProtocol: "-1", CidrIp: 174.0.0.0/7}
+        - {IpProtocol: "-1", CidrIp: 176.0.0.0/4}
+        - {IpProtocol: "-1", CidrIp: 192.0.0.0/9}
+        - {IpProtocol: "-1", CidrIp: 192.128.0.0/11}
+        - {IpProtocol: "-1", CidrIp: 192.160.0.0/13}
+        - {IpProtocol: "-1", CidrIp: 192.169.0.0/16}
+        - {IpProtocol: "-1", CidrIp: 192.170.0.0/15}
+        - {IpProtocol: "-1", CidrIp: 192.172.0.0/14}
+        - {IpProtocol: "-1", CidrIp: 192.176.0.0/12}
+        - {IpProtocol: "-1", CidrIp: 192.192.0.0/10}
+        - {IpProtocol: "-1", CidrIp: 193.0.0.0/8}
+        - {IpProtocol: "-1", CidrIp: 194.0.0.0/7}
+        - {IpProtocol: "-1", CidrIp: 196.0.0.0/6}
+        - {IpProtocol: "-1", CidrIp: 200.0.0.0/5}
+        - {IpProtocol: "-1", CidrIp: 208.0.0.0/4}
+        - {IpProtocol: "-1", CidrIp: 224.0.0.0/3}
 
   Store:
     Type: AWS::S3::Bucket
@@ -103,7 +108,7 @@ Resources:
         InstanceType: !Ref Machine
         IamInstanceProfile: {Arn: !GetAtt Profile.Arn}
         MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1}      # containers cannot reach the role
-        NetworkInterfaces: [{DeviceIndex: 0, AssociatePublicIpAddress: true, Groups: [!Ref NothingIn]}]
+        NetworkInterfaces: [{DeviceIndex: 0, AssociatePublicIpAddress: true, Groups: [!Ref PublicOnly]}]
         BlockDeviceMappings:
           - {DeviceName: /dev/sda1, Ebs: {VolumeSize: !Ref DiskGb, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}}
         TagSpecifications:
@@ -117,12 +122,11 @@ Resources:
 
   Group:
     Type: AWS::AutoScaling::AutoScalingGroup
-    DependsOn: [Out, RouteA, RouteB]
     Properties:
       AutoScalingGroupName: heavy-runner
       MinSize: "0"
       MaxSize: "1"                 # one machine at a time, whatever any record says
-      VPCZoneIdentifier: [!Ref SubnetA, !Ref SubnetB]
+      VPCZoneIdentifier: !Ref Subnets
       LaunchTemplate: {LaunchTemplateId: !Ref Launch, Version: !GetAtt Launch.LatestVersionNumber}
   DailyEnd:
     Type: AWS::AutoScaling::ScheduledAction

@@ -22,7 +22,7 @@ import heavy  # noqa: E402
 from snapshot_lib import Stop  # noqa: E402
 
 STACK = "heavy-runner"
-TEXT, NUMBERS = ("profile", "region", "machine"), ("disk_gb", "cap_usd_month", "idle_min", "max_hours", "usd_per_100_hours")
+TEXT, NUMBERS = ("profile", "region", "machine", "network"), ("disk_gb", "cap_usd_month", "idle_min", "max_hours", "usd_per_100_hours")
 
 
 def settings():
@@ -35,6 +35,8 @@ def settings():
     for k in NUMBERS:
         if type(conf.get(k)) is not int or conf[k] < 1:
             raise Stop(f"{heavy.CONFIG}: aws.{k} must be a whole number above 0")
+    if not isinstance(conf.get("subnets"), list) or not conf["subnets"] or not all(isinstance(s, str) and s.startswith("subnet-") for s in conf["subnets"]):
+        raise Stop(f"{heavy.CONFIG}: aws.subnets must list public subnets of aws.network")
     if not conf.get("ssh_keys") or not all(isinstance(k, str) and k.startswith("ssh-") for k in conf["ssh_keys"]):
         raise Stop(f"{heavy.CONFIG}: aws.ssh_keys must list public keys")
     return conf
@@ -52,8 +54,9 @@ def setup(conf):
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise Stop("setup asks a person, so it only runs in a terminal")
     who = json.loads(aws(conf, "sts", "get-caller-identity", "--output", "json"))
+    names = json.loads(aws(conf, "ec2", "describe-vpcs", "--vpc-ids", conf["network"], "--query", "Vpcs[0].Tags[?Key=='Name'].Value", "--output", "json"))
     print(f"""Account {who['Account']} (profile {conf['profile']}, {who['Arn'].split('/')[-1]}), region {conf['region']}, stack "{STACK}":
-  - a network of its own, with no way in and no link to other networks
+  - firewall rules in the existing network {' '.join(names or [])} ({conf['network']}): no way in, and no way to its other servers
   - a group of at most one {conf['machine']} with a {conf['disk_gb']} GB disk; it starts none now
   - a role for that machine: be reached through Session Manager, leave results, end itself
   - a private bucket; results are deleted after 7 days
@@ -68,7 +71,8 @@ Nothing here costs money until a machine starts.""")
         time.sleep(10)
     aws(conf, "cloudformation", "deploy", "--stack-name", STACK, "--capabilities", "CAPABILITY_IAM", "--no-fail-on-empty-changeset",
         "--template-file", os.path.join(os.path.dirname(os.path.abspath(__file__)), "heavy-vm.yaml"),
-        "--parameter-overrides", f"Machine={conf['machine']}", f"DiskGb={conf['disk_gb']}", f"SshKeys={keys}", show=True)
+        "--parameter-overrides", f"Machine={conf['machine']}", f"DiskGb={conf['disk_gb']}", f"Network={conf['network']}",
+        f"Subnets={','.join(conf['subnets'])}", f"SshKeys={keys}", show=True)
     print("Set up. No machine is running.")
 
 

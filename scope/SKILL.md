@@ -65,7 +65,7 @@ do not mint a new phase just because you estimate the work won't fit one window.
 
 If a boundary isn't one of A–F, it is not a phase boundary — it's just a long phase.
 Every phase-ending CHECKPOINT this skill emits records its gate type; /plan reads it to decide whether
-to stop or continue (`/plan` §6.5, §11.8.4 own that rule).
+to stop or continue (`/plan` §6.5, §6.8 own that rule).
 
 ---
 
@@ -429,7 +429,7 @@ Based on all answers, decide the execution model. **Phasing is decided by gates
 - Count the gates A–F the work crosses; each gate is a phase boundary
 - Tightly-coupled, gate-free chunks between two gates collapse into a single phase
 - Tag each resulting boundary with its gate type — it flows into the CHECKPOINT
-  (§5.9), which /plan reads to stop or continue (`/plan` §11.8.4)
+  (§5.9), which /plan reads to stop or continue (`/plan` §6.8 step 5)
 
 When phased, each phase becomes one plan file. Scope generates plan stubs that
 `/plan` can execute. See Step 5.9.
@@ -707,7 +707,7 @@ Write each from `templates/plan-stub.md.template`; conventions are `/markdown-st
 §8 and §8.9.
 
 **The Gate field is required on every phase-boundary CHECKPOINT.** `/plan` reads it to
-decide what follows (`/plan` §6.5, §11.8.4 — the one statement of that rule). A checkpoint
+decide what follows (`/plan` §6.5, §6.8 — the one statement of that rule). A checkpoint
 ends a phase when a `## Phase` heading, or the end of the file, comes next; any other is a
 save point and carries no Gate. A wait on a person
 inside a phase is a `HUMAN` task; a one-way step is a phase boundary. The final phase uses the gate that best describes its exit.

@@ -344,11 +344,11 @@ A person's look inside a phase is not a checkpoint: write a `HUMAN` or `AI+HUMAN
 (§8.6.2).
 
 8.7.2 What `/plan` does at a CHECKPOINT — stop or continue — is stated once, in `/plan`
-§6.5 and §11.8.4. This section defines only the fields.
+§6.5 and §6.8. This section defines only the fields.
 
 8.7.3 The **Gate** field classifies the phase boundary (the six types are defined in
 /scope "Phase Boundaries"). It is set by /scope when generating phase stubs and read by
-/plan (§6.5, §11.8.4).
+/plan (§6.5, §6.8 step 5).
 
 ### 8.8 Workspace-Relative File References
 

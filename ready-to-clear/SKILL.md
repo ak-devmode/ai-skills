@@ -224,7 +224,7 @@ belong in the progress file's decision log, and that is where to check for them.
 - PLANS-INDEX.md row status matches the claim (plan → Done; scope archival
   repointed paths per /scope Step 7.2).
 - Parent scope progress.md: Plans table row updated + scope-level Resume Context
-  repointed (/plan §11.5).
+  repointed (/plan §6.8 step 7).
 - Only when the claim is that the scope, or a standalone plan, is complete — closeout is due
   then and not at any other phase's end (/plan §11.6.2), so its absence there is no failure:
   closeout state is explicit. Either /closeout ran (evidence: doc-drift edits,

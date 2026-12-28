@@ -56,7 +56,7 @@ Log Phase 0 in the progress file.
 3. If the next task is `HUMAN`, do not execute it. Log `WAITING_HUMAN`, tell the user what to do, and stop.
 4. If the next task is `AI`, execute it fully, log it, and continue; items 3 and 5–7 say what stops the run.
 5. If the next task is `AI+HUMAN_REVIEW`, execute it, log it, then stop for user review.
-6. At a `CHECKPOINT`, `SKILL.md` §6.5 and §11.8.4 decide whether it is a save point or ends a phase, and whether the plan stops or continues; follow them, and never stop only to ask the user to look at the phase report.
+6. At a `CHECKPOINT`, `SKILL.md` §6.5 and §6.8 decide whether it is a save point or ends a phase, and whether the plan stops or continues; follow them, and never stop only to ask the user to look at the phase report.
 7. If a task fails, log `FAILED` with what happened and stop.
 
 ## 6. Progress Logging
@@ -96,8 +96,8 @@ When every task is `DONE` or `SKIPPED`:
 
 1. Extract deferred TODOs from skipped tasks, issue notes, `TODO`, and `FIXME` mentions.
 2. Append those items to the project `TO-DO.md`.
-3. Once its last checkpoint's Gate holds nothing back (`SKILL.md` §6.8 step 5), mark the plan done with `~/Projects/ai-skills/scripts/plans-index.py status "$PLANS_DIR/PLANS-INDEX.md" --num {N.P} --status "✅ Done ($(date +%F))"` — never by editing the index file.
-4. If this is a child plan, update the parent scope progress and leave the plan in the scope folder.
+3. Only once its last checkpoint's Gate is settled, with the steps `SKILL.md` §6.8 step 5 runs again, mark the plan done with `~/Projects/ai-skills/scripts/plans-index.py status "$PLANS_DIR/PLANS-INDEX.md" --num {N.P} --status "✅ Done ($(date +%F))"` — never by editing the index file.
+4. If this is a child plan, update the parent scope progress, never before item 3 (`SKILL.md` §6.8 step 7), and leave the plan in the scope folder.
 5. If this is a standalone plan, archive the plan folder under `{plans_dir}/archive/{plan-stem}/`.
 6. Report the completion summary and pending sibling plans, if any.
 

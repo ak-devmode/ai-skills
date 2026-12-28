@@ -252,3 +252,9 @@ Resumed/restarted phases append a SECOND block:
 - §2 (2026-12-28, 12.3, unplanned) dev-workbench config: config/claude-code/settings.json (gstack's destructive-guard hook removed, `cafb299`; not reviewed)
 - §6 (2026-12-28, 12.4): scope.md, artifacts/design.md, sibling plans 12.1 to 12.3, templates/verify-contracts.md
 - §11 (2026-12-28, 12.4): Repo Graph check said DRIFT for this scope's own notes and dev-workbench commits; went on. A class A row that needs ignored files now fails in a checkout with uncommitted changes
+
+### 2026-12-28, Phase 4 review and verify
+- §2 Files Changed: as listed at the start of this phase; nothing new. Merged as ai-skills #74.
+- §7 Docs Likely Affected: the team must hear that `/verify` now tests commits only (commit first).
+- §9 Deferred: IRIS `services/spine/internal/phi/phi_test.go` flaky test (owner: IRIS); backbone eticket label tests, unchecked on develop (owner: WellMed).
+- §11 Risk Flags: three rounds found gaps in worktree sharing before it was removed; one worktree per row costs an install per row in repos with deps.

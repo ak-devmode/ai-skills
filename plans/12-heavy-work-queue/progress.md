@@ -11,7 +11,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 12.1 | ✅ Done (2026-12-25) — growth already fixed by #34/#35; evidence and regression test added | `12-heavy-work-queue/` | Phase 1 — verdict-gate.py stops eating memory: cause, bound and a regression test. | Alex |
 | 12.2 | 🔄 In progress (2026-12-26) — merged and in use since 2026-12-27; measure about 2026-12-31, then /verify | `12-heavy-work-queue/` | Phase 2 — heavy on homelab: queue, limits, reattach, own database per run, MBA fallback; sessions told to use it, then measured. | Alex |
 | 12.3 | ✅ Done (2026-12-28) — merged and live; Alex accepted that a machine frozen within seconds of a job's end loses that result ⚠ verify advisory: 1 blocked — see artifacts/verify-12.3-report.md | `12-heavy-work-queue/` | Phase 3 — AWS on demand: ask first, delete when idle, monthly cap, settings in private config. | Alex |
-| 12.4 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 4 — /verify through the queue, always on a clean copy of the reviewed commit. | Alex |
+| 12.4 | ✅ Done (2026-12-28) — merged (#74); /verify tests a clean copy, long checks go through heavy | `12-heavy-work-queue/` | Phase 4 — /verify through the queue, always on a clean copy of the reviewed commit. | Alex |
 <!-- plans-index:end -->
 
 ## Operating Contract (pinned — survives compaction; re-read on every resume)
@@ -28,8 +28,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
-**Last action:** 12.3 done and merged 2026-12-28 (AWS on demand); 12.2's `heavy` in use since 2026-12-27
-**Next action:** 12.4 Task 4.2 (compare three past units), then 12.2's measuring (Task 2.7) and 2.V
+**Last action:** 12.4 done and merged 2026-12-28 (#74): /verify tests a clean copy and uses `heavy` for long checks
+**Next action:** 12.2's measuring (Task 2.7), then `/verify 12.2` and closeout
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
@@ -81,7 +81,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 12.1 | 12.1-heavy-work-queue-PLAN.md | Phase 1 — `verdict-gate.py` memory | Done | verify PASS 2026-12-25; merged in PR #58 |
 | 12.2 | 12.2-heavy-work-queue-PLAN.md | Phase 2 — `heavy` on homelab | In progress | |
 | 12.3 | 12.3-heavy-work-queue-PLAN.md | Phase 3 — AWS on demand | Draft | |
-| 12.4 | 12.4-heavy-work-queue-PLAN.md | Phase 4 — `/verify` through the queue | Draft | |
+| 12.4 | 12.4-heavy-work-queue-PLAN.md | Phase 4 — `/verify` through the queue | Done | #74 |
 
 ---
 
@@ -100,6 +100,7 @@ separator before the first row (`/promote` refuses a block missing a ladder leve
 | dev-workbench | #12 | 12.2 | feature: heavy: homelab's slots and limits | - | - | - |
 | ai-skills | #73 | 12.3 | feature: heavy can use one AWS machine on demand | - | - | - |
 | dev-workbench | #19 | 12.3 | feature: settings and approval hook for heavy's AWS machine | - | - | - |
+| ai-skills | #74 | 12.4 | feature: /verify tests a clean copy of the commit, and sends long checks through heavy | - | - | - |
 <!-- ship:prblock:end -->
 
 ---
@@ -393,7 +394,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.4)
 **Last action:** Task 4.1 done on `feature/12-heavy-verify` (2026-12-28)
-**Next action:** verify run 2 (the last without asking); merge only if it passes
+**Next action:** Plan complete — all tasks done
 **Open blockers:** none
 **Key files changed:** scripts/verify-run.py, templates/verify-contracts.md, verify/SKILL.md
 
@@ -458,6 +459,10 @@ Quick rows ran here both times, with the same verdicts. 211.9 and 22.2 ran on `6
 
 - 22.2 once more on `66e693e`, both ways, nothing else of mine running: all six rows the same, all pass (suites 153 s here, 161 s on homelab).
 - So on the final code each of the three units (211.9, 22.2, 153.2) has a pair of runs with every verdict the same. Every row of every comparison run, the flaky ones too: `artifacts/compare-12.4.jsonl` (`cmp` = first, `cmp2` = second, `cmp3` = final code; `queue` and `local` name the side).
+
+- Verify run 2 (`12.4-20261228T084111-f44c`, codex): PASS, no blocks. Alex's yes covered the merge once both the review and this passed: #74 merged as `0f8ce96`; the Mac and homelab2026 both pulled it.
+- Files: `scripts/verify-run.py`, `scripts/tests/{_helpers,test_verify_run,test_verdict_gate}.py`, `templates/verify-contracts.md`, `verify/SKILL.md`, `.env.example`.
+- Not ours, not touched: IRIS's `TestPHITypesRedactInLogs` fails by chance (its birth year in the log's time); backbone's two eticket label tests fail at `df9a694b`, current develop not checked.
 
 ### Task Detail
 - **4.1** "Rows" means rows with a time limit over the default 120 s. A quick check gains nothing from a slot and could wait behind long jobs.

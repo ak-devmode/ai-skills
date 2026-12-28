@@ -201,17 +201,18 @@ class Pins:
     def __init__(self):
         self.made, self.trees, self.installed = {}, [], {}
 
-    def resolve(self, repo_path, want, source, in_place=False):
-        """(path to run in, pin record, block reason or None)."""
+    def resolve(self, repo_path, want, source, in_place=False, away=False):
+        """(path to run in, pin record, block reason or None). Queued rows (`away`) share a worktree
+        that no row runs in, so what they send is the commit and nothing a row here left behind."""
         now_sha = git(repo_path, "rev-parse", "HEAD")[1]
         head = git(repo_path, "rev-parse", "--verify", "-q", f"{want or 'HEAD'}^{{commit}}")[1]
         if in_place and head and head == now_sha and git(repo_path, "status", "--porcelain") == (0, ""):
             source = f"{source} (checkout already at it)" if want else UNPINNED
             return repo_path, {"sha": want and head, "source": source}, None
         if not want:
-            path, pin, block = self.resolve(repo_path, now_sha, "HEAD") if now_sha else (repo_path, {}, None)
+            path, pin, block = self.resolve(repo_path, now_sha, "HEAD", away=away) if now_sha else (repo_path, {}, None)
             return path, {**pin, "sha": None, "source": UNPINNED}, block
-        key = (repo_path, want)
+        key = (repo_path, want, away)
         if key not in self.made:
             self.made[key] = self._resolve(repo_path, want, source)
         return self.made[key]
@@ -302,9 +303,9 @@ class Pins:
 
 # ---------- §4.3b the queue ------------------------------------------------------------
 
-# What only this machine has: its home folders, its own servers, its logins. A row the pattern
+# What only this machine has: its home folders, its own servers, its logins, its browsers. A row the pattern
 # misses says so itself, with VERIFY_HERE=1 in its env cell.
-THIS_MACHINE = re.compile(r"~/|\$\{?HOME\b|/Users/|/home/|\blocalhost\b|127\.0\.0\.1|\b(aws|ssh|gh|herdr)\s")
+THIS_MACHINE = re.compile(r"~/|\$\{?HOME\b|/Users/|/home/|\blocalhost\b|127\.0\.0\.1|\b(aws|ssh|gh|herdr)\s|playwright|\be2e\b")
 
 
 def queued(row):
@@ -314,7 +315,7 @@ def queued(row):
             and not THIS_MACHINE.search(text) and os.path.exists(heavy.CONFIG) and not os.environ.get("HEAVY_JOB"))
 
 
-def through_queue(row, cwd, install):
+def through_queue(row, cwd, install, head):
     """Run a row with heavy.py: the fields of its record. The job's own record decides, not the exit
     code: a queue failure is never the row's result."""
     prep = "".join(f"(cd {shlex.quote(d)} && {shlex.join(cmd)}) || {{ echo 'verify: the install failed'; exit 126; }}\n"
@@ -338,7 +339,11 @@ def through_queue(row, cwd, install):
         job = json.loads(got.stdout) if got and got.returncode == 0 else {}
     except ValueError:
         job = {}
-    rec = {"machine": job.get("machine"), "job": jid, "duration_s": round(job.get("run_s") or 0, 3), "output": out}
+    ran = bool(job.get("started"))
+    rec = {"machine": job.get("machine") if ran else None, "ran_at": job.get("snap") if ran else None, "job": jid,
+           "duration_s": round(job.get("run_s") or 0, 3), "output": out}
+    if ran and job["snap"] != head:
+        return {**rec, "code": None, "result": "inconclusive", "reason": f"the queue ran {job['snap'][:10]}, not {head[:10]}"}
     if job.get("state") == "done":
         result, reason = result_for(job["code"])
         return {**rec, "code": job["code"], "result": result, "reason": reason}
@@ -366,11 +371,13 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
     away = not row["is_judge"] and queued(row)
     install = []
     if pins and not row["is_judge"] and os.path.isdir(repo_path):
-        run_path, pin, blocked = pins.resolve(repo_path, *head, in_place=row["class"] == "A")
+        run_path, pin, blocked = pins.resolve(repo_path, *head, in_place=row["class"] == "A", away=away)
     else:
         run_path = repo_path
     cwd = os.path.normpath(os.path.join(run_path, row["dir"]))
     rec["cwd"] = cwd
+    if not (os.path.realpath(cwd) + os.sep).startswith(os.path.realpath(run_path) + os.sep):
+        blocked = blocked or f"not executable: dir `{row['dir']}` leaves the repo"
     if pin and pin.get("repo_path") and not blocked and os.path.isdir(cwd):
         # deps installed at the pin with the row's env, before dirty is read
         if away:
@@ -409,7 +416,11 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
     rec["machine"] = socket.gethostname().split(".")[0].lower()
     rec["ran_at"] = sha  # the code this row's command executed against; the judge reads up to it (§4.3a)
     if away:
-        ran = through_queue(row, cwd, install)
+        try:
+            ran = through_queue(row, cwd, install, sha)
+        except OSError as exc:
+            ran = {"machine": None, "ran_at": None, "output": "", "code": None, "result": "inconclusive",
+                   "reason": f"the queue failed, not the check: {exc}"}
         out = ran.pop("output")
         code = rec["exit_code"] = ran.pop("code")
         rec.update(ran, rung_reached=0 if code is None else 4)

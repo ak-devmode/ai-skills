@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 import _heavy
 from _helpers import load, run, script
@@ -321,6 +322,15 @@ class TestPin(RunnerTest):
                     self.assertEqual(self.pending(c)["output_tail"].splitlines()[1:], ["x"])
                     self.assertIs(self.pending(c)["dirty"], False)
 
+    def test_a_dir_outside_the_repo_is_refused(self):
+        os.symlink(self.svc, os.path.join(self.svc, "out"))
+        git(self.svc, "add", "-A"), git(self.svc, "commit", "-qm", "a link out")
+        for d in (self.svc, "../svc", "out"):
+            with self.subTest(dir=d):
+                self.go([row("at", "true", d=d)])
+                self.assertEqual((self.pending("at")["result"], self.pending("at")["exit_code"]), ("inconclusive", None))
+                self.assertIn("leaves the repo", self.pending("at")["reason"])
+
     def test_unusable_head_blocks_the_row(self):
         # fail closed: a named head the runner cannot check out never falls back to other code
         p = self.go([row("at", "true")], "f" * 40)
@@ -583,6 +593,10 @@ class TestQueue(_heavy.Case):
         self.assertEqual(long["ran_at"], self.v.svc_sha)
         self.assertNotIn(got["short"]["machine"], ("box", None))
 
+    def test_a_row_here_never_changes_what_a_queued_row_gets(self):
+        got = self.go_([row("spoil", "echo changed > f.txt"), row("after", "cat f.txt", timeout="300")])
+        self.assertEqual(got["after"]["output_tail"], "x", self.said)
+
     def test_the_result_is_the_commands_own(self):
         got = self.go_([row(f"e{n}", f"exit {n}", timeout="300") for n in (1, 3, 75, 127)])
         self.assertEqual([(r["result"], r["exit_code"]) for r in got.values()],
@@ -599,8 +613,23 @@ class TestQueue(_heavy.Case):
         for cid, why in (("cut", "cancelled"), ("never", "heavy.toml")):
             r = got[cid]
             self.assertEqual((r["result"], r["exit_code"], r["rung_reached"]), ("inconclusive", None, 0), r)
+            self.assertEqual((bool(r["ran_at"]), bool(r["machine"])), (cid == "cut",) * 2, "never started: ran nowhere")
             self.assertIn("the queue failed, not the check", r["reason"])
             self.assertIn(why, r["reason"])
+
+    def test_other_code_or_no_disk_is_inconclusive_too(self):
+        mod = load("verify-run.py")
+        table = self.v.table([row("a", "true", timeout="300"), row("b", "true")])
+        args = ["run", "--table", table, "--log", self.v.priv_log, "--projects", self.v.projects, "--owner", "5.1"]
+        real = mod.through_queue
+        for name, fake, why in (("other commit", lambda r, c, i, h: real(r, c, i, "f" * 40), "not ffffffffff"),
+                                ("no disk", mock.Mock(side_effect=PermissionError("no room")), "no room")):
+            with self.subTest(name), mock.patch.dict(os.environ, self.env), mock.patch.object(mod.heavy, "CONFIG", self.t + "/heavy.toml"), \
+                    mock.patch.object(mod, "through_queue", fake), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                mod.main(args)
+            last = {r["check_id"]: r for r in self.v.records()}
+            self.assertEqual([last[c]["result"] for c in "ab"], ["inconclusive", "pass"])
+            self.assertIn(why, last["a"]["reason"])
 
     def test_deps_install_inside_the_job(self):
         self.put(self.t + "/bin/pnpm", f"#!/bin/sh\npwd >> {self.t}/calls\nmkdir -p node_modules; echo here > node_modules/x\nexit ${{CI_FLAG:-0}}\n")

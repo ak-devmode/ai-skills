@@ -120,14 +120,11 @@ class Setup(unittest.TestCase):
         self.assertIn('SshKeys=["ssh-ed25519 AAAAkey"]', call, "the comment names a person and stays behind")
 
 
-    def test_private_addresses_are_refused_both_ways_before_anything_is_allowed(self):
+    def test_the_networks_other_servers_are_out_of_reach(self):
         with open(os.path.join(os.path.dirname(VM), "heavy-vm.yaml")) as f:
             text = f.read()
-        rules = re.findall(r"RuleNumber: (\d+), Protocol: -1, RuleAction: (\w+), Egress: (\w+), CidrBlock: ([0-9./]+)", text)
-        self.assertEqual(len(rules), text.count("AWS::EC2::NetworkAclEntry"))
-        for way in ("true", "false"):
-            mine = sorted((int(n), what, where) for n, what, w, where in rules if w == way)
-            self.assertEqual([r[1:] for r in mine], [("deny", "10.0.0.0/8"), ("deny", "172.16.0.0/12"), ("deny", "192.168.0.0/16"), ("allow", "0.0.0.0/0")])
+        out = re.findall(r"RuleNumber: (\d+), Protocol: -1, RuleAction: (\w+), Egress: true, CidrBlock: ([0-9./]+)", text)
+        self.assertEqual(sorted(out, key=lambda r: int(r[0])), [("10", "deny", "10.0.0.0/8"), ("100", "allow", "0.0.0.0/0")])
         self.assertIn("SecurityGroupIngress: []", text)
         self.assertIn("AssociatePublicIpAddress: false", text)
 

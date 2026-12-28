@@ -324,10 +324,12 @@ class Git:
         return p.returncode == 0, (p.stderr or p.stdout).strip()
 
     def fetch(self):
-        """Another run (or Alex) may be fetching into the same clone: a ref it has locked is retried."""
+        """Another run (or Alex) may be fetching into the same clone: a ref it has locked is retried,
+        and so is a connection the network dropped (a fetch is safe to repeat)."""
         args = ("fetch", "-q", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*")
         p = retrying(lambda: self.run(*args, check=False),
-                     lambda p: p.returncode and re.search(r"cannot lock ref|unable to (create|update)", p.stderr, re.I))
+                     lambda p: p.returncode and (re.search(r"cannot lock ref|unable to (create|update)", p.stderr, re.I)
+                                                 or transport(p.returncode, p.stderr)))
         if p.returncode:
             raise Stop(f"git fetch failed in {self.path}: {clip(p.stderr or p.stdout, 300)}")
 

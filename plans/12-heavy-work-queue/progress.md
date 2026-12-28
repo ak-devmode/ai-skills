@@ -29,7 +29,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.2 Tasks 2.1 to 2.6 and 2.R done; `heavy` merged and in use since 2026-12-27
-**Next action:** 12.3 Task 3.1: Alex runs `bash ~/cc/heavy-aws-setup.sh`; then 3.2. After 12.3 comes 12.4, then 12.2's measuring (Task 2.7) and 2.V
+**Next action:** 12.3 Task 3.1: Alex runs `bash ~/cc/heavy-aws-setup.sh` again, now for the right account; then 3.2. After 12.3 comes 12.4, then 12.2's measuring (Task 2.7) and 2.V
 **Open blockers:** 12.3 Task 3.1 (Alex)
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
@@ -46,6 +46,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-26) Containers get their label and limit from a per-job Docker socket, not design.md §4's `docker` wrapper: testcontainers bypasses a wrapper, and one mechanism covers both.
 - (2026-12-25) Alex: 12.1 runs reduced. #34/#35 (2026-11-28/29) had already bounded the gate, which the scope missed; what is left is the evidence and the regression test.
 - (2026-12-27) Alex: run the remaining phases now. Measuring `heavy` (12.2 Task 2.7) comes at the end, to validate the effort; it blocks nothing.
+- (2026-12-28) Alex: the AWS machine goes in the other account, in its normal network. The first setup went to the wrong one (Claude's proposal). The private config names it.
 
 ---
 
@@ -291,8 +292,8 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 ## Plan 12.3: AWS on demand
 
 ### Resume Context (Plan 12.3)
-**Last action:** Task 3.1's template, command and settings written and checked (2026-12-27)
-**Next action:** Alex runs `bash ~/cc/heavy-aws-setup.sh`; then Task 3.2
+**Last action:** Task 3.1's setup moved to the account and network Alex named (2026-12-28); not run there yet
+**Next action:** Alex runs `bash ~/cc/heavy-aws-setup.sh` and the removal script for the first account's stack; then Task 3.2 (Alex said yes to starting its machine, in the right account only)
 **Open blockers:** Task 3.1 (Alex); starting a machine needs Alex's yes each time
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-aws (code) · ~/Projects/dev-workbench.worktrees/heavy-aws (settings), both on
   `feature/12-heavy-aws`
@@ -310,6 +311,17 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
   one, which can read every stored parameter in the account.
 - Checked: AWS's template validation, cfn-lint, 5 tests with a stand-in AWS, and that Alex's login may do each step. Nothing was created.
 - Account, machine and cap are proposals in the private config; Alex accepts them by running the script.
+
+### Session: 2026-12-28
+
+#### Task 3.1: One-time setup, moved to another account ⏸️ WAITING_HUMAN
+- **Files modified:** ai-skills scripts/heavy-vm.yaml, scripts/heavy_vm.py, scripts/tests/test_heavy_vm.py (`c97a5fd`); dev-workbench
+  config/heavy/heavy.toml (`a6c5931`); `~/cc/heavy-aws-setup.sh`; a removal script in `~/cc/`.
+- Alex ran the first setup on 2026-12-27; it completed without errors, but in the wrong account. No machine ever started there and its
+  bucket is empty. Its stack is to be removed.
+- The network is now an existing one, named in the private config, and production servers share it. The machine's firewall rules allow
+  nothing in, and out to public addresses only, so a test cannot reach those servers' private addresses.
+- Checked: AWS's template validation in the new account, cfn-lint, 6 tests, and that Alex's login may do each step.
 
 ### Task Detail
 - **3.2** uses the configured machine type, not a small one: the group has one launch setting, and changing it would need Alex twice.

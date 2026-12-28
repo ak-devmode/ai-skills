@@ -194,6 +194,27 @@ never repeat across staging and main):
 - Caller stubs (template + `bootstrap-repo-update.sh`) add push CI on staging and main, the
   cache writers for those scopes (D57). Does not gate 11.2; exit = a proven hit at every level.
 
+### 4.5 Phase 5 (11.5) — Hotfix skill (after 11.2)
+
+Alex, 2026-12-27/28. Fixes opened straight against staging or main are a main cause of branch
+drift, which was the most common reason promotion runs stopped. The team can't be required to use
+`/promote`, so the hotfix path has to be as fast as a direct PR and leave the branches in step.
+
+- A separate skill, `/hotfix`, on this engine's code. It accepts a fix at **staging or main**.
+- It tests once, on the exact commit that lands, then merges and proves the deploy.
+- **Stamp back at once, same commit:** main → staging → develop, or staging → develop. A staging
+  fix reaches production only through a normal promotion.
+- A stamp-back conflict goes to an agent; it does not undo the live fix.
+- **Limits:** one service, no database change. Anything larger goes through `/promote`.
+- **Footprints: land on the trunks, then hand over** (Alex, 2026-12-28). The skill does not deploy
+  to a footprint. The existing overnight job picks the release up; sooner than that is a by-hand
+  deploy by someone with the operator login. The footprint list is config in the private `ship.toml`.
+- Production still needs an explicit yes per run (Operating Contract 4).
+
+Open design points are in the plan, Task 5.1. Proposed finish conditions wait in
+`artifacts/finish-rows-p5.jsonl`: adding them now would bump the approved table's revision and
+invalidate verdicts while 11.2–11.4 are being verified.
+
 ## 5. Architecture
 
 ```

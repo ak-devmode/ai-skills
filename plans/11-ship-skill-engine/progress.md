@@ -12,6 +12,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 11.2 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 2 — live proof: backbone lint-timeout fix to main, a multi-tier Kalpa run, one PMG run; then retire promote-train and flip the /ship N/A rule. | Alex |
 | 11.3 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 3 — delete the fleet promote workflow, 13 caller stubs, refactor-pause and the draft-promote CI skip, shipped via /ship. | Alex |
 | 11.4 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 4 — per-package Go test cache in the fleet's shared CI (rolling GOCACHE, saved only on protected-branch pushes), piloted on backbone; runs alongside 11.1, lands before 11.2. | Alex |
+| 11.5 | 📝 Draft (2026-12-28) | `11-ship-skill-engine/` | Phase 5 — /hotfix: land a one-service fix at staging or main, test it once, stamp the same commit back to the lower branches at once, then hand over to the existing footprint job. Starts after 11.2. | Alex |
 <!-- plans-index:end -->
 
 ## Operating Contract (pinned — survives compaction; re-read on every resume)
@@ -116,6 +117,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 11.2 | 11.2-ship-skill-engine-PLAN.md | Phase 2 — Live proof | Draft | |
 | 11.3 | 11.3-ship-skill-engine-PLAN.md | Phase 3 — Retire fleet promote workflow | Draft | |
 | 11.4 | 11.4-ship-skill-engine-PLAN.md | Phase 4 — Per-package Go test cache | Draft | alongside 11.1; before 11.2 |
+| 11.5 | 11.5-ship-skill-engine-PLAN.md | Phase 5 — Hotfix skill | Draft | added 2026-12-28 (Alex); after 11.2 |
 
 ---
 

@@ -101,6 +101,7 @@ separator before the first row (`/promote` refuses a block missing a ladder leve
 | ai-skills | #73 | 12.3 | feature: heavy can use one AWS machine on demand | - | - | - |
 | dev-workbench | #19 | 12.3 | feature: settings and approval hook for heavy's AWS machine | - | - | - |
 | ai-skills | #74 | 12.4 | feature: /verify tests a clean copy of the commit, and sends long checks through heavy | - | - | - |
+| ai-skills | #76 | 12.2 | fix: heavy names every secret-looking file it leaves behind | - | - | - |
 <!-- ship:prblock:end -->
 
 ---

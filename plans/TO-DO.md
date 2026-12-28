@@ -542,3 +542,9 @@ Source: verify 11.2 / 11.4 runs (evidence in kalpa-docs verify-evidence/ai-skill
 Touches: scripts/resolve-identifiers.py · templates/verify-contracts.md
 - [ ] **Script and CI inputs have no declaration home, so `names-resolve` fails on them in every unit that touches an ops script.** 11.2: `FOLLOW_SLEEP`, `HC_TERMINAL_ID` (ai-skills); `RENDER_ENV_DIR`, `DEPLOY_USER`, `TEST_PKGS`, `SYNC_OUTCOME`, `SWAP_EPOCH` (infra). 11.4: `GO_BIN`, `COVER_OUT`, `COUNT1_PKGS`, `TEST_PKGS`, set by `_reusable-ci.yml` steps. The flags are correct by design: a default doesn't make a name safe, since a misspelt read silently takes the default. Function reads assigned later at top level aren't traced, also on purpose. Fix: give scripts a declaration form the tool accepts, such as a `# env: NAME — purpose` header in the script or a workflow `env:` key naming it. Then declare these names once.
 - [ ] **/verify can't isolate a unit merged to main alongside other scopes.** The judge takes one `base..head` per repo. 11.2 merged through #59 and #63 between scope 12, `pha-handover` and #54, so every range that holds 11.2's work also holds theirs. The judge then failed `p2-no-overbuild` and `p2-scope-deliverables` on #54's footprint follow, and the gate wanted reviews of other PRs' commits. Fix: let a unit's range be the union of its review lineages' ranges from `review-<unit>.jsonl`, not a span on trunk.
+
+## Heavy work queue (Plan 12.2)
+Source: plans/12-heavy-work-queue/progress.md
+Touches: ai-skills, dev-workbench · scripts/snapshot_lib.py, scripts/heavy.py, scripts/port-driver.py
+
+- [ ] [review 12.2-r8-01] `is_secret` in scripts/snapshot_lib.py treats only `secrets/` as a secret folder, so `credentials/token.json` is not recognized. Ignored: `heavy` leaves it behind without naming it. Not ignored: `heavy` and `port-driver.py` send it to homelab2026. Widen the shared rule and test both tools. Alex, 2026-12-28: later, not a blocker.

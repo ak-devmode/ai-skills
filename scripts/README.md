@@ -19,6 +19,7 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `plans-folder.sh` | hand-run `mkdir`/`mv` sweep copied into two skills | /plan §2.5, /scope §5.6–5.7 |
 | `context-gather.sh` | Step-0 bash blocks copied into two skills — /prd's cat'ed both indexes whole | /scope Step 0, /prd Step 0 |
 | `stamp-executed-by.sh` | "derive the name, write the header" prose | /plan §3.1 |
+| `phase-clock.py` | an agent guessing how long a phase takes, or remembering to time it — started by `stamp-executed-by.sh`, stopped by `plans-index.py status` at Done | /scope (`estimate`), /plan §3.1, §6.9, §11.4 (scope 13.0) |
 | `plan-ready.py` | "if it's Draft, stop" prose: a pushed plan run by its own author is ready | /plan §5.3 |
 | `repo-graph-check.py` | a four-way SHA/branch classification written as steps | /plan §5.6.1 |
 | `ledger-init.sh` | "copy the template, append a phase header" prose; `--repo` records the unit's base SHA for the gate | /plan §5.13 |
@@ -193,7 +194,13 @@ by `test_entrypoint.py`'s compile check.
     context-gather.sh [repo-dir]          always exit 0; `== section ==` blocks on stdout
     plan-ready.py <plan-file> [--check]     # 0 may run · 1 may not, reason on stdout · 2 usage
     stamp-executed-by.sh <plan-file> [--repo DIR]
+      also starts the phase's clock; a clock failure is a warning on stderr, never its exit code
       exit: 0 stamped/unchanged · 1 write did not land · 2 usage · 3 no git user.name
+    phase-clock.py estimate|start|finish <plan> · wait|resume <plan> [--card ID]
+    phase-clock.py finish|show --scope DIR [--unit N.P] [--json] · history [--dry-run]     (all: [--projects DIR])
+      writes <scope>/times.jsonl, never inside ai-skills (public); `history` fills finished past phases once from commits
+      expected = tasks x median hours per task of the last 40 finished phases, nearest half hour; 2 h without history
+      exit: 0 ok or nothing to time · 2 usage · 3 not saved / unreadable record
     repo-graph-check.py <scope.md> [--projects DIR]
       exit: 0 unchanged · 1 advanced only (confirm) · 3 diverged/missing (stop) · 4 no Repo Graph table / every row skipped · 2 usage
     ledger-init.sh <folder> --plan <plan> --phase "<P>: <name>" [--slug S] [--resumed] [--repo PATH [--base REV]]...

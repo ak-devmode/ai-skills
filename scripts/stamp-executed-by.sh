@@ -9,6 +9,9 @@
 #   already names <name>     -> no-op
 #   names someone else       -> append ", then <name> / Claude" (a handoff stays legible)
 # The write is read back; a stamp that did not land is exit 1, never a success line.
+# It then starts the phase's clock (phase-clock.py start), also when the name was already
+# there: /plan runs this at every phase start, so nobody has to remember the clock. A clock
+# that fails is a warning on stderr and never changes this script's exit code.
 #
 # Usage:  stamp-executed-by.sh <plan-file> [--repo DIR]
 # Output: "stamped: …" | "unchanged: …" on stdout.
@@ -53,3 +56,8 @@ if not back or want not in back.group(1):
     sys.exit(f"stamp-executed-by: write did not land in {path}")
 print(f"stamped: {path} (Executed by: {back.group(1).strip()})")
 PY
+rc=$?
+[ "$rc" -eq 0 ] || exit "$rc"
+python3 "$(dirname "${BASH_SOURCE[0]}")/phase-clock.py" start "$plan" >&2 \
+  || echo "stamp-executed-by: WARN the phase clock did not start (see above); the stamp stands" >&2
+exit 0

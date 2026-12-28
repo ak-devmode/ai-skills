@@ -1,6 +1,6 @@
 ---
 name: scope
-version: 3.16.0
+version: 3.17.0
 effort: xhigh
 description: |
   Task scoping, skill router, and progress tracker. Reads current context (git diff,
@@ -732,8 +732,13 @@ seven-column row, which is the leak §5.8 exists to stop. It lands in the same r
 ```bash
 ~/Projects/ai-skills/scripts/plans-index.py add "$PLANS_DIR/PLANS-INDEX.md" \
   --num "$N.$P" --status "📝 Draft ($(date +%F))" --folder "\`{N}-{slug}/\`" \
-  --desc "Phase {P} — {phase description}" --creator "$(git config user.name)"
+  --desc "Phase {P} — {Title}: {summary}" --creator "$(git config user.name)"
+~/Projects/ai-skills/scripts/phase-clock.py estimate "{scope-folder}/{N}.{P}-{slug}-PLAN.md"
 ```
+Keep that wording exactly, em dash and colon included: the plan map copies the title from it.
+`estimate` sets the phase's expected working time from recent phases (never guess one); run it
+once the stub's tasks are written, and again if they change. It is worked out again when the
+phase starts, then fixed.
 
 **Every phase carries its verification tasks** — the template's `Review` and `Verify`
 tasks, before the CHECKPOINT. A phase that produces commits keeps both ("if there is a

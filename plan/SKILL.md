@@ -1,6 +1,6 @@
 ---
 name: plan
-version: 3.22.0
+version: 3.23.0
 effort: high
 description: |
   Execute tasks from a structured plan document step by step, logging progress and
@@ -181,9 +181,9 @@ The three fields this skill *acts* on:
 
 ### 3.1 Stamp `Executed by` at phase start — write it, never ask for it
 
-The first time this skill executes a task in a plan whose `Executed by` reads
-`TBD` — or whose header has no `Executed by` line (add one) — stamp it before
-running the task. One call — it derives the name from git config and never prompts:
+Run this at every phase start, and again when a finished phase is reopened, before the first
+task runs, whatever `Executed by` says: it also starts the phase's clock. One call; it
+derives the name from git config and never prompts:
 
 ```bash
 ~/Projects/ai-skills/scripts/stamp-executed-by.sh "$PLAN_FILE"
@@ -191,7 +191,10 @@ running the task. One call — it derives the name from git config and never pro
 
 It writes `{name} / Claude` (the human accountable plus the agent that ran it),
 appends `, then {name} / Claude` when someone else started the plan, and is a no-op
-when the name is already there. Exit 3 means no git `user.name` anywhere: write
+when the name is already there. The clock (`phase-clock.py`) writes `times.jsonl` in the scope
+folder: the first start fixes the phase's expected time, a restart keeps the earlier time, and
+`plans-index.py status` at Done (§11.4) stops it. Publish that file with the progress write
+(§8.5b). A clock warning never blocks the phase. Exit 3 means no git `user.name` anywhere: write
 `TBD / Claude` and surface it at the next checkpoint rather than guessing.
 
 Re-stamp per plan file, not per scope: sibling plans of one scope routinely run in
@@ -623,7 +626,9 @@ The unit range is §6.8's `<base>..HEAD`.
    "change","columns":[{"name","before","after","changed"}]}]}` — the payload only, not a whole
    packet; `change` is added, changed, removed or unchanged). **Always pass `--range`**: door.py then
    promotes a mislabelled claim, and without it nothing checks the door. Print
-   `PACKET <id>` (the script does) and `PARKED <id>`, then stop that line of work.
+   `PACKET <id>` (the script does) and `PARKED <id>`, then stop that line of work. When the
+   phase cannot go on without the answer, run `~/Projects/ai-skills/scripts/phase-clock.py wait
+   "$PLAN_FILE" --card <id>`: that time counts as waiting for Alex, not as work.
    **While parked, commit nothing outside `plans/` in that repo** — progress and ledger
    writes are fine; a code commit makes `check-reply` refuse the answer, and the only
    way out is `packet.py stale <id>` and a new packet.
@@ -650,7 +655,7 @@ The unit range is §6.8's `<base>..HEAD`.
    copy that value from the `reply:` line this session printed under `PACKET <id>`
    when it emitted the packet, never from the incoming reply (that is what is being
    checked). On `OK`, act on the answer, then
-   `packet.py close <id>`, and resume.
+   `packet.py close <id>`, `phase-clock.py resume "$PLAN_FILE" --card <id>`, and resume.
 6. **Seam: no `DECISION_QUEUE_URL` = today's behaviour.** The packet still lands in
    `.decision-queue/outbox/`, and the run asks the same question inline, numbered, as it
    always has. Alex may answer by number; record it through step 5 using the card's

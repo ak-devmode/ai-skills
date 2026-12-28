@@ -41,6 +41,7 @@ import hashlib
 import json
 import os
 import re
+import string
 import subprocess
 import threading
 import time
@@ -48,6 +49,7 @@ import time
 
 SIG = re.compile(r"[A-Za-z0-9_]{3}")
 ANY = re.compile(r"\S")  # kept_edits: every non-blank line is an edit
+PUNCT = string.punctuation + string.whitespace
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _CACHE = {}
 # The squash search (rules 3 and 4) diffs the change against trunk commits, one git call each.
@@ -329,6 +331,21 @@ def kept_edits(path, a, b, x):
         if have != mode:
             lost.add((f, "mode", mode))
     return every - lost, every & lost
+
+
+def punctuation_edits(path, a, b):
+    """The `kept_edits` keys of a..b whose line is only ASCII punctuation and whitespace (`}`,
+    `});`, `],`), or None when git fails. Mode flips and binary files are never among them."""
+    change = hunks(path, a, b)
+    if change is None:
+        return None
+    out = set()
+    for f, hs in change[0].items():
+        for _, _, ns, nl, rem, add in hs:
+            out |= {(f, "+", ns + i) for i, t in enumerate(add) if not t.strip(PUNCT)}
+            if not nl:
+                out |= {(f, "-", ns, t) for t in rem if not t.strip(PUNCT)}
+    return out
 
 
 def _trunk_lines(path, mb, target):

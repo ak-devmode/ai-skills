@@ -49,6 +49,19 @@ class KeptEdits(unittest.TestCase):
         self.write("a.txt", "".join(lines))
         return self.commit("feat")
 
+    def test_punctuation_edits_names_only_punctuation_lines(self):
+        git(self.r, "checkout", "-q", "-b", "p", self.base)
+        self.write("a.txt", "".join(f"base line {i}\n" for i in range(20)) + "}\n\t});\n\nx}\n→\n9,\n")
+        self.write("empty.txt", "")
+        a = self.commit("p")
+        added = {("a.txt", "+", 21), ("a.txt", "+", 22), ("a.txt", "+", 23)}
+        self.assertEqual(ll.punctuation_edits(self.r, self.base, a), added)
+        self.assertEqual({k for k in ll.kept_edits(self.r, self.base, a, a)[0]} & added,
+                         added - {("a.txt", "+", 23)})  # a blank line is no edit at all
+        self.assertEqual(ll.punctuation_edits(self.r, a, self.base),
+                         {("a.txt", "-", 20, t) for t in ("}", "\t});", "")})
+        self.assertIsNone(ll.punctuation_edits(self.r, self.base, "0" * 40))
+
     def test_all_present_none_present_partial(self):
         b = self.change()
         git(self.r, "checkout", "-q", "main")

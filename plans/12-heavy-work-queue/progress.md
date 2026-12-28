@@ -171,9 +171,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.2)
 **Last action:** Tasks 2.1 to 2.6 and 2.R done; both branches merged 2026-12-27 (ai-skills #60, dev-workbench #12)
-**Next action:** Task 2.7 about 2026-12-31 (what still ran on the Mac, waits, failures, how often used), then 2.V (`/verify 12.2`, no run used yet).
-  Jobs sent through `heavy`: homelab `~/.cache/heavy/log.jsonl` (skip the trial jobs from before the merge: `at` earlier than 2026-12-27T03:00Z). Work still run on the Mac: Bash calls in `~/.claude/projects/*/*.jsonl` since
-  2026-12-27. Compare with scope.md §1.2. Before 2.V, check that lanes a1, a2, a4 and a6 of wellmed-fe on homelab have the one-worker lint
+**Next action:** Alex reads artifacts/heavy-week-1.md and answers: tell every session about `heavy` in the global CLAUDE.md? Then `/verify 12.2` (no run used yet)
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`); both clean and merged,
   kept for fixes the measuring turns up
@@ -294,6 +292,13 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
   `GOVCS=…:off` then make a missing one fail without a public lookup.
 
 ---
+
+### Session: 2026-12-28
+
+#### Task 2.7: Use it and measure ⏸️ WAITING_HUMAN (Alex reads the result)
+- 30 hours of use instead of several days, by Alex's choice to finish the scope now. Result: artifacts/heavy-week-1.md.
+- 128 jobs, none failed by the queue. Most heavy work still runs directly: 7.3 h on the Mac, 5.0 h on homelab2026, all but 0.1 h of it in sessions never told about `heavy`.
+- wellmed-fe lanes a1, a2, a4, a6 on homelab2026 still lint with several workers; `develop` has the one-worker setting (#592), so they get it when they update. Not touched.
 
 ## Plan 12.3: AWS on demand
 

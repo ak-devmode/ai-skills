@@ -115,6 +115,7 @@ class OpenTest(Base):
         with mock.patch.object(sho, "herdr_ui", lambda real=sho.herdr_ui: mock.patch.object(ui := real(), "SHELL_WAIT", 0).start() or ui):
             self.assertEqual(self.open()[0], 3)
         self.assertFalse([c for c in self.calls if c[:3] == ["herdr", "pane", "run"]])
+        self.assertEqual(self.count(), {"7": 0}, "nothing was launched, so the attempt is returned")
 
     def test_third_handoff_is_refused(self):
         self.assertEqual([self.open()[0] for _ in range(3)], [0, 0, 3])

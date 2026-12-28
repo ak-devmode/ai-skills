@@ -179,15 +179,15 @@ def cmd_open(a, cfg):
     rc, out, err = sh([helper, "helper", "--cwd", wt])
     pane = out.strip()
     if rc or not pane:
-        count_handoff(wt, a.pr, -1)  # nothing launched; past this point the attempt stays spent
+        count_handoff(wt, a.pr, -1)  # nothing was launched. Once a line is typed, the attempt stays spent
         raise Refused(f"no helper pane: {err.strip()[:200]}")
     sh([helper, "name", pane, f"ship {a.repo} #{a.pr}", "--source", "promote"])  # a label; not worth failing on
     adapter = herdr_ui()
     ui = adapter.Tui(run=sh)  # the helper pane is a pane of the terminal version
-    sh(ui.cmd(None, "pane", "wait-output", pane, "--regex", r"\S", "--timeout", "10000"))  # the shell's prompt
     try:                         # whatever else is in front would read the line below as its own input
         ui.empty(pane)
     except adapter.Stop as exc:
+        count_handoff(wt, a.pr, -1)
         raise Refused(f"Claude was not started: {exc}")
     rc, _, err = ui.type(pane, f"{a.launcher} --permission-mode auto")
     if rc:

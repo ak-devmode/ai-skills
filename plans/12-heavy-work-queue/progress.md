@@ -393,8 +393,8 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.4)
 **Last action:** Task 4.1 done on `feature/12-heavy-verify` (2026-12-28)
-**Next action:** Task 4.2, then 4.R, 4.V
-**Open blockers:** none
+**Next action:** Alex's answer on finding 12.4-r1-01, then review round 2; Task 4.2's comparison is running
+**Open blockers:** 12.4-r1-01: a queued check can see ignored files that an earlier job left in the same folder on the runner
 **Key files changed:** scripts/verify-run.py, templates/verify-contracts.md, verify/SKILL.md
 
 ### Session: 2026-12-28
@@ -408,6 +408,12 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - Long class B rows go through `heavy.py --history`; the job's record decides; a job that did not finish is `inconclusive`. `machine` and `job` are recorded.
 - **Files modified:** ai-skills/scripts/verify-run.py, scripts/tests/{test_verify_run,test_verdict_gate,_helpers}.py, templates/verify-contracts.md, verify/SKILL.md, .env.example
 - Tests on homelab: verify_run 47 pass (11 s, against over 80 s on the busy Mac), verdict_gate 85, judge 26, evidence_home 33, review 70, lever_candidates 7, verify_fixtures 10 (2 skipped).
+
+#### Task 4.R: Review 🟡 IN PROGRESS
+- Round 1: 8 findings, 7 fixed. Open: 12.4-r1-01. Its fix (the job empties its folder first) was in a call that auto mode denied, so it waits for Alex.
+
+#### Task 4.2: Compare with local 🟡 IN PROGRESS
+- 211.9, 22.2 and 226.2, each here and through the queue. So far on homelab: 22.2's browser tests fail for a missing browser version (such rows now stay here); 211.9's backbone suite fails in two eticket tests.
 
 ### Task Detail
 - **4.1** "Rows" means rows with a time limit over the default 120 s. A quick check gains nothing from a slot and could wait behind long jobs.

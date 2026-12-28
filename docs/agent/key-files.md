@@ -58,7 +58,7 @@ scripts/verdict-gate.py         — may this unit be marked Done? (plans-index.p
 scripts/codex-exec.py           — codex headless probe + exec; honest `none <reason>` judge lines
 scripts/verify_lib.py           — shared table parser, §10 messages, verified JSONL append, levers()
 scripts/finish-table.py         — finish-conditions.md writer: standard rows per phase, Revision + Changelog
-scripts/lever-candidates.py     — /closeout: lever candidates → TO-DO.md, second sighting = another scope
+scripts/lever-candidates.py     — /closeout: lever candidates + failed checks → TO-DO.md, second sighting = another scope; only the project's private TO-DO.md when an evidence home is declared
 scripts/verify-prereqs.sh       — setup.sh step 4: Python + codex checks, warns, always exit 0
 scripts/clone-behind.py         — one line when this clone is behind origin/main (/verify, /plan)
 scripts/review-mode.py          — /review + /verify mode: flag > AI_SKILLS_REVIEW_MODE > default lean

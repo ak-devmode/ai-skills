@@ -1,6 +1,6 @@
 ---
 name: verify
-version: 0.10.0
+version: 0.11.2
 description: |
   Independent verification of a unit of scoped work. A deterministic runner executes
   every finish-condition row the unit owns and records evidence; a judge from the
@@ -85,9 +85,13 @@ Set once for the steps below:
 ```bash
 S=~/Projects/ai-skills/scripts; V=~/Projects/ai-skills/verify/scripts
 SCOPE=<scope folder>; UNIT=<N.P>
-TABLE=$SCOPE/finish-conditions.md; LOG=$SCOPE/artifacts/verify-$UNIT.jsonl
+TABLE=$SCOPE/finish-conditions.md
+LOG=$($S/verify-run.py log-path --scope $SCOPE --unit $UNIT)   # non-zero exit = stop, report it
 MODE=$($S/review-mode.py [--full|--lean])   # pass the user's flag through, if any
 ```
+
+`LOG` sits in `$SCOPE/artifacts/` unless the table's `**Evidence:**` line names a private home
+(`verify-contracts.md` §7.4). Never build the path by hand.
 
 2.4 **Mode.** `MODE` is one line, `mode: <lean|full> (<flag|env|default>)`. Exit 2 (both
 flags, or a bad `AI_SKILLS_REVIEW_MODE`) is a stop: report it and don't pick a mode
@@ -145,12 +149,16 @@ exactly what was wrong. Re-run the same judge once on that path and record again
 twice → finalize with `--judge 'none malformed judge output'`. The gate then reports those
 judge rows **NOT-JUDGED**, which is never a block (`verify-contracts.md` §5.4.3).
 
-3.7 **Finalize.** `$S/verify-run.py finalize --log $LOG --run-id $RUN` (add
+3.7 **Finalize.** `$S/verify-run.py finalize --log $LOG --run-id $RUN --table $TABLE` (add
 `--judge 'none <reason>'` when §3.6 did not record). This applies the authority rule and
-writes the one `final` line.
+writes the one `final` line, plus the public summary when the table declares an evidence home. If
+only the summary write failed, run the same command again: it rewrites the summary, not the verdict.
 
 3.8 **Gate and report.** `$V/judge.py report --scope $SCOPE --unit $UNIT --run-id $RUN --mode "$MODE"`
-writes `artifacts/verify-$UNIT-report.md` and prints the gate verdict. Advisory mode is
+writes `verify-$UNIT-report.md` beside `$LOG` and prints the gate verdict. A declared home is in
+another repo: commit the evidence there, and the summary with the scope. Nothing you write in the
+public repo (`progress.md`, a commit message, a PR) quotes it: name the check, the run and the
+report's path (`verify-contracts.md` §7.4). Advisory mode is
 the default until five scopes pass cleanly: blocks are reported, the unit is not held.
 Its exit status is the gate's — `1` blocked, `3` the gate itself errored (the report says
 `GATE ERROR` and stderr carries the cause); report a `3`, never read it as a pass.
@@ -235,4 +243,5 @@ is stated as a fallback, in the first line.
 
 5.3 **Public repos hold class-B verdicts on their own content only.** Class-A evidence
 stays in the product's private scope folder; the runner enforces this and a refusal is
-reported, never worked around.
+reported, never worked around. A public scope that needs such rows declares a private home
+(`verify-contracts.md` §7.4); that is the user's call, so propose the line and stop.

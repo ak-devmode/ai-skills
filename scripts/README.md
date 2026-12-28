@@ -202,11 +202,11 @@ by `test_entrypoint.py`'s compile check.
       exit: 0 all resolved · 1 unresolved or unsupported · 2 usage · 3 git error / empty range
     review-mode.py [--full | --lean]
       stdout: `mode: <lean|full> (<flag|env|default>)`   exit: 0 resolved · 2 both flags / bad env value / unknown arg
-    verify-run.py run|judged|finalize ...  (templates/verify-contracts.md §4)
+    verify-run.py run|judged|finalize|log-path ...  (templates/verify-contracts.md §4)
       exit: 0 runner rows passed / recorded · 1 a row failed or refused · 2 usage · 3 malformed input / write did not land
     verdict-gate.py --scope DIR (--unit N.P | --all) [--advisory|--blocking] [--skip-verify R] [--json]
       exit: 0 pass / advisory / skipped / predates-gate · 1 blocked (--all: any block) · 2 usage · 3 could not evaluate
-    finish-table.py init --scope DIR --phase N.P[=repo,...]... [--rows F] [--test-plan-owner N.P] [--predates N.P,...]
+    finish-table.py init --scope DIR --phase N.P[=repo,...]... [--rows F] [--test-plan-owner N.P] [--predates N.P,...] [--evidence PATH]
     finish-table.py add  --scope DIR --rows F --change TEXT [--replace]
       exit: 0 written · 2 usage · 3 refused (exists / missing / would not parse — nothing written)
     dispatch-log.py --scope --task --status {dispatched,done,blocked,failed} --pane [--machine --seat --branch --worktree --tail --log]

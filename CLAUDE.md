@@ -188,7 +188,7 @@ default `~/Projects/dev-workbench/config/accounts/accounts.tsv`), `AI_SKILLS_REV
 for `/review` and `/verify`; unset means `lean`; set it in `~/.claude/settings.json` →
 `env`), `VERIFY_PROJECTS` (root for finish-table `repo` cells, default
 `~/Projects`), `VERIFY_AT` (the checkout verify reads), `VERIFY_LANDED_CACHE` (`0` turns off
-landed_lib's on-disk answer cache), `VERIFY_CODEX_BIN` (codex binary; tests use fakes),
+landed_lib's on-disk answer cache), `VERIFY_LOCK_DIR` (the verify writers' lock files, default `~/.cache/verify/locks`), `VERIFY_CODEX_BIN` (codex binary; tests use fakes),
 `VERIFY_CODEX_MODEL` (codex model family or exact slug, default `sol` — resolved
 from codex's model cache so it tracks new versions), `CODEX_HOME` (codex's own home,
 default `~/.codex`), `VERIFY_EVAL` (`1` runs the live-judge eval tier in `scripts/tests`). Scope 10's packet tools add `DECISION_QUEUE_URL` (the queue; unset = outbox only), `DQ_UI_DEMO_TENANT` (the one tenant a UI packet may show; unset = UI packets refused), `PACKET_MACHINE` / `PACKET_WORKSPACE` / `PACKET_AGENT` (lane identity outside herdr) and `PACKET_POST_TIMEOUT` (tests).

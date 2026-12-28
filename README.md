@@ -126,7 +126,8 @@ read-only context, so the author's model never grades its own work.
 
 ### 5.2 Reading a verdict
 
-`/verify <N.P>` writes `plans/<scope>/artifacts/verify-<N.P>-report.md`. It leads with the
+`/verify <N.P>` writes `plans/<scope>/artifacts/verify-<N.P>-report.md` (or in the private evidence
+home the finish table declares). It leads with the
 gate verdict and the judge line, then one row per check (result, rung reached/required,
 reason), then findings and lever candidates. Every block names what was expected, what
 was found, where, the **cause** (`code` = your change, `environment` = env, network or
@@ -140,7 +141,7 @@ credentials, `tooling` = these scripts), and the exact next command.
 | `⚠ judge: claude-fallback <why>` / `⚠ judge: none <why>` | codex didn't judge, so the verdict is weaker | Set up codex; a later codex verdict clears it |
 | `⚠ judge: review <line>` | The review ran on the Claude fallback | Re-review with codex |
 | `⚠ verify skipped: <reason>` | Someone ran `/plan … --skip-verify "<reason>"` | Nothing, but it stays visible |
-| `⚠ verify failed <ids>` | The scope closed with failing checks (`/closeout`) | The failed checks are in `TO-DO.md` |
+| `⚠ verify failed <ids>` | The scope closed with failing checks (`/closeout`) | The failed checks are in `TO-DO.md` (the project's private one, if the scope declares an evidence home) |
 
 ### 5.4 Advisory vs blocking
 

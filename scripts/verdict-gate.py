@@ -16,8 +16,9 @@ whatever the mode — the scope cannot report HEALED on it (scope 5 §4.3).
 
 Usage:  verdict-gate.py --scope DIR (--unit N.P | --all) [--advisory|--blocking]
                         [--skip-verify REASON] [--projects DIR] [--json]
-        paths: DIR/finish-conditions.md · DIR/artifacts/verify-<unit>.jsonl ·
-               DIR/artifacts/review-<unit>.jsonl (optional) · DIR/closeout-prep.md (bases)
+        paths: DIR/finish-conditions.md · DIR/artifacts/verify-<unit>.jsonl (or in the
+               table's declared `**Evidence:**` home, §7.4) · DIR/artifacts/review-<unit>.jsonl
+               (optional) · DIR/closeout-prep.md (bases)
 Output: one line per owned check, a §10 message per block, then `verdict: …` and, when
         set, `marker: …` (the text plans-index.py appends to the index status).
 Exit:   0 pass / advisory / skipped · 1 blocked · 2 usage · 3 could not evaluate
@@ -492,7 +493,8 @@ def evaluate(scope, unit, projects, checkout=None, cwd=None):
     READS.clear()
     table = vl.parse_table(os.path.join(scope, "finish-conditions.md"))
     owned = vl.select(table["rows"], unit)
-    log = os.path.join(scope, "artifacts", f"verify-{unit}.jsonl")
+    evidence = vl.evidence_dir(scope, projects)
+    log = os.path.join(evidence, f"verify-{unit}.jsonl")
     recs = vl.read_jsonl(log)
     base = vl.scope_bases(scope, unit)
     vl.require_at_matches(projects, [*base, *(r["repo"] for r in owned)], checkout)
@@ -511,6 +513,11 @@ def evaluate(scope, unit, projects, checkout=None, cwd=None):
                        f"**Approved:** rev {table['revision']} — <who>, <date>", found, table["path"], "code",
                        f"show the user the rows; on their yes: finish-table.py approve --scope {scope} --by <name>"))
         report.append("BLOCK  table-approval  finish table not approved")
+    if vl.evidence_home(scope) and not os.path.isdir(evidence):
+        blocks.append(("evidence-home", "the declared evidence home does not exist", "the directory the "
+                       "**Evidence:** line names, holding the unit's verdict log", f"no {evidence}", table["path"],
+                       "environment", f"pull the repo that holds it, or run /verify {unit}"))
+        report.append("BLOCK  evidence-home  the declared evidence home does not exist")
     heads = {}
     for row in owned:
         cid = row["check_id"]
@@ -748,8 +755,9 @@ def main(argv):
     if blocks and a.mode == "advisory":
         # a count and where the list lives — never the IDs: 149.2's 369 put 9,400 characters
         # into one PLANS-INDEX cell (§5.4)
-        rep = os.path.join("artifacts", f"verify-{a.unit}-report.md")
-        where = rep if os.path.exists(os.path.join(a.scope, rep)) else f"verdict-gate.py --unit {a.unit}"
+        rep = f"verify-{a.unit}-report.md"
+        where = os.path.join(vl.evidence_home(a.scope) or "artifacts", rep) \
+            if os.path.exists(os.path.join(vl.evidence_dir(a.scope, a.projects), rep)) else f"verdict-gate.py --unit {a.unit}"
         markers.append(f"⚠ verify advisory: {len(blocks)} blocked — see {where}")
     if nj:
         markers.append(f"⚠ verify not judged: {len(nj)} ({', '.join(b[0] for b in nj)})")

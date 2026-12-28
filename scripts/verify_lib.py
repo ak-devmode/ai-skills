@@ -6,7 +6,10 @@ appender — so the runner and the gate cannot disagree about what a row or a re
 Every rule here is from templates/verify-contracts.md; section numbers are cited inline.
 """
 
+import contextlib
+import fcntl
 import glob
+import hashlib
 import json
 import os
 import re
@@ -184,6 +187,156 @@ def gate_mode(scope_dir):
             return m.group(1)
         return GATE_MODE
     return GATE_MODE
+
+
+# ---------- §7 where a unit's verify evidence lives ----------------------------------
+
+PUBLIC_REMOTES = {"ak-devmode/ai-skills", "garrytan/gstack"}  # §7.1 denylist, lower case
+EVIDENCE_LINE = re.compile(r"^\*\*Evidence:\*\*[ \t]*(.*?)[ \t]*$", re.M)
+EVIDENCE_PATH = re.compile(r"^[\w-][\w.-]*(/[\w-][\w.-]*)*/?$")  # relative, no `.`-led part, so no `..`
+
+
+def destination(file_path):
+    """(toplevel or None, 'owner/repo' or None) of the repo a file is, or would be, written into:
+    the file's real path, so a symlink is judged by its target.
+    No toplevel means git said there is no repo; any other git failure raises, since the file may
+    well be in one. A toplevel with None is a repo whose origin could not be read or parsed: unknown, never
+    private. Callers go through not_private(), which refuses it. Lower case: GitHub ignores case."""
+    d = os.path.dirname(os.path.realpath(file_path))
+    while not os.path.isdir(d):
+        d = os.path.dirname(d)
+    import subprocess
+    try:
+        p = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                           env=dict(os.environ, LC_ALL="C"))
+        code, out, err = p.returncode, p.stdout.splitlines(), p.stderr.strip()
+    except OSError as exc:
+        code, out, err = None, [], str(exc)
+    # "(or any": the discovery found nothing. A `.git` file naming a lost gitdir says only "not a git repository: X"
+    if code == 128 and err.startswith("fatal: not a git repository (or any"):
+        return None, None
+    if code != 0 or len(out) != 1:
+        raise ContractError(message(
+            "BLOCK", "git could not tell which repo a file is in", "a toplevel, or a clean `not a git repository`",
+            err or f"exit {code}, {len(out)} lines", d, "environment",
+            "fix what git reports there, then re-run", f"{CONTRACT} §7.4"))
+    url = (_git_lines(out[0], "remote", "get-url", "origin") or [""])[0]
+    m = re.search(r"[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
+    return os.path.realpath(out[0]), (m.group(1).lower() if m else None)
+
+
+def not_private(top, slug):
+    """Why a destination() may not hold private evidence, or None when it may. Fails closed: no
+    repo and an unresolved origin are refusals, distinct from a resolved public one."""
+    if top is None:
+        return "outside any git repo"
+    if slug is None:
+        return f"in {top}, whose `origin` remote could not be resolved to an owner/repo"
+    return f"in public repo {slug}" if slug in PUBLIC_REMOTES else None
+
+
+def evidence_home(scope):
+    """The path finish-conditions.md's `**Evidence:**` line declares (§7.4), or None without one.
+    A repeated line raises; an empty value is returned as declared, and evidence_dir refuses it."""
+    table = os.path.join(scope, "finish-conditions.md")
+    if not os.path.isfile(table):
+        return None
+    with open(table, encoding="utf-8") as fh:
+        found = EVIDENCE_LINE.findall(fh.read())
+    if not found:
+        return None
+    if len(found) != 1:
+        raise ContractError(message(
+            "BLOCK", "the scope declares more than one evidence home", "one line `**Evidence:** <path relative to "
+            "the projects root>`", " · ".join(found), table, "code",
+            "fix the **Evidence:** line", f"{CONTRACT} §7.4"))
+    return found[0].rstrip("/")
+
+
+def private_home(home, projects, where):
+    """The directory a declared `home` names under the projects root; raises unless it is a plain
+    relative path inside a git repo whose origin resolves and is not public. `where` is the file
+    that declares it."""
+    path = os.path.join(projects or PROJECTS, home)
+    if EVIDENCE_PATH.match(home):
+        why = not_private(*destination(os.path.join(path, "x")))
+        why = why and f"{path} is {why}"
+    else:
+        why = "not a plain relative path"
+    if why:
+        raise ContractError(message(
+            "BLOCK", "the scope's evidence home is not a private repo", "a directory inside a private git repo, "
+            "as a path relative to the projects root", why if home else "empty", where, "code",
+            "point **Evidence:** at a private repo that is cloned here, with an `origin` remote", f"{CONTRACT} §7.4"))
+    return path
+
+
+def evidence_dir(scope, projects=None):
+    """The one resolver of where a scope's verdict logs, judge answers and verify reports live
+    (§7.4): the declared private home, else `<scope>/artifacts`. A home outside any git repo, in a
+    public one or in one whose origin is unresolved raises — never a fallback to artifacts/. The directory may not exist yet."""
+    home = evidence_home(scope)
+    if home is None:
+        return os.path.join(scope, "artifacts")
+    return private_home(home, projects, os.path.join(scope, "finish-conditions.md"))
+
+
+def private_file(path, where):
+    """The real path of a file about to receive evidence text; raises unless that target is in a
+    private repo (§7.4). Write to the returned path: it no longer goes through a symlink."""
+    real = os.path.realpath(path)
+    why = not_private(*destination(real))
+    if why:
+        raise ContractError(message(
+            "BLOCK", "evidence text refused: its real destination is not a private repo", "a file inside a private "
+            "git repo, symlinks resolved", f"{path} is {real}, {why}", where, "code",
+            "replace the symlink with a real file in the evidence home, or fix the repo's origin",
+            f"{CONTRACT} §7.4"))
+    return real
+
+
+def evidence_file(scope, name, projects=None):
+    """Where to write the evidence file `name` of a scope: checked by private_file when the scope
+    declares a home, else a plain path in artifacts/."""
+    path = os.path.join(evidence_dir(scope, projects), name)
+    return private_file(path, os.path.join(scope, "finish-conditions.md")) if evidence_home(scope) else path
+
+
+def private_todo(scope, projects=None):
+    """The project's private TO-DO.md (§7.4), checked by private_file, or None for a scope with no
+    declared home. It sits beside the homes, one per project, so a lever's second sighting is
+    counted across scopes."""
+    if evidence_home(scope) is None:
+        return None
+    parent = os.path.dirname(evidence_dir(scope, projects))
+    return private_file(os.path.join(parent, "TO-DO.md"), os.path.join(scope, "finish-conditions.md"))
+
+
+def refuse_public_scratch(scope, path):
+    """Raise when scratch that quotes evidence (a judge prompt) would land in a repo that is not
+    private, for a scope with a declared home. Outside any git repo is fine: nothing commits it."""
+    if evidence_home(scope) and destination(path)[0]:
+        private_file(path, os.path.join(scope, "finish-conditions.md"))
+
+
+@contextlib.contextmanager
+def locked(path):
+    """Hold the exclusive lock of `path` across a read-merge-write. One lock file per real
+    destination, however it is spelled, in $VERIFY_LOCK_DIR (default ~/.cache/verify/locks): outside
+    every repo, so it is never removed (the ship_lib.prblock_edit pattern). A lock that cannot be
+    taken raises: nothing is written without it. Not re-entrant."""
+    name = hashlib.sha256(os.path.realpath(path).encode()).hexdigest()[:16] + ".lock"
+    try:
+        locks = os.path.expanduser(os.environ.get("VERIFY_LOCK_DIR") or "~/.cache/verify/locks")
+        os.makedirs(locks, exist_ok=True)
+        fh = open(os.path.join(locks, name), "a")
+    except OSError as exc:
+        raise ContractError(message("ERROR", "the file's lock could not be taken, nothing was written to it",
+                                    "a writable lock directory", str(exc), path, "environment",
+                                    "fix the cause, then run the same command again", f"{CONTRACT} §7.4"))
+    with fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
 
 
 def todo_has_item(scope, finding_id, open_only):

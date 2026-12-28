@@ -211,7 +211,12 @@ drift, which was the most common reason promotion runs stopped. The team can't b
   it to that footprint straight away. The skill prepares the exact by-hand step and never runs it.
   A hotfix no footprint is waiting for rides the existing overnight job. The footprint list is
   config in the private `ship.toml`.
-- Production still needs an explicit yes per run (Operating Contract 4).
+- **No approvals, production included** (Alex, 2026-12-28: "slowing that down with approvals ruins
+  the speed element which is the key. its a risk and we know it is"). Any teammate can run it; the
+  person starting it is the go-ahead. The required checks on the exact commit are the only gate, and
+  where GitHub demands a review the promote App gives it, as it does for `/promote`. This is an
+  exception to Operating Contract 4 for `/hotfix` only; `/promote` still needs its yes. Alex is told
+  afterwards, never asked first.
 
 Open design points are in the plan, Task 5.1. Proposed finish conditions wait in
 `artifacts/finish-rows-p5.jsonl`: adding them now would bump the approved table's revision and

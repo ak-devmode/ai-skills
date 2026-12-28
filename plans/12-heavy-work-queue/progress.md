@@ -9,7 +9,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 |---|---|---|---|---|
 | 12 | 🔄 In progress (2026-12-25) — 12.1 done, 12.2 merged and in use | `12-heavy-work-queue/` | Adds one command, `heavy`, that runs any big test or build on homelab2026 with the caller's exact files and returns its output and exit code, so the MBA stops slowing down when several agents work at once. Each run gets its own throwaway Postgres and RabbitMQ. When Alex asks, or homelab is full or unreachable, an AWS machine starts after a yes, deletes itself when idle, and stays under a monthly cap kept in private config. `/verify` then runs its checks through the same queue. It starts by fixing the `verdict-gate.py` memory growth that once starved homelab. | Alex |
 | 12.1 | ✅ Done (2026-12-25) — growth already fixed by #34/#35; evidence and regression test added | `12-heavy-work-queue/` | Phase 1 — verdict-gate.py stops eating memory: cause, bound and a regression test. | Alex |
-| 12.2 | 🔄 In progress (2026-12-26) — merged and in use since 2026-12-27; measure about 2026-12-31, then /verify | `12-heavy-work-queue/` | Phase 2 — heavy on homelab: queue, limits, reattach, own database per run, MBA fallback; sessions told to use it, then measured. | Alex |
+| 12.2 | ✅ Done (2026-12-28) — merged, in use and measured; Alex accepted the final check with two small gaps left, both in TO-DO.md ⚠ verify advisory: 7 blocked — see artifacts/verify-12.2-report.md | `12-heavy-work-queue/` | Phase 2 — heavy on homelab: queue, limits, reattach, own database per run, MBA fallback; sessions told to use it, then measured. | Alex |
 | 12.3 | ✅ Done (2026-12-28) — merged and live; Alex accepted that a machine frozen within seconds of a job's end loses that result ⚠ verify advisory: 1 blocked — see artifacts/verify-12.3-report.md | `12-heavy-work-queue/` | Phase 3 — AWS on demand: ask first, delete when idle, monthly cap, settings in private config. | Alex |
 | 12.4 | ✅ Done (2026-12-28) — merged (#74); /verify tests a clean copy, long checks go through heavy | `12-heavy-work-queue/` | Phase 4 — /verify through the queue, always on a clean copy of the reviewed commit. | Alex |
 <!-- plans-index:end -->
@@ -28,8 +28,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
-**Last action:** 12.4 done and merged 2026-12-28 (#74): /verify tests a clean copy and uses `heavy` for long checks
-**Next action:** Alex: accept 12.2's gate as reported, or one more run; then mark 12.2 Done and closeout
+**Last action:** All four plans complete; Alex accepted 12.2's final check as reported (2026-12-28)
+**Next action:** none; `/closeout` archives the scope
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
@@ -63,6 +63,9 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 2026-12-25 | /plan-eng-review | Done | 10 Codex findings accepted; design in `artifacts/design.md`; limits, clean-up and private modules tested on real machines |
 | 2026-12-25 | /plan 12.1 | In progress | Growth already fixed by #34/#35; regression test added |
 | 2026-12-25 | /plan | Done | 12.1-heavy-work-queue-PLAN.md complete — evidence and regression test; nothing deferred |
+| 2026-12-28 | /plan | Done | 12.3-heavy-work-queue-PLAN.md complete — merged and live (ai-skills #73, dev-workbench #19) |
+| 2026-12-28 | /plan | Done | 12.4-heavy-work-queue-PLAN.md complete — merged (#74) |
+| 2026-12-28 | /plan | Done | 12.2-heavy-work-queue-PLAN.md complete — merged, in use and measured (#60, #76, dev-workbench #12); final check accepted by Alex with 7 blocks. TODOs extracted to TO-DO.md |
 
 ---
 
@@ -71,7 +74,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | Step | Status | Notes |
 |------|--------|-------|
 | Approve the finish table | [x] Done | Alex, 2026-12-25, revision 3 |
-| Run the one-time AWS setup script | [ ] Pending | Phase 3 start; command handed over then |
+| Run the one-time AWS setup script | [x] Done | Alex, 2026-12-28, both accounts; the second stays dormant |
 
 ---
 
@@ -79,8 +82,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | # | Plan File | Phase | Status | Notes |
 |---|-----------|-------|--------|-------|
 | 12.1 | 12.1-heavy-work-queue-PLAN.md | Phase 1 — `verdict-gate.py` memory | Done | verify PASS 2026-12-25; merged in PR #58 |
-| 12.2 | 12.2-heavy-work-queue-PLAN.md | Phase 2 — `heavy` on homelab | In progress | |
-| 12.3 | 12.3-heavy-work-queue-PLAN.md | Phase 3 — AWS on demand | Draft | |
+| 12.2 | 12.2-heavy-work-queue-PLAN.md | Phase 2 — `heavy` on homelab | Done | #60, #76, dev-workbench #12; verify accepted by Alex with 7 blocks |
+| 12.3 | 12.3-heavy-work-queue-PLAN.md | Phase 3 — AWS on demand | Done | #73, dev-workbench #19 |
 | 12.4 | 12.4-heavy-work-queue-PLAN.md | Phase 4 — `/verify` through the queue | Done | #74 |
 
 ---
@@ -171,8 +174,8 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 ## Plan 12.2: heavy on homelab, MBA as fallback
 
 ### Resume Context (Plan 12.2)
-**Last action:** Tasks 2.1 to 2.7 and 2.R done; the global CLAUDE.md now tells every session about `heavy` (2026-12-28)
-**Next action:** Alex: accept the gate as reported (recommended), or one more run; then mark Done through `plans-index.py status`, closeout
+**Last action:** Plan complete — all tasks done; Alex accepted the final check as reported (2026-12-28)
+**Next action:** none; what it left open is in plans/TO-DO.md
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`); both clean and merged,
   kept for fixes the measuring turns up
@@ -323,6 +326,9 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
   - Inconclusive: heavy-week-1, database-trial, slots-measured. This judge could not reach homelab2026's records; run 1's judge read them and passed all three. Artifacts unchanged.
   - The gate also says "commits in range were never reviewed": it reads all of `main` since 12.2's base. 12.2's own commits are covered by r2 to r8.
 
+#### Task 2.V: Verify ✅ DONE (gate accepted by Alex as reported, 7 blocks, advisory)
+- Alex, 2026-12-28: accept, mark Done, close out. The missing warning and the RabbitMQ kill test go to plans/TO-DO.md. No third run.
+
 ## Plan 12.3: AWS on demand
 
 ### Resume Context (Plan 12.3)
@@ -421,7 +427,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 ## Plan 12.4: /verify through the queue
 
 ### Resume Context (Plan 12.4)
-**Last action:** Task 4.1 done on `feature/12-heavy-verify` (2026-12-28)
+**Last action:** Merged 2026-12-28 (#74), after the final check passed
 **Next action:** Plan complete — all tasks done
 **Open blockers:** none
 **Key files changed:** scripts/verify-run.py, templates/verify-contracts.md, verify/SKILL.md

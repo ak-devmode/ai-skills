@@ -528,7 +528,7 @@ Touches: scripts/repo-graph-check.py · scripts/packet.py · /plan §5.6.1
 Source: plans/12-heavy-work-queue/progress.md
 Touches: ai-skills, dev-workbench · scripts/heavy.py · config/heavy/heavy.toml
 
-- [ ] About 2026-12-31: measure the first days of `heavy` and run `/verify 12.2`. Start with `/plan 12.2`; its Resume Context says where the numbers are.
+- [x] About 2026-12-31: measure the first days of `heavy` and run `/verify 12.2`. — Done 2026-12-28: artifacts/heavy-week-1.md; final check accepted by Alex. What is left is in "Heavy work queue (Plan 12.2)" below.
 
 ## /promote engine — deferred at 11.2 review round 3 (Alex, 2026-12-27)
 Source: plans/11-ship-skill-engine/artifacts/review-11.2-r13.md
@@ -548,3 +548,7 @@ Source: plans/12-heavy-work-queue/progress.md
 Touches: ai-skills, dev-workbench · scripts/snapshot_lib.py, scripts/heavy.py, scripts/port-driver.py
 
 - [ ] [review 12.2-r8-01] `is_secret` in scripts/snapshot_lib.py treats only `secrets/` as a secret folder, so `credentials/token.json` is not recognized. Ignored: `heavy` leaves it behind without naming it. Not ignored: `heavy` and `port-driver.py` send it to homelab2026. Widen the shared rule and test both tools. Alex, 2026-12-28: later, not a blocker.
+- [ ] `heavy` leaves a file inside an ignored folder behind without naming it, even when a tracked file names it (`fixtures/needed.json` with `fixtures/` ignored). `left_behind()` in scripts/heavy.py lists ignored folders as one entry and skips them. Only the warning is missing: a test that needs the file fails on homelab2026 with no hint why. (/verify 12.2, 2026-12-28.)
+- [ ] Test that a killed `heavy` job's RabbitMQ is cleaned up. `test_killed_with_a_database` and `test_killed_supervisor_with_a_database` in scripts/tests/test_heavy_services.py start Postgres only. (/verify 12.2, 2026-12-28.)
+- [ ] `port-driver.py` moves a repo with submodules or Git LFS without their contents and does not say so. `heavy.py` refuses such a repo (`refuse_partial()`); use the same check.
+- [ ] In a `heavy` job, `docker build` runs in Docker's own process group, outside the job's memory limit, and networks and volumes that the job creates are not removed.

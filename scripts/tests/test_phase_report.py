@@ -45,11 +45,77 @@ class PhaseReport(unittest.TestCase):
         self.tmp.cleanup()
 
     def report(self):
-        p = run("phase-report.py", "--scope", self.scope, "--unit", "9.1", timeout=300)
+        p = run("phase-report.py", "--scope", self.scope, "--unit", "9.1", "--projects", self.projects, timeout=300)
         self.assertEqual(p.returncode, 0, p.stderr)
         with open(os.path.join(self.art, "phase-report-9.1.md"), encoding="utf-8") as fh:
             self.assertEqual(fh.read(), p.stdout)  # printed and kept are the same text
         return p.stdout
+
+    def top(self, out):
+        """What shows before anything is unfolded."""
+        return out.split("<details>", 1)[0]
+
+    def test_opens_with_outcome_then_gaps_then_next_and_folds_the_rest(self):  # scope 13.0
+        put(os.path.join(self.scope, "9.1-thing-PLAN.md"),
+            "# P\n\n### 🔲 CHECKPOINT: early\n**Gate**: E irreversible\n\n## Phase 2: x\n\n"
+            "### 🔲 CHECKPOINT: end\n**Gate**: A human\n")
+        put(os.path.join(self.scope, "9.2-thing-PLAN.md"), "# P2\n")
+        put(os.path.join(self.scope, "progress.md"),
+            "# P\n\n<!-- plans-index:begin -->\n| 9.1 | Ready | `9-thing/` | Phase 1 — One: a | T |\n"
+            "| 9.2 | Draft | `9-thing/` | Phase 2 — Two: the next thing | T |\n<!-- plans-index:end -->\n\n"
+            "| 9.2 | other | table | wrong text | x |\n")
+        out = self.report()
+        top = self.top(out)
+        marks = [top.index(x) for x in ("**Outcome:** 9.1 ", "**Not covered:**", "**Next:** ")]
+        self.assertEqual(marks, sorted(marks))
+        self.assertIn("**Next:** 9.2 — Phase 2 — Two: the next thing. This phase ends at gate A (human).", top)
+        self.assertEqual([l for l in out.splitlines() if l.startswith("<summary>")],
+                         ["<summary>1. Checks</summary>", "<summary>2. Review</summary>",
+                          "<summary>3. Decided without you</summary>"])
+        self.assertEqual(out.count("<details>"), out.count("</details>"))
+
+    def test_last_phase_says_the_scope_is_finished(self):
+        self.assertIn("nothing left in this scope", self.top(self.report()))
+
+    def test_lane_review_logs_are_counted(self):  # main's lane logs, contract §6.6
+        put(os.path.join(self.art, "review-9.1-lab.jsonl"), jl(
+            {"record": "review", "review_id": "9.1-lab-r1", "reviewer": "codex x", "verdict": "SHIP"},
+            {"record": "finding", "finding_id": "9.1-lab-r1-01", "severity": "note"},
+            {"record": "disposition", "finding_id": "9.1-lab-r1-01", "disposition": "rejected", "reason": "not ours"}))
+        out = self.report()
+        self.assertIn("**9.1-lab**", out)
+        self.assertIn("- rejected `9.1-lab-r1-01` — not ours", out)
+        self.assertNotIn("No review log", out)
+
+    def private_home(self, url):
+        home = os.path.join(self.projects, "team", "private", "ev", "9-thing")
+        put(os.path.join(home, "verify-9.1-report.md"), "# Verify 9.1\n\nprivate evidence text\n")
+        repo = os.path.join(self.projects, "team", "private")
+        subprocess.run(["git", "-C", repo, "init", "-q"], check=True)
+        subprocess.run(["git", "-C", repo, "remote", "add", "origin", url], check=True)
+        table = os.path.join(self.scope, "finish-conditions.md")
+        with open(table, encoding="utf-8") as fh:
+            text = fh.read()
+        put(table, text.replace("**Revision:**", "**Evidence:** team/private/ev/9-thing\n**Revision:**", 1))
+        return home
+
+    def test_report_with_evidence_goes_to_the_private_home(self):  # contract §7.4
+        home = self.private_home("git@github.com:someone/private.git")
+        p = run("phase-report.py", "--scope", self.scope, "--unit", "9.1", "--projects", self.projects)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("private evidence text", p.stdout)
+        with open(os.path.join(home, "phase-report-9.1.md"), encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), p.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.art, "phase-report-9.1.md")))
+
+    def test_public_home_is_refused_and_nothing_is_saved(self):
+        home = self.private_home("git@github.com:ak-devmode/ai-skills.git")
+        p = run("phase-report.py", "--scope", self.scope, "--unit", "9.1", "--projects", self.projects)
+        self.assertEqual(p.returncode, 3)
+        self.assertIn("NOT saved", p.stderr)
+        self.assertNotIn("private evidence text", p.stdout)
+        for d in (home, self.art):
+            self.assertFalse(os.path.exists(os.path.join(d, "phase-report-9.1.md")))
 
     def test_missing_records_say_so(self):
         out = self.report()
@@ -73,8 +139,9 @@ class PhaseReport(unittest.TestCase):
         out = self.report()
         self.assertIn("Review log damaged", out)
         self.assertNotIn("Findings: 0", out)
-        gate = out.split("## 2. Gate", 1)[1].split("## 3.", 1)[0]
-        self.assertIn("exit 3", gate)  # the gate's own error, never "accepted"  (10.5-r2-01)
+        gate = out.split("### 1.2 Gate", 1)[1].split("### 1.3", 1)[0]
+        self.assertIn("verdict: error", gate)  # the gate's own error, never "accepted"  (10.5-r2-01)
+        self.assertIn("has an unknown result", self.top(out))
         self.assertIn("review-9.1.jsonl", gate)
 
     def test_every_section_reads_its_record(self):
@@ -98,19 +165,21 @@ class PhaseReport(unittest.TestCase):
             {"ts": "2026-10-29T01:00:00+00:00", "slug": "team/svc", "pr": 7, "base": "develop",
              "sha": "f" * 40, "flags": ["degraded review: lean"]}))
         out = self.report()
-        self.assertIn("## 2. Gate", out)
         self.assertIn("verdict: ", out)  # the gate's own text, whole (10.5-r2-03)
-        self.assertIn("p1-pipe", out.split("## 2. Gate", 1)[1].split("## 3.", 1)[0])
+        self.assertIn("p1-pipe", out.split("### 1.2 Gate", 1)[1].split("### 1.3", 1)[0])
         self.assertIn("weak-row · `p1-pipe`", out)  # the verify report, whole
         self.assertIn("**misfiled** `9.1-r1-02`", out)
         self.assertIn("**Run:** run-3 · table rev 1", out)  # its header names the run (10.5-r2-02)
-        self.assertIn("#### 1. Checks", out)  # headings sit below the section's
+        self.assertIn("##### 1. Checks", out)  # headings sit below the section's
         self.assertIn("Lever candidates", out)
-        self.assertIn("as of its own run; §2 is current", out)  # an older report never reads as current (10.5-r3-02)
+        self.assertIn("as of its own run; §1.2 is current", out)  # an older report never reads as current (10.5-r3-02)
         self.assertIn("- Rounds: 2 reviews (claude-fallback ×1, codex ×1)", out)
         self.assertIn("- Last: 9.1-r2 — SHIP", out)
         self.assertIn("- Findings: 3 (blocking 1, note 1, should-fix 1)", out)
-        self.assertIn("1 without a disposition", out)
+        top = self.top(out)
+        self.assertIn("`9.1-r1-03`: review finding with no outcome", top)
+        self.assertIn("Weak check `p1-pipe` · t — existence only; call the route", top)
+        self.assertIn("review SHIP; 1 PR(s) merged.", top)
         self.assertIn("- nit `9.1-r1-02` — wording", out)
         self.assertIn("9.1 uses a queue", out)
         self.assertIn("44 answered: drop the cache", out)  # cited by number in the unit's section

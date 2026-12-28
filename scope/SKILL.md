@@ -58,8 +58,8 @@ There are exactly six gate types:
   later work.
 
 **Token/context size is NOT a gate.** Automatic context compaction means a single
-phase may span multiple sessions; a large phase gets intra-phase resume checkpoints
-inside its one plan file (see §5.9), it does not get split into more phases. Conversely,
+phase may span multiple sessions; a large phase may carry save points, added by hand
+inside its one plan file (`/markdown-style` §8.7.1); it does not get split into more phases. Conversely,
 several gate-free chunks of work belong in ONE phase even if that phase is large —
 do not mint a new phase just because you estimate the work won't fit one window.
 
@@ -422,7 +422,7 @@ Based on all answers, decide the execution model. **Phasing is decided by gates
   step that wants its own rollback, no compliance checkpoint
 - The deliverables are coupled enough that one PR / one review makes sense
 - This holds even if the work is large — a big gate-free task is one atomic plan
-  that may span several sessions via compaction + intra-phase checkpoints, not
+  that may span several sessions via compaction + save points, not
   several phases
 
 **Phased** (one plan file per phase) if the work crosses **one or more gates**:
@@ -707,8 +707,9 @@ Write each from `templates/plan-stub.md.template`; conventions are `/markdown-st
 §8 and §8.9.
 
 **The Gate field is required on every phase-boundary CHECKPOINT.** `/plan` reads it to
-decide what follows (`/plan` §6.5, §11.8.4 — the one statement of that rule). An
-intra-phase checkpoint carries none: it is a save point by position. A wait on a person
+decide what follows (`/plan` §6.5, §11.8.4 — the one statement of that rule). A checkpoint
+ends a phase when a `## Phase` heading, or the end of the file, comes next; any other is a
+save point and carries no Gate. A wait on a person
 inside a phase is a `HUMAN` task; a one-way step is a phase boundary. The final phase uses the gate that best describes its exit.
 
 **A table-write phase carries the identity map.** If a phase creates, alters or re-owns
@@ -723,8 +724,7 @@ context. An item folded at scope time and absent from every stub is dropped work
 decision's clothes.
 
 **Sizing is a within-phase concern, never a phasing trigger.** Do not split a phase
-because you estimate it exceeds a context window; compaction plus intra-phase resume
-checkpoints handle that. Split one phase into two files only when the work is *both*
+because you estimate it exceeds a context window; compaction plus save points handle that. Split one phase into two files only when the work is *both*
 very large *and* detail-dense, and label the split "same gate, sequential sessions."
 
 Also add an index row for each plan stub, via the script (§5.8) — never the old

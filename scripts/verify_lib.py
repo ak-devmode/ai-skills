@@ -480,7 +480,7 @@ def parse_table_text(text, path):
         if m:
             approved = m.group(1).strip()
     errors = []
-    # §3.5 human checkpoint: `pending`, or `rev N — <who>, <date>`. No line = a table that
+    # The approval line (§3.1.1): `pending`, or `rev N — <who>, <date>`. No line = a table that
     # predates the checkpoint (exempt).
     approved_rev = None
     if approved is not None and approved != "pending":

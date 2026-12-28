@@ -54,9 +54,9 @@ Log Phase 0 in the progress file.
 1. Read the plan and progress file at the start of each invocation.
 2. Find the first task without a completed progress entry, or a failed task that should be retried.
 3. If the next task is `HUMAN`, do not execute it. Log `WAITING_HUMAN`, tell the user what to do, and stop.
-4. If the next task is `AI`, execute it fully, log it, and continue until a checkpoint, human task, failure, or phase boundary.
+4. If the next task is `AI`, execute it fully, log it, and continue until a checkpoint, human task or failure.
 5. If the next task is `AI+HUMAN_REVIEW`, execute it, log it, then stop for user review.
-6. At a `CHECKPOINT`, `SKILL.md` §6.5 and §11.8.4 decide whether the plan stops or continues; follow them, and never stop only to ask the user to look at the phase report.
+6. At a `CHECKPOINT`, `SKILL.md` §6.5 and §11.8.4 decide whether it is a save point or ends a phase, and whether the plan stops or continues; follow them, and never stop only to ask the user to look at the phase report.
 7. If a task fails, log `FAILED` with what happened and stop.
 
 ## 6. Progress Logging

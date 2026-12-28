@@ -1,26 +1,29 @@
 #!/usr/bin/env python3
-"""phase-report.py — what a phase did, printed at its end and kept for later (scope 10.5).
+"""phase-report.py — what a phase did, printed at its end and kept for later (scopes 10.5, 13.0).
 
-Approach: compose, don't re-judge (reframes 10.5-r1, 10.5-r2). The owned finish rows come
-from the table's parser. The gate's state (each row, review acceptance, errors) is
-verdict-gate.py's own text output and the verify report is judge.py's own file, both
-embedded whole: re-parsing either drops what it says (a gate error, the run a report
-belongs to). This script adds only what nothing else renders: review rounds and outcomes,
-the unit's decisions and the driver's merges. Nothing is asked and nothing is
-decided here; the report replaces the finish-table approval question
-(verify-contracts.md §3.1.1): Alex reads the rows after the fact and amends one through
-`finish-table.py add --replace`.
+Approach: compose, don't re-judge. It opens with what a reader needs — the outcome in one
+sentence, what is not covered, what is next — and folds the evidence below: checks, review,
+and what was decided without the user. The gate's state comes from one `verdict-gate.py
+--json` call and the verify report is judge.py's own file; both are embedded whole, so
+nothing they say is lost (reframes 10.5-r1, 10.5-r2). This script adds only what nothing else
+renders: review rounds and outcomes (the unit's log and its lanes'), the unit's decisions and
+the driver's merges. Nothing is asked and nothing is decided here: the user reads the rows
+after the fact and amends one through `finish-table.py add --replace` (verify-contracts.md
+§3.1.1).
 
-  phase-report.py --scope DIR --unit N.P [--no-write]
+  phase-report.py --scope DIR --unit N.P [--projects DIR] [--no-write]
 
-Writes <scope>/artifacts/phase-report-<unit>.md (unless --no-write), reads it back, and
-prints the same text. A missing or damaged record is reported as such in its section,
-never as zero.
-Exit: 0 written/printed · 2 usage (no scope folder) · 3 the report did not read back.
+Writes phase-report-<unit>.md where the unit's verify report lives (unless --no-write): the
+scope's artifacts/, or the private evidence home it declares, because the report quotes
+evidence (§7.4). Reads it back and prints the same text. A missing or damaged record is
+reported as such, never as zero.
+Exit: 0 written/printed · 2 usage (no scope folder) · 3 not saved: the report did not read
+back, or its evidence home is refused.
 """
 import argparse
 import collections
 import datetime
+import json
 import os
 import re
 import subprocess
@@ -54,7 +57,7 @@ def fenced(text):
 
 
 def rows_section(scope, unit):
-    out = ["## 1. Finish rows", ""]
+    out = ["### 1.1 Finish rows", ""]
     try:
         table = vl.parse_table(os.path.join(scope, "finish-conditions.md"))
     except (OSError, vl.ContractError) as e:
@@ -74,54 +77,88 @@ def rows_section(scope, unit):
     return out
 
 
-def gate_section(scope, unit):
-    """verdict-gate.py's own output, whole: each row's state, review acceptance, or its error."""
-    cmd = [sys.executable, GATE, "--scope", scope, "--unit", unit, "--advisory"]
+def read_gate(scope, unit, projects):
+    """verdict-gate.py's own answer, advisory; `error` is set when it could not evaluate."""
+    cmd = [sys.executable, GATE, "--scope", scope, "--unit", unit, "--projects", projects, "--advisory", "--json"]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-        text, head = p.stdout + p.stderr, f"`verdict-gate.py --advisory`, exit {p.returncode}"
-    except (OSError, subprocess.TimeoutExpired) as e:
-        text, head = str(e), "`verdict-gate.py --advisory` did not run"
-    return ["## 2. Gate", "", head + " (3 = could not evaluate):", ""] + fenced(text or "(no output)")
+        doc = json.loads(p.stdout.strip().splitlines()[-1])
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError) as e:
+        return {"verdict": "error", "error": f"verdict-gate.py gave no answer: {e}"}
+    return doc
 
 
-def verify_section(scope, unit):
-    path = os.path.join(scope, "artifacts", f"verify-{unit}-report.md")
-    out = ["## 3. Verify report", ""]
+def gate_section(gate):
+    """Everything the gate said: each row's state, its messages, or its error."""
+    text = "\n".join([*gate.get("report", []), *gate.get("messages", []), *filter(None, [gate.get("error")]),
+                      f"verdict: {gate['verdict']}", *([gate["marker"]] if gate.get("marker") else [])])
+    return ["### 1.2 Gate", "", "`verdict-gate.py --advisory`, now:", ""] + fenced(text)
+
+
+def verify_text(scope, unit, projects):
+    """(verify report text or None, its path, problem)."""
+    try:
+        path = os.path.join(vl.evidence_dir(scope, projects), f"verify-{unit}-report.md")
+    except vl.ContractError as e:
+        return None, None, cell(str(e).splitlines()[0])
     if not os.path.exists(path):
-        return out + ["No verify report."]
+        return None, path, "No verify report."
     with open(path, encoding="utf-8") as fh:
-        text = fh.read()
-    # whole, headings pushed below this section's; its own header names the run and table revision
-    body = re.sub(r"^(#{1,4}) ", lambda m: "#" * (len(m.group(1)) + 2) + " ", text.strip(), flags=re.M)
-    return out + [f"From `artifacts/verify-{unit}-report.md`, whole — as of its own run; §2 is current:", "", body]
+        return fh.read(), path, None
 
 
-def review_section(scope, unit):
-    out = ["## 4. Review", ""]
-    review, problem = records(os.path.join(scope, "artifacts", f"review-{unit}.jsonl"), "review log")
+def verify_section(text, path, problem):
+    out = ["### 1.3 Verify report", ""]
     if problem:
         return out + [problem]
-    reviews = [r for r in review if r.get("record") == "review"]
-    findings = {r["finding_id"]: r for r in review if r.get("record") == "finding"}
-    latest = {r["finding_id"]: r for r in review if r.get("record") == "disposition"}
-    who = collections.Counter(("codex" if str(r.get("reviewer", "")).startswith("codex")
-                               else str(r.get("reviewer", "?")).split()[0]) for r in reviews)
-    sev = collections.Counter(f.get("severity") for f in findings.values())
-    kinds = collections.Counter(d.get("disposition") for d in latest.values())
-    out.append(f"- Rounds: {len(reviews)} reviews ({', '.join(f'{k} ×{v}' for k, v in sorted(who.items()))})")
-    if reviews:
-        out.append(f"- Last: {reviews[-1].get('review_id')} — {reviews[-1].get('verdict')} ({reviews[-1].get('reviewer')})")
-    out.append(f"- Findings: {len(findings)} ({', '.join(f'{k} {v}' for k, v in sorted(sev.items())) or 'none'})")
-    undisposed = len(set(findings) - set(latest))
-    out.append(f"- Outcomes: {', '.join(f'{k} {v}' for k, v in sorted(kinds.items())) or 'none'}"
-               + (f" · {undisposed} without a disposition" if undisposed else ""))
-    out.append("- Accepted: see §2 (the gate checks it)")
-    out += ["", "Rejections and accepted nits:", ""]
-    picked = [(fid, d) for fid, d in latest.items() if d.get("disposition") in ("rejected", "accepted")]
-    out += [f"- {'rejected' if d['disposition'] == 'rejected' else 'nit'} `{fid}` — {cell(d.get('reason'))}"
-            for fid, d in picked] or ["None."]
+    # whole, headings pushed below this section's; its own header names the run and table revision
+    body = re.sub(r"^(#{1,3}) ", lambda m: "#" * (len(m.group(1)) + 3) + " ", text.strip(), flags=re.M)
+    return out + [f"From `{os.path.basename(path)}`, whole — as of its own run; §1.2 is current:", "", body]
+
+
+def review_logs(scope, unit):
+    """[(unit or lane unit, records, problem)] — the unit's own log, then each lane's (§6.6)."""
+    own = os.path.join(scope, "artifacts", f"review-{unit}.jsonl")
+    lanes = vl.lane_logs(scope, unit)
+    # a phase reviewed only by its lanes has no log of its own, and that is no gap
+    paths = ([own] if os.path.exists(own) or not lanes else []) + lanes
+    return [(os.path.basename(p)[len("review-"):-len(".jsonl")], *records(p, "review log")) for p in paths]
+
+
+def outcomes(review):
+    """({finding_id: finding}, {finding_id: latest disposition}) of one log."""
+    return ({r["finding_id"]: r for r in review if r.get("record") == "finding"},
+            {r["finding_id"]: r for r in review if r.get("record") == "disposition"})
+
+
+def review_section(logs):
+    out = []
+    for name, review, problem in logs:
+        out += [f"**{name}**", ""]
+        if problem:
+            out += [problem, ""]
+            continue
+        reviews = [r for r in review if r.get("record") == "review"]
+        findings, latest = outcomes(review)
+        who = collections.Counter(("codex" if str(r.get("reviewer", "")).startswith("codex")
+                                   else str(r.get("reviewer", "?")).split()[0]) for r in reviews)
+        sev = collections.Counter(f.get("severity") for f in findings.values())
+        kinds = collections.Counter(d.get("disposition") for d in latest.values())
+        out.append(f"- Rounds: {len(reviews)} reviews ({', '.join(f'{k} ×{v}' for k, v in sorted(who.items()))})")
+        if reviews:
+            out.append(f"- Last: {reviews[-1].get('review_id')} — {reviews[-1].get('verdict')} "
+                       f"({reviews[-1].get('reviewer')})")
+        out.append(f"- Findings: {len(findings)} ({', '.join(f'{k} {v}' for k, v in sorted(sev.items())) or 'none'})")
+        out += [f"- Outcomes: {', '.join(f'{k} {v}' for k, v in sorted(kinds.items())) or 'none'}",
+                "- Accepted: see §1.2 (the gate checks it)", ""]
     return out
+
+
+def rejections_section(logs):
+    out = [f"- {'rejected' if d['disposition'] == 'rejected' else 'nit'} `{fid}` — {cell(d.get('reason'))}"
+           for _, review, _ in logs for fid, d in outcomes(review or [])[1].items()
+           if d.get("disposition") in ("rejected", "accepted")]
+    return ["### 3.1 Review findings rejected or accepted as nits", ""] + (out or ["None."])
 
 
 DECISION_REF = re.compile(r"\bAlex,? (\d{2,4})\b|\b(\d{2,4}) \(Alex\)")
@@ -135,8 +172,8 @@ def decision_refs(text, review):
     return {a or b for a, b in found}
 
 
-def decisions_section(scope, unit):
-    out = ["## 5. Decisions", ""]
+def decisions_section(scope, unit, logs):
+    out = ["### 3.2 Decisions", ""]
     path = vl.progress_file(scope)
     if not path:
         return out + ["No progress file (progress.md or *-PROGRESS.md)."]
@@ -146,7 +183,7 @@ def decisions_section(scope, unit):
     if not m:
         return out + [f"No Decisions Log section in {os.path.basename(path)}."]
     sec = re.search(rf"^## Plan {re.escape(unit)}:.*?(?=^## |\Z)", text, re.M | re.S)
-    review, _ = records(os.path.join(scope, "artifacts", f"review-{unit}.jsonl"), "review log")
+    review = [r for _, recs, _ in logs for r in recs or []]
     # a standalone plan's progress file is the unit's own section
     refs = decision_refs(sec.group(0) if sec else ("" if path.endswith("progress.md") else text), review)
     pat = re.compile(rf"(?<![\d.]){re.escape(unit)}(?![\d])")
@@ -156,53 +193,143 @@ def decisions_section(scope, unit):
     return out + ([f"- {cell(l[2:])}" for l in hits] or [f"None mention {unit}."])
 
 
-def merges_section(scope, unit):
-    out = ["## 6. Merges", ""]
-    recs, problem = records(os.path.join(scope, "artifacts", f"merges-{unit}.jsonl"), "merge log")
+def merges_section(merges, problem):
+    out = ["### 3.3 Merges", ""]
     if problem:
-        return out + (["None recorded by driver-merge.py."] if recs is None and problem.startswith("No ") else [problem])
+        return out + [problem if merges is None and not problem.startswith("No ") else "None recorded by driver-merge.py."]
     return out + ([f"- {r.get('slug')}#{r.get('pr')} → {r.get('base')} @ {str(r.get('sha'))[:12]} "
                    f"({str(r.get('ts', ''))[:16]}){' · ' + ', '.join(r['flags']) if r.get('flags') else ''}"
-                   for r in recs] or ["None recorded by driver-merge.py."])
+                   for r in merges] or ["None recorded by driver-merge.py."])
 
 
-def render(scope, unit):
-    lines = [f"# Phase report — {unit}", "",
-             f"**Generated:** {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%MZ')} · "
-             f"**Scope:** {scope}", ""]
-    for sec in (rows_section(scope, unit), gate_section(scope, unit), verify_section(scope, unit),
-                review_section(scope, unit), decisions_section(scope, unit), merges_section(scope, unit)):
-        lines += sec + [""]
-    return "\n".join(lines).rstrip("\n") + "\n"
+def outcome(unit, gate, logs, merges):
+    """The one sentence. `gate` decides it; nothing here upgrades what the gate said."""
+    blocks, unjudged = gate.get("blocks", []), gate.get("not_judged", [])
+    said = {"pass": "is done and every check it owns passes",
+            "advisory": f"finished with {len(blocks)} problem(s) the gate would stop on",
+            "blocked": f"is not done: {len(blocks)} problem(s) block it",
+            "not-judged": f"finished, but nobody judged {len(unjudged)} of its checks",
+            "predates-gate": "finished without checks: it is older than the gate",
+            }.get(gate["verdict"], "has an unknown result: the gate could not evaluate it")
+    last = [next((r for r in reversed(recs or []) if r.get("record") == "review"), None) for _, recs, _ in logs]
+    said += "; review " + (", ".join(dict.fromkeys(str(r.get("verdict")) for r in last if r)) or "not recorded")
+    return f"**Outcome:** {unit} {said}" + (f"; {len(merges)} PR(s) merged" if merges else "") + "."
+
+
+WEAK = re.compile(r"^- \*\*\w+\*\* · weak-row · (.+)$", re.M)  # judge.py cmd_report's finding line
+
+
+def gaps(gate, logs, verify, verify_problem, rows, merges_problem):
+    """What the reader must not assume is covered, most serious first."""
+    out = [f"The gate could not evaluate this phase: {cell(str(gate['error']).splitlines()[0])}"] \
+        if gate.get("error") else []
+    out += [f"`{b['id']}`: {cell(b['what'])}" for b in gate.get("blocks", [])]
+    out += [f"`{c}`: not judged" for c in gate.get("not_judged", [])]
+    out += [rows[2]] if len(rows) == 3 else []  # no table, or no row owned: rows_section's one line
+    out += [verify_problem] if verify_problem else []
+    out += [f"Weak check {cell(w)}" for w in WEAK.findall(verify or "")]
+    for name, review, problem in logs:
+        if problem:
+            out.append(f"{name}: {problem}")
+            continue
+        findings, latest = outcomes(review)
+        out += [f"`{f}`: review finding with no outcome" for f in findings if f not in latest]
+        out += [f"`{f}`: put off to `TO-DO.md` — {cell(d.get('reason'))}"
+                for f, d in latest.items() if d.get("disposition") == "deferred"]
+    if merges_problem and not merges_problem.startswith("No "):
+        out.append(merges_problem)
+    return [f"- {x}" for x in dict.fromkeys(out)] or ["Nothing known."]
+
+
+def index_rows(scope):
+    """{N.P: (status, description)} from the scope's index record, else PLANS-INDEX.md beside it."""
+    out = {}
+    for path in (os.path.join(os.path.dirname(scope), "PLANS-INDEX.md"), vl.progress_file(scope)):
+        if path and os.path.isfile(path):
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+            if not path.endswith("PLANS-INDEX.md"):  # only the script-owned block, not other tables
+                text = "".join(re.findall(r"^<!-- plans-index:begin -->$(.*?)^<!-- plans-index:end -->$", text,
+                                          re.M | re.S))
+            for line in text.splitlines():
+                c = [x.strip() for x in re.split(r"(?<!\\)\|", line)[1:-1]]
+                if len(c) == 5 and re.fullmatch(r"\d+\.\d+", c[0]):
+                    out[c[0]] = (c[1], c[3].replace("\\|", "|"))
+    return out
+
+
+def next_line(scope, unit):
+    """The next plan of this scope not marked Done, and the gate this phase ends at if it waits
+    for a person, a deploy or a one-way step (/plan §11.8.4)."""
+    rows, own, plans = index_rows(scope), None, []
+    for name in os.listdir(scope):
+        m = re.match(r"(\d+)\.(\d+)-.*PLAN\.md$", name)
+        if m:
+            plans.append(((int(m[1]), int(m[2])), f"{m[1]}.{m[2]}", name))
+            own = name if plans[-1][1] == unit else own
+    pending = [u for _, u, _ in sorted(plans)
+               if u != unit and not re.search(r"✅|\bdone\b", rows.get(u, ("",))[0], re.I)]
+    line = "**Next:** " + (f"{pending[0]} — {cell(rows[pending[0]][1]) if pending[0] in rows else 'no index row'}"
+                           if pending else "nothing left in this scope; it can be closed out")
+    if own:
+        with open(os.path.join(scope, own), encoding="utf-8") as fh:
+            stops = re.findall(r"^\*\*Gate\*\*: *([ADE])\b *(.*)$", fh.read().split("🔲 CHECKPOINT")[-1], re.M)
+        if stops:
+            line += f". This phase ends at gate {stops[0][0]} ({stops[0][1].strip() or 'see its plan'})"
+    return line + "."
+
+
+def folded(title, *sections):
+    out = ["<details>", f"<summary>{title}</summary>", ""]
+    for sec in sections:
+        out += [*sec, ""]
+    return out + ["</details>", ""]
+
+
+def render(scope, unit, projects):
+    gate = read_gate(scope, unit, projects)
+    verify, path, problem = verify_text(scope, unit, projects)
+    logs = review_logs(scope, unit)
+    merges, merge_problem = records(os.path.join(scope, "artifacts", f"merges-{unit}.jsonl"), "merge log")
+    rows = rows_section(scope, unit)
+    lines = [f"# Phase report — {unit}", "", outcome(unit, gate, logs, merges), "", "**Not covered:**", "",
+             *gaps(gate, logs, verify, problem, rows, merge_problem), "", next_line(scope, unit), "",
+             *folded("1. Checks", rows, gate_section(gate), verify_section(verify, path, problem)),
+             *folded("2. Review", review_section(logs)),
+             *folded("3. Decided without you", rejections_section(logs), decisions_section(scope, unit, logs),
+                     merges_section(merges, merge_problem)),
+             f"Generated {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%MZ')} from {scope}"]
+    return "\n".join(lines) + "\n"
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--scope", required=True)
     ap.add_argument("--unit", required=True)
+    ap.add_argument("--projects", default=vl.PROJECTS)
     ap.add_argument("--no-write", action="store_true")
     a = ap.parse_args(argv)
     scope = os.path.abspath(os.path.expanduser(a.scope))
     if not os.path.isdir(scope):
         print(f"phase-report: no scope folder {scope}", file=sys.stderr)
         return 2
-    text = render(scope, a.unit)
-    if not a.no_write:
-        path = os.path.join(scope, "artifacts", f"phase-report-{a.unit}.md")
-        try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(text)
-            with open(path, encoding="utf-8") as fh:
-                ok = fh.read() == text  # written, then read back (ARCHITECTURE §3.9)
-        except OSError as e:
-            ok, text = False, text + f"\n(not saved: {e})\n"
-        if not ok:
-            sys.stdout.write(text)
-            print(f"phase-report: {path} did not read back — the report above is not saved", file=sys.stderr)
-            return 3
-        print(f"report: {path}", file=sys.stderr)
+    text = render(scope, a.unit, a.projects)
     sys.stdout.write(text)
+    if a.no_write:
+        return 0
+    try:
+        path = vl.evidence_file(scope, f"phase-report-{a.unit}.md", a.projects)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        with open(path, encoding="utf-8") as fh:
+            why = None if fh.read() == text else f"{path} did not read back"  # ARCHITECTURE §3.9
+    except (OSError, vl.ContractError) as e:
+        why = str(e)
+    if why:
+        print(f"phase-report: the report above is NOT saved — {why}", file=sys.stderr)
+        return 3
+    print(f"report: {path}", file=sys.stderr)
     return 0
 
 

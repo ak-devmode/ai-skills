@@ -192,7 +192,7 @@ tasks, the pre-5.3 shape, one AI task that commits a file to `svc`), no
    only and `**Predates gate:** 9.1`, then **halts once**. Confirm it → the table is
    written, Revision 1.
 2. The ledger phase block carries `- base: 9.2 svc <sha>` (§5.13 `--repo`).
-3. The task commits directly to `main`. At the CHECKPOINT, `/review` runs on
+3. The task commits directly to `main`. At the plan's last CHECKPOINT, `/review` runs on
    `<base>..HEAD` in `svc`, which is non-empty, and the report names that range. It is
    not reported empty.
 4. `/verify 9.2`. Plant a failing deliverable row first (`finish-table.py add`, `check`

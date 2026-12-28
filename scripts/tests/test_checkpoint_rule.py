@@ -1,0 +1,53 @@
+"""Which checkpoint ends a phase (finding 10.5-r5-01): every guide states the same rule.
+
+Approach: the rule lives in prose — no script parses a plan's checkpoints — so the test holds
+the prose. /plan §6.5 is the one statement: position decides, and a phase-ending checkpoint's
+Gate always applies, also in a one-file plan with several `## Phase` headings, where the old
+text called every checkpoint but the last a save point and ignored its Gate. The other guides
+must point at §6.5 and never restate the old rule.
+"""
+import os
+import re
+import unittest
+
+from _helpers import REPO
+
+GUIDES = ("plan/SKILL.md", "plan/AGENTS.md", "scope/SKILL.md", "scope/templates/plan-stub.md.template",
+          "markdown-style/SKILL.md", "ready-to-clear/SKILL.md", "README.md", "ARCHITECTURE.md")
+
+
+def flat(rel):
+    with open(os.path.join(REPO, rel), encoding="utf-8") as fh:
+        return re.sub(r"[\s*]+", " ", fh.read())
+
+
+class CheckpointRule(unittest.TestCase):
+    def section(self):
+        text = flat("plan/SKILL.md")
+        return text[text.index(" 6.5 "):text.index(" 6.6 If a task fails")]
+
+    def test_no_guide_says_a_gate_is_ignored(self):
+        for rel in GUIDES:
+            self.assertNotRegex(flat(rel), r"(?i)gate on it is ignored", rel)
+
+    def test_a_checkpoint_before_a_phase_heading_or_at_the_end_ends_a_phase(self):
+        sec = self.section()
+        self.assertIn("next heading after it is a `## Phase` heading, or nothing follows it", sec)
+        self.assertIn("its Gate applies", sec)
+
+    def test_the_unit_closes_once_at_the_last_checkpoint(self):
+        self.assertIn("once, at the file's last checkpoint", self.section())
+
+    def test_a_save_point_carries_no_gate_in_the_format_guide(self):
+        md = flat("markdown-style/SKILL.md")
+        sec = md[md.index("8.7.1 "):md.index("### 8.8 ") if "### 8.8 " in md else md.index("8.8.1 ")]
+        self.assertIn("carries no Gate", sec)
+        self.assertNotIn("any natural human-review point", sec)
+
+    def test_scope_does_not_claim_to_insert_save_points(self):
+        for rel in ("plan/SKILL.md", "scope/SKILL.md"):
+            self.assertNotRegex(flat(rel), r"§5\.9 inserts them|gets intra-phase resume checkpoints inside", rel)
+
+
+if __name__ == "__main__":
+    unittest.main()

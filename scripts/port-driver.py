@@ -364,10 +364,19 @@ def herdr(kind, machine):
     return mod.use(kind or mod.pick_or_terminal(), machine)
 
 
-def lanes_refused(lanes, machine):
-    """Why these lanes may not go to `machine`, said before anything there is stopped or moved; go would refuse them too."""
-    why = script("placement").clone_refusal(machine) if lanes else ""
-    return [why] if why else []
+def lanes_refused(lanes, kind, machine):
+    """Why these lanes may not go to `machine`. Asked at every step that stops or moves something: a plan may be days old."""
+    try:
+        if lanes:
+            herdr(kind, machine).may_place()
+    except Stop as exc:
+        return [str(exc)]
+    return []
+
+
+def placeable(st):
+    for why in lanes_refused(st["lanes"], st["ui"], st["dst"]):
+        raise Stop(f"nothing was stopped or moved: {why}")
 
 
 # ---------- plan ---------------------------------------------------------------------------
@@ -435,7 +444,7 @@ def cmd_plan(a):
     here, there = src.op("op_host"), dst.op("op_host")
     if here["host"] == there["host"]:
         raise Stop(f"source and target are both {here['host']}")
-    port, blocked, repos, elsewhere = sid[:8], lanes_refused(lanes, dst.name), {}, {}
+    port, blocked, repos, elsewhere = sid[:8], lanes_refused(lanes, kind, dst.name), {}, {}
     for m in [me] + lanes:
         if m["agent"] != "claude" or not m["sid"]:
             blocked.append(f"{m['pane']} ({m['label'] or m['agent']}): only Claude conversations can move; finish it, or leave it with --without {m['pane']}")
@@ -511,7 +520,7 @@ def cmd_plan(a):
         say(f"  stays   {o['pane']} {o['label']} [{o['tab']}]  (add with --with {o['pane']})")
     for b in blocked:
         say(f"BLOCKED {b}")
-    if any((m.get("s") or {}).get("status") != "idle" for m in lanes):
+    if not blocked and any((m.get("s") or {}).get("status") != "idle" for m in lanes):
         say(f"NEXT    lanes are still working: port-driver.py stop-lanes {port}")
     say("ready" if not blocked else f"{len(blocked)} thing(s) to settle first")
     return 1 if blocked else 0
@@ -526,6 +535,7 @@ STOP_TEXT = ("Alex is moving this work to another machine. Stop at the next safe
 
 def cmd_stop(a):
     st = load(a.port)
+    placeable(st)
     src = Host(st["src"])
     ui = herdr(st["ui"], st["src"])
     ids = [m["sid"] for m in st["lanes"]]
@@ -629,6 +639,7 @@ def note(st, m, paths, panes):
 
 def cmd_go(a):
     st = load(a.port)
+    placeable(st)
     src, dst = Host(st["src"]), Host(st["dst"])
     members = [st["driver"]] + st["lanes"]
     settle(st, src, a.wait)

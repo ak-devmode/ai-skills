@@ -77,11 +77,15 @@ class DispatchLogTest(unittest.TestCase):
         lane = lambda status, machine=me, pane="w1:p2": json.dumps(
             {"scope": "10", "task": "10.3", "pane_id": pane, "status": status,
              **({"machine": machine} if machine else {})})
+        claim = lambda status="dispatched": json.dumps({**json.loads(lane(status)), "kind": "lane"})
         cases = [  # (name, log lines before, session, exit)
             ("open lane: dispatched", [lane("dispatched")], "sess-a", 3),
             ("open lane: blocked, no machine", [lane("blocked", None)], "sess-a", 3),
             ("lane done, then the driver", [lane("dispatched"), lane("done")], "sess-a", 0),
             ("lane failed, then the driver", [lane("failed")], "sess-a", 0),
+            ("open lane: claimed, its task done", [claim(), lane("done")], "sess-a", 3),
+            ("open lane: claimed, its task failed, then a driver's record", [claim(), lane("failed"), json.dumps({**json.loads(lane("driver")), "kind": "driver"})], "sess-a", 3),
+            ("claimed, released", [claim(), lane("done"), claim("released")], "sess-a", 0),
             ("open lane on another host", [lane("dispatched", "elsewhere-box")], "sess-a", 0),
             ("open lane in another pane", [lane("dispatched", pane="w1:p9")], "sess-a", 0),
             ("no session id", [], None, 3),
@@ -101,6 +105,17 @@ class DispatchLogTest(unittest.TestCase):
                     self.assertIn("refused", p.stderr)
                 if name.startswith("open lane: "):
                     self.assertIn("A lane never registers, merges or posts: stop.", p.stderr)
+
+    def test_only_a_lane_is_released(self):
+        dl, last = load("dispatch-log.py"), lambda: [(json.loads(x)["pane_id"], json.loads(x)["status"]) for x in open(self.log)]
+        dl.op_lane("w1:p2", "t", "10", "dispatched", "/x", self.log)
+        dl.op_release(["w1:p2", "w1:p3"], self.log)
+        dl.op_release(["w1:p2"], self.log)
+        self.assertEqual(last(), [("w1:p2", "dispatched"), ("w1:p2", "released")])
+        with open(self.log, "a") as f:
+            f.write("{not json\n")
+        with self.assertRaises(dl.Stop):
+            dl.op_release(["w1:p2"], self.log)
 
 
 if __name__ == "__main__":

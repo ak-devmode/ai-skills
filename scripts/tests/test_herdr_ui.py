@@ -63,7 +63,13 @@ def shell(t, line):
 def claude(t):
     t.update(agent="claude", status="idle", prog="claude")
     t["screen"] += "\n\u276f \n"
+def launch(t, argv):
+    if argv[0] == "claude": claude(t)
+    else: t["prog"] = " ".join(argv)
 def typed(t, text):
+    if t.get("gate"):                           # sh -c GATE <word> argv...: only that word starts the command
+        word, *argv = t.pop("gate")
+        return launch(t, argv) if text == word else t.update(state="finished", prog="")
     t["screen"] += text + "\n"
     if t["agent"]:
         t["got"].append(text)
@@ -84,7 +90,8 @@ if me == "herdr":
     agent = lambda p: dict(pane(p), **({"name": T[p]["agent_name"]} if T[p]["agent_name"] else {}))
     two, p = a[:2], a[2] if len(a) > 2 else ""
     p = st["moved"].get(p, p)                   # a moved pane still answers to its old id
-    if two == ["workspace", "list"]: out = {"workspaces": [{"workspace_id": k, "label": v["name"]} for k, v in S.items()]}
+    if two == ["machine", "list"]: out = json.dumps(st["machines"])       # a bare list, unlike every other answer
+    elif two == ["workspace", "list"]: out = {"workspaces": [{"workspace_id": k, "label": v["name"]} for k, v in S.items()]}
     elif two == ["workspace", "create"]:
         w = "w%d" % number()
         S[w] = {"name": opt("--label")}
@@ -93,7 +100,7 @@ if me == "herdr":
     elif two == ["workspace", "close"]:
         if st["stuck"] or p not in S: fail(1, "", "workspace_not_closed")
         del S[p]
-    elif two == ["tab", "list"]: out = {"tabs": [{"tab_id": "w1:t1", "workspace_id": "w1", "label": "x lanes"}]}
+    elif two == ["tab", "list"]: out = {"tabs": [{"tab_id": "w1:t1", "workspace_id": "w1", "label": st["lanes"]}]}
     elif two == ["tab", "rename"]: pass
     elif two == ["pane", "list"]: out = {"panes": [pane(x) for x in T]}
     elif two == ["pane", "process-info"]: out = {"process_info": {"shell_pid": 1, "foreground_processes": [front(T[opt("--pane")])]}}
@@ -140,13 +147,14 @@ elif me == "hc":
         return r
     status = lambda x: {"app": "claude-code", "state": x["status"]} if x["agent"] else None
     if a[0] == "ls": out = {"terminals": [dict(row(x), **({"status": T[x]["status"]} if T[x]["agent"] else {})) for x in T]}
-    elif a[0] == "machine": out = {"machines": [{"name": "box", "state": "connected"}]}
+    elif a[0] == "machine": out = {"machines": st["machines"]}
     elif a[0] == "run":
         t = (opt("--on") + "/" if "--on" in a else "") + "t9"
         prog = a[a.index("--") + 1:]
-        T[t] = new(name=opt("--name", ""), cwd=opt("--cwd"), prog=" ".join(prog), parent=os.environ.get("HC_TERMINAL_ID"),
+        T[t] = new(name=opt("--name", ""), cwd=opt("--cwd"), parent=os.environ.get("HC_TERMINAL_ID"),
                    labels=dict(a[i + 1].split("=", 1) for i in range(a.index("--")) if a[i] == "--label"))
-        if prog[0] == "claude": claude(T[t])
+        if prog[:2] == ["sh", "-c"] and len(prog) > 4: T[t].update(prog="sh", gate=prog[3:])
+        else: launch(T[t], prog)
         out = row(t)
     else:
         t = find(a[-2] if a[0] == "send" else a[1])
@@ -169,7 +177,7 @@ elif me == "hc":
             json.dump(st, open(path, "w"))
             time.sleep(st["linger"])                # having typed, it stays to see whether a turn starts
             out = {"started": None if word is None else word == "working", "status": word, "turn": 0}
-        elif a[0] == "get": out = dict(row(t), status=status(x), labels=x["labels"], parent=x.get("parent"), pid=1,
+        elif a[0] == "get": out = dict(row(t), status=status(x), **({} if st["mute"] else {"labels": x["labels"], "parent": x.get("parent")}), pid=1,
                                           foreground=front(x if time.time() > st["behind"] else {"prog": ""}))   # what is in front shows late
         elif a[0] == "read": out = x["screen"]
         elif a[0] == "label": x["labels"].update([a[2].split("=", 1)])
@@ -234,12 +242,14 @@ class Base(unittest.TestCase):
             os.chmod(f.name, 0o755)
 
     def world(self, kind):
-        """A fresh fake: the caller's own terminal and, in the terminal version, one empty slot of the grid."""
+        """A fresh fake: the caller's own terminal and, in the terminal version, one empty slot of the grid beside it."""
+        Path(self.tmp, ".config/herdr/slots.json").unlink(missing_ok=True)
         row = lambda: {"name": "", "cwd": "/x", "state": "live", "status": None, "agent": None, "prog": "", "screen": "", "ran": [], "got": [],
                        "labels": {}, "meta": {}, "agent_name": None, "ws": "w1", "tab": "w1:t1"}
         with open(self.state, "w") as f:
-            json.dump({"calls": [], "n": 20, "busy": False, "stuck": False, "dies": False, "behind": 0, "late": False, "linger": 0, "hold": 0, "moved": {}, "shown": {}, "s": {"w1": {"name": "x"}} if kind == "tui" else {},
-                       "t": {"w1:p1": row(), "w1:p2": row()} if kind == "tui" else {"t1": row()}}, f)
+            json.dump({"calls": [], "n": 20, "busy": False, "stuck": False, "dies": False, "behind": 0, "late": False, "linger": 0, "hold": 0, "moved": {}, "shown": {}, "lanes": "x lanes", "mute": False,
+                       "machines": [{"id": "m1", "label": "box", "name": "box", "target": "box", "state": "connected"}], "s": {"w1": {"name": "x"}} if kind == "tui" else {},
+                       "t": {"w1:p1": {**row(), "prog": "claude", "agent": "claude", "status": "idle"}, "w1:p2": row()} if kind == "tui" else {"t1": row()}}, f)
         base = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HC_"))}
         return {**base, **OWN[kind], "HOME": self.tmp, "FAKE_STATE": self.state, "PATH": os.pathsep.join([self.tmp, os.path.join(self.tmp, "box-bin"), os.environ["PATH"]])}
 
@@ -270,7 +280,7 @@ class Base(unittest.TestCase):
 
 class BothPrograms(Base):
     def lane(self, kind, env, *argv):
-        return self.ui(env, "start", "fix-a", "--cwd", self.tmp, *(["--pane", "w1:p2"] if kind == "tui" else []), "--", *argv)
+        return self.ui(env, "start", "fix-a", "--cwd", self.tmp, "--", *argv)
 
     def test_the_same_steps_in_both(self):
         for kind, other in (("tui", "hc"), ("app", "herdr")):
@@ -397,7 +407,7 @@ class Identity(Base):
     def test_a_moved_panes_old_id_is_refused(self):
         env = self.world("tui")
         self.put(moved={"w7:p1": "w1:p2"})
-        for step in (["send", "w7:p1", "x"], ["name", "w7:p1", "y"], ["close", "w7:p1"], ["start", "a", "--pane", "w7:p1", "--cwd", self.tmp, "--", "cat"]):
+        for step in (["send", "w7:p1", "x"], ["name", "w7:p1", "y"], ["close", "w7:p1"]):
             self.quiet(env, *step)
 
     def test_own_terminal_however_it_is_spelled(self):
@@ -414,25 +424,31 @@ class Identity(Base):
         self.quiet(env, "--machine", "other", "send", "box/t9", "x", says="not on other")
 
     def test_claude_never_starts_outside_its_folder(self):
-        env = self.world("tui")
-        with unittest.mock.patch.object(UI, "FOLDER_WAIT", 1, create=True):
-            self.assertIn("did not get into", self.ui(env, "start", "a", "--pane", "w1:p2", "--cwd", "/no/such/folder", "--", "claude", rc=1))
+        ui = self.open("tui")
+        with unittest.mock.patch.object(UI, "FOLDER_WAIT", 1), self.assertRaisesRegex(UI.Stop, "did not get into"):
+            ui.launch("w1:p2", "a", ["claude"], "/no/such/folder")
         self.assertIsNone(self.now("w1:p2")["agent"])
-        self.ui(env, "start", "a", "--pane", "w1:p2", "--cwd", self.tmp, "--", "claude")
+        ui.launch("w1:p2", "a", ["claude"], self.tmp)
         self.assertEqual((self.now("w1:p2")["agent"], self.now("w1:p2")["cwd"]), ("claude", self.tmp))
 
     def test_nothing_is_started_on_top_of_an_agent(self):
         for argv in (["claude"], ["cat"]):
-            env = self.world("tui")
+            ui = self.open("tui")
             self.put("w1:p2", agent="claude", status="idle", prog="claude")
-            self.quiet(env, "start", "a", "--pane", "w1:p2", "--cwd", self.tmp, "--", *argv, says="already runs")
+            before = self.now("w1:p2")
+            with self.assertRaisesRegex(UI.Stop, "already runs"):
+                ui.launch("w1:p2", "a", argv, self.tmp)
+            self.assertEqual(self.now("w1:p2"), before)
 
     def test_nothing_is_started_on_top_of_a_program(self):
         with unittest.mock.patch.object(UI, "SHELL_WAIT", 0.5, create=True):
             for argv in (["claude"], ["cat"]):
-                env = self.world("tui")
+                ui = self.open("tui")
                 self.put("w1:p2", prog="python3")
-                self.quiet(env, "start", "a", "--pane", "w1:p2", "--cwd", self.tmp, "--", *argv, says="not at an idle shell")
+                before = self.now("w1:p2")
+                with self.assertRaisesRegex(UI.Stop, "not at an idle shell"):
+                    ui.launch("w1:p2", "a", argv, self.tmp)
+                self.assertEqual(self.now("w1:p2"), before)
             ui = self.open("app")
             self.put("t1", prog="python3")
             before = self.now("t1")
@@ -607,12 +623,13 @@ class BothMarks(Base):
 
     def test_the_paid_machine_asks_nobody_in_a_lane_of_either(self):
         gate, pk = load("heavy-vm-gate.py"), load("packet.py")
-        for lane in ("w1:p1", "t1"):
-            seen = lambda t, **k: ({"status": "dispatched"} if t == lane else None, "")
-            with unittest.mock.patch.dict(sys.modules, packet=pk), unittest.mock.patch.object(pk, "latest_record", seen), \
-                    unittest.mock.patch.dict(os.environ, self.env, clear=True):
+        log = Path(self.tmp, ".config/herdr/concurrency-log.jsonl")
+        log.parent.mkdir(parents=True)
+        for lane, want in (("w1:p1", "deny"), ("t1", "deny"), ("t2", "ask")):
+            log.write_text(json.dumps({"kind": "lane", "status": "dispatched", "machine": UI.this_machine(), "terminal_id": lane}) + "\n")
+            with unittest.mock.patch.dict(sys.modules, packet=pk), unittest.mock.patch.dict(os.environ, self.env, clear=True):
                 got = gate.decide({"tool_input": {"command": "heavy.py vm up"}, "permission_mode": "auto"})
-            self.assertEqual(got["permissionDecision"], "deny", lane)
+            self.assertEqual(got["permissionDecision"], want, lane)
 
 
 class Replies(Base):
@@ -621,7 +638,8 @@ class Replies(Base):
     def asker(self, kind):
         """A Claude that asked, at its input line: (env, address, its card's lane tag)."""
         env = self.world(kind)
-        lane = self.ui(env, "start", "a", "--cwd", self.tmp, *(["--pane", "w1:p2"] if kind == "tui" else []), "--", "claude")
+        lane = self.ui(env, "start", "a", "--cwd", self.tmp, "--", "claude")
+        self.put(lane, ran=[])
         return env, lane, self.TAG.format(UI.this_machine(), "w1" if kind == "tui" else "cwd-repo-abc123", lane)
 
     def test_reply_goes_only_to_the_terminal_that_asked(self):
@@ -773,34 +791,87 @@ class LaneRecords(Base):
         return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
 
     def test_from_its_start_to_its_close(self):
-        for kind, key, pane in (("app", "terminal_id", []), ("tui", "pane_id", ["--pane", "w1:p2"])):
+        for kind, key in (("app", "terminal_id"), ("tui", "pane_id")):
             with self.subTest(kind=kind):
                 env = self.world(kind)
-                lane = self.ui(env, "start", "fix-a", "--scope", "9", "--cwd", self.tmp, *pane, "--", "claude")
+                self.put(lanes="9 lanes")
+                lane = self.ui(env, "start", "fix-a", "--scope", "9", "--cwd", self.tmp, "--", "claude")
                 r = self.log()[-1]
                 self.assertEqual((r[key], r["task"], r["scope"], r["worktree"], r["status"]), (lane, "fix-a", "9", self.tmp, "dispatched"))
                 if kind == "tui":
                     self.put(lane, agent=None, status=None, prog="")
                 self.ui(env, "close", lane)
-                self.assertEqual((self.log()[-1][key], self.log()[-1]["status"]), (lane, "done"))
+                self.assertEqual((self.log()[-1][key], self.log()[-1]["status"]), (lane, "released"))
 
     def test_on_the_lanes_own_machine(self):
         far_machine(self.tmp)
         env = self.world("app")
         self.ui(env, "--machine", "box", "start", "a", "--cwd", "/x", "--", "cat")
         self.ui(env, "close", "box/t9")
-        self.assertEqual([(r["terminal_id"], r["machine"], r["status"]) for r in self.log("box")], [("t9", "box", "dispatched"), ("t9", "box", "done")])
+        self.assertEqual([(r["terminal_id"], r["machine"], r["status"]) for r in self.log("box")], [("t9", "box", "dispatched"), ("t9", "box", "released")])
         self.assertEqual(self.log(), [])
+
+    def test_a_machine_whose_ssh_name_is_another(self):
+        far_machine(self.tmp)
+        env = self.world("app")
+        self.put(machines=[{"name": "big", "target": "box", "state": "connected"}, {"name": "small", "state": "connected"}])
+        self.ui(env, "--machine", "big", "start", "a", "--cwd", "/x", "--", "cat")
+        self.ui(env, "close", "big/t9")
+        self.assertEqual([r["status"] for r in self.log("box")], ["dispatched", "released"])
+        for other in ("small", "nobody"):
+            self.assertIn("ssh name", self.ui(env, "--machine", other, "start", "a", "--cwd", "/x", "--", "cat", rc=1))
+        self.assertEqual(list(self.now()["t"]), ["t1"])
+
+    def test_nothing_runs_in_an_app_lane_before_it_is_claimed(self):
+        env, seen = self.world("app"), []
+        record = lambda ui, lane, *a, real=UI.App.record: (seen.append((self.now(lane)["prog"], self.now(lane)["labels"].get("lane"))), real(ui, lane, *a))
+        with unittest.mock.patch.object(UI.App, "record", record):
+            lane = self.ui(env, "start", "a", "--cwd", self.tmp, "--", "claude")
+        self.assertEqual((seen, self.now(lane)["agent"]), ([("sh", "1")], "claude"))
+        (call,) = [c for c in self.calls("hc") if c[1] == "run"]
+        self.assertIn("lane=1", call[:call.index("--")], "from its first moment")
+
+    def test_the_gate_runs_the_command_for_its_word_only(self):
+        """The real one, in a real terminal: that is what stty needs."""
+        import pty
+        for said, want in (("w0rd", True), ("other", False), ("", False)):
+            pid, fd = pty.fork()
+            if not pid:
+                os.execvp("sh", ["sh", "-c", UI.App.GATE, "w0rd", "sh", "-c", 'echo ran "$0"; stty -a', "a b"])
+            time.sleep(0.3)
+            os.write(fd, said.encode() + b"\n")
+            out = b""
+            with contextlib.suppress(OSError):               # how Linux says that the other end is closed
+                while part := os.read(fd, 4096):
+                    out += part
+            os.waitpid(pid, 0)
+            os.close(fd)
+            self.assertEqual((b"ran a b" in out, b"w0rd" in out), (want, False), (said, out))
+            self.assertEqual(bool(re.search(rb"(?<!-)\becho\b", out.replace(b"ran", b""))), want, out)
+
+    def test_a_closed_space_releases_its_lanes(self):
+        for kind in ("app", "tui"):
+            with self.subTest(kind=kind), unittest.mock.patch.dict(os.environ, self.world(kind), clear=True):
+                ui, d = UI.use(kind), {"space": "Port", "tab": "main", "label": "driver"}
+                driver = ui.open_driver(d, self.tmp)
+                if kind == "app":
+                    lane = ui.open_lane(d, {"tab": "13 lanes", "label": "l1"}, self.tmp)
+                else:
+                    lane = next(p for p, t in self.now()["t"].items() if t["ws"] == d["ws"] and p != driver)
+                    ui.record(lane, "l1", "13", self.tmp)
+                before = len(self.log())
+                ui.close_space(d["ws"])
+                self.assertEqual([(r.get("terminal_id") or r["pane_id"], r["status"]) for r in self.log()[before:]], [(lane, "released")])
 
     def test_a_lane_that_cannot_be_recorded_is_ended(self):
         log = Path(self.tmp, ".config/herdr/concurrency-log.jsonl")
         log.mkdir(parents=True)                       # nothing can be written there
         env = self.world("app")
         self.assertIn("was ended", self.ui(env, "start", "a", "--cwd", self.tmp, "--", "claude", rc=1))
-        self.assertEqual(list(self.now()["t"]), ["t1"])
+        self.assertEqual((list(self.now()["t"]), [c for c in self.calls("hc") if c[1] == "send"]), (["t1"], []))
         env = self.world("tui")
-        self.ui(env, "start", "a", "--cwd", self.tmp, "--pane", "w1:p2", "--", "claude", rc=1)
-        self.assertEqual(self.now("w1:p2")["ran"], [], "nothing was started in it")
+        self.assertIn("not handed out", self.ui(env, "start", "a", "--cwd", self.tmp, "--", "claude", rc=1))
+        self.assertIsNone(self.now("w1:p2")["agent"], "nothing was started in it")
 
     def test_a_ported_lane_is_recorded_and_its_driver_is_not(self):
         env, d = self.world("app"), {"space": "Port", "tab": "main", "label": "driver"}
@@ -815,7 +886,7 @@ class LaneRecords(Base):
         git = lambda *a: subprocess.run(["git", "-C", self.tmp + "/seed", "-c", "user.name=t", "-c", "user.email=t@example.com", *a], check=True, capture_output=True)
         git("commit", "-q", "--allow-empty", "-m", "two")
         git("push", "-q", "origin", "HEAD:main")
-        for kind, pane in (("app", []), ("tui", ["--pane", "w1:p2"])):
+        for kind, pane in (("app", []), ("tui", ["--workspace", "w1"])):
             env = self.world(kind)
             before = self.now()["t"]
             self.assertIn("behind", self.ui(env, "--machine", "box", "start", "a", "--cwd", "/x", *pane, "--", "cat", rc=1))
@@ -823,20 +894,25 @@ class LaneRecords(Base):
 
     def test_who_may_be_a_driver_in_the_app(self):
         pk, args = load("packet.py"), type("A", (), {"driver": True})
-        cases = [("a person's own new terminal", {}, None, True), ("started by another terminal, no record", {"parent": "t1"}, None, False),
-                 ("started by one on another machine", {"parent": "far/t1"}, None, False), ("an open lane", {}, "dispatched", False),
-                 ("a lane that has ended, still a lane", {"parent": "t1"}, "done", False), ("the app does not answer", None, None, False)]
-        for name, terminal, status, want in cases:
+        claim, driver = {"kind": "lane", "status": "dispatched"}, {"kind": "driver", "status": "driver"}
+        cases = [("a person's own new terminal", {}, [], True), ("started by another terminal, no record", {"parent": "t1"}, [], False),
+                 ("started by one on another machine", {"parent": "far/t1"}, [], False), ("an open lane", {}, [{"status": "dispatched"}], False),
+                 ("a lane whose task has ended", {"parent": "t1"}, [{"status": "done"}], False), ("the app does not answer", None, [], False),
+                 ("the app does not say who started it", {"mute": True}, [], False), ("a parent that is not a name", {"parent": ""}, [], False),
+                 ("made as a lane, not recorded", {"labels": {"lane": "1"}}, [], False),
+                 ("a driver's record on a terminal another one started", {"parent": "t1"}, [driver], False),
+                 ("claimed, and its task is done", {}, [claim, {"status": "done"}], False), ("claimed, and its task failed", {}, [claim, {"status": "failed"}], False),
+                 ("claimed, then a driver's record", {}, [claim, driver], False), ("released", {}, [claim, {**claim, "status": "released"}], True)]
+        for name, terminal, records, want in cases:
             with self.subTest(name):
                 env = {**self.world("app"), "HC_TERMINAL_ID": "t5", "CLAUDE_CODE_SESSION_ID": "s1"}
                 if terminal is not None:
                     st = self.now()
                     st["t"]["t5"] = {**st["t"]["t1"], **terminal}
-                    self.put(t=st["t"])
+                    self.put(t=st["t"], mute="mute" in terminal)
                 log = Path(self.tmp, ".config/herdr/concurrency-log.jsonl")
-                log.unlink(missing_ok=True)
-                if status:
-                    run("dispatch-log.py", "--scope", "9", "--task", "x", "--terminal", "t5", "--status", status, env=env)
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text("".join(json.dumps({"terminal_id": "t5", "machine": UI.this_machine(), **r}) + "\n" for r in records))
                 with unittest.mock.patch.dict(os.environ, env, clear=True):
                     self.assertEqual(pk.driver_identity(args)[0], want, pk.driver_identity(args)[1])
                 self.assertEqual(run("dispatch-log.py", "--scope", "9", "--status", "driver", "--pane", "", env=env).returncode, 0 if want else 3)
@@ -851,7 +927,7 @@ class LaneRecords(Base):
                 ui.close(ui.start("a", ["cat"], self.tmp))
                 self.assertEqual((len(Path(trial).read_text().splitlines()), self.log()), (2, []))
             finally:
-                self.assertEqual(UI.drop_trials([None], "0123abcd"), 0)
+                self.assertEqual(UI.drop_trials(ui, [None], "0123abcd"), 0)
         self.assertFalse(os.path.exists(trial))
 
 

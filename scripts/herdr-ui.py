@@ -12,14 +12,14 @@ also run where no variable is set (cron, ssh) and always meant the terminal vers
 An address says which program it belongs to: `w1:p2` is a pane, `t7` or `machine/t7` a terminal in the app.
 
 App lanes start with --outlive-parent: without it the app ends a lane, unsaved work included, when its driver ends.
-No lane without its record: whatever is started here is written to the dispatch log of the machine it runs on before its
-address is given out, so it can never register as a driver. A lane on another machine is refused while that machine's
-ai-skills clone is behind (placement.clone_refusal).
+No lane without its record: whatever is started here is claimed as a lane in the dispatch log of the machine it runs on before
+its command starts, so it can never register as a driver, and stays one until it is closed. A lane on another machine is refused
+while that machine's ai-skills clone is behind (placement.clone_refusal).
 A lane on another machine cannot send to its driver (the driver's short address means nothing there), so drivers read.
 
 Usage: herdr-ui.py [--ui app|tui] [--machine HOST] COMMAND
-  start NAME [--cwd DIR] [--pane P] [--scope S] [--workspace W] -- CMD...   prints the lane's address. Terminal
-                         version: in pane P, else in a claimed slot of the lanes grid (herdr-slot.py)
+  start NAME [--cwd DIR] [--scope S] [--workspace W] -- CMD...   prints the lane's address. Terminal version:
+                         in a claimed slot of the lanes grid (herdr-slot.py)
   name  LANE LABEL       read LANE [--lines N]        list
   send  LANE TEXT        reply LANE TEXT              reply refuses when TEXT's lane tag is another terminal's
   wait  LANE [--output TEXT] [--timeout S]            until the lane stops working, or has TEXT on its screen
@@ -47,6 +47,7 @@ sys.path.insert(0, HERE)
 from snapshot_lib import Host, Stop  # noqa: E402
 
 TERMINAL = re.compile(r"(?:([\w.-]+)/)?(t[0-9a-z]{1,8})")
+LANE_LABEL = "lane"      # on every terminal of the app made for a lane; packet.lane_refusal looks for it
 LANE_TAG = re.compile(r"\s*\[lane ([^/\]\[\n]+)/([^/\]\[\n]+)/([^/\]\[\n]+) [A-Za-z0-9_-]{8,64}\]")
 
 
@@ -116,22 +117,15 @@ def load(name):
     return mod
 
 
-def on_log(machine, fn, **kw):
-    """A function of dispatch-log.py, run on `machine` with this copy of it: the clone there may be older."""
-    local = not machine or machine.split(".")[0].lower() == this_machine()
-    host = Host(None if local else machine)
+def on_log(ssh, fn, **kw):
+    """A function of dispatch-log.py, run on another machine (its ssh name) or here (None) with this copy of it: the clone there
+    may be older."""
+    host = Host(ssh)
     host.main = os.path.join(HERE, "dispatch-log.py")
     try:
         return host.op(fn, **kw)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise Stop(f"{machine or 'this machine'}: the dispatch log was not reached: {exc}")
-
-
-def lane_record(machine, address, task, scope, cwd, status="dispatched", log=None):
-    """Write a terminal's lane record in the dispatch log of the machine it is on, or raise: without one, what runs there
-    could register as a driver."""
-    host, _, own = address.rpartition("/")
-    on_log(host or machine, "op_lane", address=own, task=task, scope=scope or "", status=status, cwd=cwd, log=log)
+        raise Stop(f"{ssh or 'this machine'}: the dispatch log was not reached: {exc}")
 
 
 def run_json(cmd, timeout=60, run=None):
@@ -199,13 +193,42 @@ class Ui:
     def __init__(self, machine=None, run=None):
         self.m, self.run = machine, run or sh
 
+    def ssh(self, machine):
+        """What ssh calls a machine the program knows by `machine`: its own name for one need not be that. None: this one."""
+        if not machine or machine.split(".")[0].lower() == this_machine():
+            return None
+        hits = {m.get("target") for m in self.machines() if machine.lower() in [str(m.get(k) or "").lower() for k in ("id", "label", "name")]}
+        if len(hits) != 1 or not all(hits):
+            raise Stop(f"{machine} is not one machine this Herdr has an ssh name for")
+        return hits.pop()
+
     def may_place(self):
-        why = "" if self.trial else load("placement").clone_refusal(self.m)
+        """Raise unless a lane may be put on this machine. Asked before anything is made there."""
+        there = self.ssh(self.m)
+        why = "" if self.trial else load("placement").clone_refusal(there)
         if why:
             raise Stop(why)
 
-    def record(self, lane, task, scope, cwd, status="dispatched"):
-        lane_record(self.m, lane, task, scope, cwd, status, self.trial)
+    def record(self, lane, task, scope, cwd):
+        """Claim a terminal for a lane in the dispatch log of the machine it is on, or raise: unclaimed, what runs there could
+        register as a driver."""
+        host, _, own = lane.rpartition("/")
+        on_log(self.ssh(host or self.m), "op_lane", address=own, task=task, scope=scope or "", status="dispatched", cwd=cwd, log=self.trial)
+
+    def release(self, lanes):
+        """The other end of record(): for terminals in which nothing of the lane runs any more."""
+        there = {}
+        for host, _, own in (x.rpartition("/") for x in lanes):
+            there.setdefault(host or self.m, []).append(own)
+        for host, own in there.items():
+            on_log(self.ssh(host), "op_release", addresses=own, log=self.trial)
+
+    def close_space(self, ws):
+        """Close a workspace and release its lanes, or raise. One that is already gone is closed."""
+        lanes = self.lanes_in(ws)
+        if lanes is not None:
+            self.shut(ws)
+            self.release(lanes)
 
     def screen(self, pane):
         return self.look(pane)[1].strip()
@@ -276,6 +299,10 @@ class Tui(Ui):
         """A command line of the terminal version."""
         return ["herdr"] + (["--machine", machine] if machine else []) + list(args)
 
+    def machines(self):
+        rows = run_json(self.cmd(None, "machine", "list", "--json"), run=self.run)
+        return rows if isinstance(rows, list) else []
+
     def reachable(self, timeout=60):
         """(whether the program answers for this machine, why)"""
         rc = self.run(self.h + ["workspace", "list"], timeout=timeout)[0]
@@ -321,21 +348,22 @@ class Tui(Ui):
         return [{"lane": p["pane_id"], "name": p.get("label") or "", "status": p.get("agent_status") or "unknown", "cwd": p.get("cwd") or "",
                  "machine": self.m or this_machine()} for p in run_json(self.h + ["pane", "list"])["panes"]]
 
-    def start(self, name, argv, cwd=None, pane=None, scope=None, workspace=None, labels=None):
+    def start(self, name, argv, cwd=None, scope=None, workspace=None, labels=None):
         cwd = cwd or os.getcwd()
-        if not pane:
-            cmd = [os.path.join(HERE, "herdr-slot.py"), "claim", "--name", name, "--cwd", cwd]
-            for flag, value in (("--scope", scope), ("--workspace", workspace), ("--machine", self.m)):
-                cmd += [flag, value] if value else []
-            rc, out, err = self.run(cmd, timeout=120)
-            if rc or not out.split():
-                raise Stop(f"no lane slot: {err.strip()[:300]}")
-            pane = out.split()[0]
-        else:
-            self.may_place()
-            self.empty(pane)
-            self.name(pane, name)
-            self.record(pane, name, scope, cwd)
+        return self.launch(self.claim(name, cwd, scope, workspace), name, argv, cwd)
+
+    def claim(self, name, cwd, scope, workspace):
+        """A slot of the lanes grid: the only way a pane becomes a lane's."""
+        cmd = [os.path.join(HERE, "herdr-slot.py"), "claim", "--name", name, "--cwd", cwd]
+        for flag, value in (("--scope", scope), ("--workspace", workspace), ("--machine", self.m)):
+            cmd += [flag, value] if value else []
+        rc, out, err = self.run(cmd, timeout=180)
+        if rc or not out.split():
+            raise Stop(f"no lane slot: {err.strip()[:300]}")
+        return out.split()[0]
+
+    def launch(self, pane, name, argv, cwd):
+        """Start a lane's command in its claimed pane."""
         if argv[0] != "claude":
             self.empty(pane)
             rc, out, err = self.type(pane, f"cd {folder_word(cwd)} && {shlex.join(argv)}")
@@ -373,13 +401,16 @@ class Tui(Ui):
             raise Stop(f"no Herdr pane runs conversation {sid}")
         return me, [r for r in rows if r["ws"] == me["ws"] and r is not me]
 
-    def close_space(self, ws):
-        """Close it, or raise. One that is already gone is closed."""
+    def lanes_in(self, ws):
+        """Every pane of a workspace; None when it is gone. release() skips those that are no lane's."""
         rows = run_json(self.h + ["workspace", "list"]).get("workspaces")
         if rows is None:
             raise Stop(f"cannot tell whether workspace {ws} is still open")
         if ws in [w["workspace_id"] for w in rows]:
-            run_json(self.h + ["workspace", "close", ws])
+            return [p["pane_id"] for p in run_json(self.h + ["pane", "list"])["panes"] if p["workspace_id"] == ws]
+
+    def shut(self, ws):
+        run_json(self.h + ["workspace", "close", ws])
 
     def tell(self, pane, text):
         """Say it to the agent there; never to a shell. `agent prompt` looks at the process in front again as it types."""
@@ -401,12 +432,7 @@ class Tui(Ui):
 
     def open_lane(self, d, lane, folder):
         scope = re.sub(r" lanes( \d+)?$", "", lane["tab"]) or d["space"]
-        cmd = [os.path.join(HERE, "herdr-slot.py"), "claim", "--name", lane["label"] or "lane",
-               "--scope", scope, "--workspace", d["ws"], "--cwd", folder] + (["--machine", self.m] if self.m else [])
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        if p.returncode:
-            raise Stop(f"no lane slot: {p.stderr.strip()[:300]}")
-        return p.stdout.split()[0]
+        return self.claim(lane["label"] or "lane", folder, scope, d["ws"])
 
     def name(self, pane, label):
         if label:
@@ -459,6 +485,8 @@ class Tui(Ui):
 
 class App(Ui):
     kind = "app"
+    # Holds a new lane's command until it is claimed: it waits for one word, and runs nothing when it reads another.
+    GATE = 'stty -echo; IFS= read -r go; stty echo; [ "$go" = "$0" ] && exec "$@"'
     STATES = {"idle": "idle", "working": "working", "blocked": "blocked", "done": "done", "error": "blocked"}  # an error needs someone
 
     def __init__(self, machine=None, run=None):
@@ -471,6 +499,9 @@ class App(Ui):
             host, _, t = (x or "").rpartition("/")
             return ("" if host.lower() == this_machine() else host.lower()), t
         return cut(a) == cut(b)
+
+    def machines(self):
+        return run_json(["hc", "machine", "ls", "--json"], run=self.run).get("machines") or []
 
     def reachable(self, timeout=60):
         rc, out, _ = self.run(["hc", "machine", "ls", "--json"], timeout=timeout)
@@ -535,17 +566,27 @@ class App(Ui):
         except Stop:
             return t.get("name") or ""
 
-    def start(self, name, argv, cwd=None, pane=None, scope=None, workspace=None, labels=None):
-        if pane or workspace:
-            raise Stop("--pane and --workspace belong to the terminal version")
+    def start(self, name, argv, cwd=None, scope=None, workspace=None, labels=None):
+        """Made as a lane, claimed, and only then told to run its command."""
+        if workspace:
+            raise Stop("--workspace belongs to the terminal version")
         if self.m and not cwd:
             raise Stop("name the folder on the other machine (--cwd)")
         self.may_place()
-        labels = {"port.name": name, **({"scope": scope} if scope else {}), **(labels or {})}
+        word = secrets.token_hex(8)
+        labels = {LANE_LABEL: "1", "port.name": name, **({"scope": scope} if scope else {}), **(labels or {})}
         g = run_json(["hc", "run", "--json", "--bg", "--outlive-parent", "--name", plain(name), "--cwd", cwd or os.getcwd()]
-                     + (["--on", self.m] if self.m else []) + [x for k, v in labels.items() for x in ("--label", f"{k}={v}")] + ["--", *argv])
+                     + (["--on", self.m] if self.m else []) + [x for k, v in labels.items() for x in ("--label", f"{k}={v}")] + ["--", "sh", "-c", self.GATE, word, *argv])
         lane = self.at(g["address"])
         self.record_or_end(lane, name, scope, cwd or os.getcwd())
+        try:
+            run_json(["hc", "send", "--json", lane, word])
+        except Stop as exc:
+            try:
+                self.close(lane, force=True)
+            except Stop as left:
+                raise Stop(f"{argv[0]} was not started ({exc}), and its terminal {lane} is still open: {left}")
+            raise Stop(f"{argv[0]} was not started: {exc}. Its terminal {lane} was ended")
         if argv[0] == "claude":
             err = self.ready(lane)
             if err:
@@ -576,18 +617,19 @@ class App(Ui):
             raise Stop("that is this session's own terminal")
         if not force and self.state(g) in ("working", "blocked"):
             raise Stop(f"{lane} is {self.state(g)}; --force to end it")
-        self.end(lane, g["state"] == "live", lambda: self.record(lane, self.label(g) or "lane", (g.get("labels") or {}).get("scope"), g.get("cwd"), "done"))
+        self.end(lane, g["state"] == "live", lambda: self.release([lane]))
 
     @staticmethod
     def end(lane, live=True, between=lambda: None):
         if live:
             run_json(["hc", "kill", "--json", lane])
-        between()             # after the kill: a lane whose record is closed must not still run. Before the rm: a retry can still find it
+        between()             # after the kill: a lane that is released must not still run. Before the rm: a retry can still find it
         run_json(["hc", "rm", "--json", lane])
 
     def record_or_end(self, lane, task, scope, cwd):
-        """Record a terminal this has just made. One that cannot be recorded is ended, not handed out."""
+        """Mark and claim a terminal this has just made. One that cannot be claimed is ended, not handed out."""
         try:
+            run_json(["hc", "label", "--json", lane, f"{LANE_LABEL}=1"])
             self.record(lane, task, scope, cwd)
         except Stop as exc:
             try:
@@ -631,13 +673,17 @@ class App(Ui):
             raise Stop(f"no terminal in the Herdr app runs conversation {sid}")
         return me, others
 
-    def close_space(self, ws):
-        """As Tui.close_space."""
+    def lanes_in(self, ws):
+        """As Tui.lanes_in."""
         rows = run_json(["herdr-app", "ls"]).get("spaces")
         if rows is None:
             raise Stop(f"cannot tell whether space {ws} is still open")
-        if ws in [s["id"] for s in rows]:
-            run_json(["herdr-app", "do", "space.close", "--id", ws, "--confirmed", "true"])
+        for s in rows:
+            if s["id"] == ws:
+                return [x["terminal"] for t in s["tabs"] for x in t["terminals"]]
+
+    def shut(self, ws):
+        run_json(["herdr-app", "do", "space.close", "--id", ws, "--confirmed", "true"])
 
     def front(self, lane):
         """As Tui.front. The terminal's own process is its shell, unless a program was started in it directly."""
@@ -671,7 +717,7 @@ class App(Ui):
 
     def deliver(self, lane, text, fits, *flags):
         """`hc send`, which first waits for a person's unfinished draft. When `fits` stops holding during that wait, the send is
-        ended, and the app then types nothing. Whether it had typed just before is not known, and nothing here says it had not."""
+        ended: that stops the client. Whether the text went in is not known, and nothing here says it did not."""
         p = subprocess.Popen(["hc", "send", "--json", *flags, lane, text], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         end, pause = time.time() + SEND_WAIT, HELD_AFTER
         while True:
@@ -810,12 +856,12 @@ def trial_log(nonce):
     return f"/tmp/herdr-ui-selftest-{nonce}.jsonl"
 
 
-def drop_trials(machines, nonce):
+def drop_trials(ui, machines, nonce):
     """How many machines still have the selftest's own log."""
     bad = 0
     for m in machines:
         try:
-            on_log(m, "op_drop_trial", log=trial_log(nonce))
+            on_log(ui.ssh(m), "op_drop_trial", log=trial_log(nonce))
         except Stop as exc:
             bad += 1
             print(f"FAILED {m or 'local'}: {trial_log(nonce)} is still there: {exc}")
@@ -847,8 +893,10 @@ def selftest(machines, kind):
             ui.trial = trial_log(nonce)
             try:
                 r = run_json(ui.h + ["workspace", "create", "--cwd", "/tmp", "--label", f"selftest-{nonce}", "--no-focus"])
-                ws = r["workspace"]["workspace_id"]
-                lane = try_lane(ui, nonce, lambda: ui.start(f"selftest-{nonce}", LANE, cwd="/tmp", pane=r["root_pane"]["pane_id"]))
+                ws, pane = r["workspace"]["workspace_id"], r["root_pane"]["pane_id"]
+                ui.empty(pane)                      # its own workspace, not the lanes grid, so there is no slot to claim
+                ui.record(pane, f"selftest-{nonce}", None, "/tmp")
+                lane = try_lane(ui, nonce, lambda: ui.launch(pane, f"selftest-{nonce}", LANE, "/tmp"))
                 print(f"ok {m or 'local'}: {lane} reported")
             except (Stop, KeyError) as exc:
                 bad += 1
@@ -860,7 +908,7 @@ def selftest(machines, kind):
                 except Stop as exc:
                     bad += 1
                     print(f"FAILED {m or 'local'}: workspace {ws} is still open: {exc}")
-        return min(bad + drop_trials(machines, nonce), 1)
+        return min(bad + drop_trials(Tui(), machines, nonce), 1)
     ui, driver, out = App(), None, ""
     ui.trial = trial_log(nonce)
     try:
@@ -876,7 +924,7 @@ def selftest(machines, kind):
             for t in sorted(rows, key=lambda t: t["address"] == driver):
                 ui.close(t["address"], force=True)
         finally:
-            logs = drop_trials([*machines, None], nonce)
+            logs = drop_trials(ui, [*machines, None], nonce)
     print("\n".join(x for x in out.splitlines() if x.startswith("SELFTEST ")) or "FAILED: the driver printed nothing")
     left = [t["address"] for t in rows if t["address"] != driver]
     if left:
@@ -904,7 +952,7 @@ def main(argv):
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("start")
     s.add_argument("name")
-    for flag in ("--cwd", "--pane", "--scope", "--workspace"):
+    for flag in ("--cwd", "--scope", "--workspace"):
         s.add_argument(flag)
     sub.add_parser("list")
     for name, extra in (("name", "label"), ("read", None), ("send", "text"), ("reply", "text"), ("wait", None), ("close", None)):
@@ -930,7 +978,7 @@ def main(argv):
             cmd = argv[cut + 1:]
             if not cmd:
                 ap.error("start needs a command after --")
-            print(ui.start(a.name, cmd, a.cwd, a.pane, a.scope, a.workspace))
+            print(ui.start(a.name, cmd, a.cwd, a.scope, a.workspace))
             return 0
         if a.cmd == "list":
             for r in ui.list():

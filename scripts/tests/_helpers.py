@@ -44,12 +44,12 @@ def run(name, *args, cwd=None, env=None, timeout=60):
 
 
 def far_machine(home, name="box", clone=True):
-    """A folder for PATH whose `ssh` runs the command here, as a machine called `name` with its own home, <home>/<name>.
+    """A folder for PATH whose `ssh` reaches one machine, `name`: the command runs here, with its own home, <home>/<name>.
     With `clone`, that home has an ai-skills clone that is level with its origin, <home>/origin.git."""
     far, bin_ = os.path.join(home, name), os.path.join(home, name + "-bin")
     os.makedirs(far)
     os.makedirs(os.path.join(bin_, "far"))
-    for path, body in (("ssh", f'for a in "$@"; do last=$a; done\nHOME="{far}" PATH="{bin_}/far:$PATH" exec bash -c "$last"'), ("far/hostname", f"echo {name}")):
+    for path, body in (("ssh", f'for a in "$@"; do last=$a; [ "$a" = {name} ] && known=1; done\n[ "$known" ] || {{ echo no such host >&2; exit 255; }}\nHOME="{far}" PATH="{bin_}/far:$PATH" exec bash -c "$last"'), ("far/hostname", f"echo {name}")):
         with open(os.path.join(bin_, path), "w") as f:
             f.write("#!/bin/sh\n" + body + "\n")
         os.chmod(f.name, 0o755)

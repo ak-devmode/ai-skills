@@ -177,9 +177,16 @@ class Move(unittest.TestCase):
 
 class Small(unittest.TestCase):
     def test_no_lane_goes_to_a_machine_with_an_old_clone(self):
-        clone = type("P", (), {"clone_refusal": staticmethod(lambda m: m and f"{m} is behind")})
-        with unittest.mock.patch.object(pd, "script", lambda name: clone):
-            self.assertEqual([pd.lanes_refused(*x) for x in (([{}], "box"), ([], "box"), ([{}], None))], [["box is behind"], [], []])
+        """Asked again by each step that stops or moves something: before a lane is told to stop, and before anything is copied."""
+        asked = unittest.mock.Mock()
+        asked.may_place.side_effect = pd.Stop("box is behind")
+        st = {"port": "x", "ui": "tui", "src": None, "dst": "box", "driver": {}, "lanes": [{"sid": "a"}]}
+        touched = unittest.mock.Mock(side_effect=AssertionError("something was touched"))
+        with unittest.mock.patch.multiple(pd, herdr=lambda kind, machine: asked, load=lambda p: st, Host=touched, settle=touched, save=touched):
+            self.assertEqual([pd.lanes_refused(x, "tui", "box") for x in ([{}], [])], [["box is behind"], []])
+            for step in (pd.cmd_stop, pd.cmd_go):
+                with self.assertRaisesRegex(pd.Stop, "nothing was stopped or moved: box is behind"):
+                    step(unittest.mock.Mock(port="x", wait=0))
 
     def test_remap_prefers_the_longest_path(self):
         maps = [("/Users/a", "/home/a"), ("/Users/a/p/r", "/home/a/w/r-x")]

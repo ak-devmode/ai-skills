@@ -479,10 +479,15 @@ class Gate(unittest.TestCase):
 
     def test_a_dispatched_lane_is_refused_whatever_its_mode(self):
         import packet
-        for rec, why, verdict in (({"status": "dispatched"}, "", "deny"), ({"status": "done"}, "", "ask"), ({"kind": "driver", "status": "driver"}, "", "ask"),
-                                  (None, "", "ask"), (None, "unreadable", "deny")):
-            with mock.patch.object(packet, "latest_record", lambda *a, **k: (rec, why)), mock.patch.dict(os.environ, HERDR_PANE_ID="p1"):
-                self.assertEqual(self.ask("heavy.py vm up")["permissionDecision"], verdict, rec)
+        claim, task = {"kind": "lane", "status": "dispatched"}, lambda s: {"status": s}
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, HOME=home, HERDR_PANE_ID="w1:p1"):
+            os.makedirs(home + "/.config/herdr")
+            for records, verdict in (([claim], "deny"), ([claim, task("done")], "deny"), ([claim, task("failed")], "deny"),
+                                     ([claim, {**claim, "status": "released"}], "ask"), ([task("dispatched")], "deny"), ([task("done")], "ask"),
+                                     ([{"kind": "driver", "status": "driver"}], "ask"), ([], "ask"), (["not a record"], "deny")):
+                with open(home + "/.config/herdr/concurrency-log.jsonl", "w") as f:
+                    f.writelines(json.dumps({**r, "pane_id": "w1:p1", "machine": packet.this_machine()} if isinstance(r, dict) else r) + "\n" for r in records)
+                self.assertEqual(self.ask("heavy.py vm up")["permissionDecision"], verdict, records)
 
     def test_other_commands_pass(self):
         for cmd in ("heavy.py vm status", "heavy.py -- 'heavy.py vm up'", "echo 'heavy.py vm up'", "heavy.py vm down", "cat <<E\nheavy.py vm up\nE"):

@@ -29,7 +29,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.2 Tasks 2.1 to 2.6 and 2.R done; `heavy` merged and in use since 2026-12-27
-**Next action:** 12.3 Task 3.3 (start, status, stop and hours in `heavy_vm.py`). After 12.3 comes 12.4, then 12.2's measuring (Task 2.7) and 2.V
+**Next action:** 12.3 Task 3.5: Alex runs `bash ~/cc/heavy-vm-up.sh`, then the live run. After 12.3 comes 12.4, then 12.2's measuring (Task 2.7) and 2.V
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
@@ -295,9 +295,9 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 ## Plan 12.3: AWS on demand
 
 ### Resume Context (Plan 12.3)
-**Last action:** Tasks 3.1 and 3.2 done (2026-12-28)
-**Next action:** Task 3.3
-**Open blockers:** none; starting a machine needs Alex's yes each time
+**Last action:** Tasks 3.1 to 3.4 written and tested (2026-12-28)
+**Next action:** Task 3.5: Alex runs `bash ~/cc/heavy-vm-up.sh` (it asks in the terminal); then real jobs on it, results after it is gone, the hours
+**Open blockers:** Task 3.5's start (Alex); starting a machine needs Alex's yes each time
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-aws (code) · ~/Projects/dev-workbench.worktrees/heavy-aws (settings), both on
   `feature/12-heavy-aws`
 
@@ -344,6 +344,19 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - **Files created:** artifacts/aws-live-run.md. Both hold. A frozen machine was gone 4 min 56 s after its arranged end; in nine races of four
   writers exactly one won. Nothing was left behind.
 - Alex's "instance down" alert fired during the test; Alex is turning it off for this machine.
+
+#### Task 3.3: Up, status, down, hours ✅ DONE
+- **Files:** ai-skills scripts/heavy_vm.py, heavy-vm-setup.sh, tests/test_heavy_vm.py, tests/fake_aws.py, tests/fake_ssh.py, tests/_heavy.py (`03ab2eb`);
+  dev-workbench config/heavy/heavy.toml, heavy-kalpa.toml (`d0a3c1b`).
+- Every AWS row of design.md §8 that needs no real machine has a test against a stand-in AWS, a kill after each call included. 26 tests pass.
+- Simpler than design.md §7: files come from the caller, not from homelab; one arranged end, not two. The daily end can cut a night run short.
+
+#### Task 3.4: The conversation ✅ DONE
+- **Files:** ai-skills scripts/heavy.py, heavy-vm-gate.py, plan/SKILL.md, scripts/README.md, docs/agent/key-files.md, .env.example; dev-workbench
+  config/claude-code/settings.json (the hook, live only once merged).
+- Jobs go to the AWS machine only while the queue is full or unreachable. After ten minutes of waiting `heavy` says what to ask, with the
+  month's cost. A start needs a yes: typed in a terminal, or through the hook, which writes a one-use yes into the command Alex approves.
+- Not tried yet: the hook in a live session. It needs the merge.
 
 ### Task Detail
 - **3.2** uses the configured machine type, not a small one: the group has one launch setting, and changing it would need Alex twice.

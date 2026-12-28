@@ -393,8 +393,8 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.4)
 **Last action:** Task 4.1 done on `feature/12-heavy-verify` (2026-12-28)
-**Next action:** Alex's answer after review round 3: take the reframe and run a fourth round, or stop
-**Open blockers:** 12.4-r3-01 (blocking) and 12.4-r3-02; not fixed (round cap and cascade stop)
+**Next action:** review round 4 and the comparison on `66e693e`, then verify run 2; merge only if both pass
+**Open blockers:** none
 **Key files changed:** scripts/verify-run.py, templates/verify-contracts.md, verify/SKILL.md
 
 ### Session: 2026-12-28
@@ -436,6 +436,9 @@ Quick rows ran here both times, with the same verdicts. 211.9 and 22.2 ran on `6
 - Verify run 1 (`12.4-20261228T073041-70bc`): 3 of 6 rows failed: rows here shared a changed worktree; r2-01's rejection (Alex had accepted it) judged wrong; 211.9's backbone differed. The first two fixed in `291ccd5`; the third is being rerun both ways.
 - Round 3: SHIP AFTER BLOCKING. r3-01: the reuse check misses ignored files, so a row here can still see an earlier one's build output. r3-02: an install that times out in the queue is still recorded as a started check.
 - Proposed reframe, not built: a new worktree for every row (deletes the sharing and its check), and a marker the job prints right before the check, from which machine and ran_at come (deletes the install messages it matches now).
+
+- Alex, 2026-12-28: yes to the reframe, a fourth round, and merging into `main` only if that review and the final check both pass. Built in `66e693e`; its test fails on the old code.
+- Second comparison (`291ccd5`): all rows the same except 22.2's suites, pass here and fail on homelab: IRIS's `TestPHITypesRedactInLogs` looks for "1980" in the whole log line and the time read 53.02919806. A flaky IRIS test, still on its `main`; not touched.
 
 ### Task Detail
 - **4.1** "Rows" means rows with a time limit over the default 120 s. A quick check gains nothing from a slot and could wait behind long jobs.

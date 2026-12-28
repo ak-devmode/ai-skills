@@ -47,6 +47,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-25) Alex: 12.1 runs reduced. #34/#35 (2026-11-28/29) had already bounded the gate, which the scope missed; what is left is the evidence and the regression test.
 - (2026-12-27) Alex: run the remaining phases now. Measuring `heavy` (12.2 Task 2.7) comes at the end, to validate the effort; it blocks nothing.
 - (2026-12-28) Alex: the AWS machine goes in the other account, in its normal network. The first setup went to the wrong one (Claude's proposal). The private config names it.
+- (2026-12-28) Alex: the machine gets a subnet of its own there, behind the network's existing NAT gateway; no inbound access.
 
 ---
 
@@ -322,6 +323,13 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - The network is now an existing one, named in the private config, and production servers share it. The machine's firewall rules allow
   nothing in, and out to public addresses only, so a test cannot reach those servers' private addresses.
 - Checked: AWS's template validation in the new account, cfn-lint, 6 tests, and that Alex's login may do each step.
+
+#### Task 3.1: A subnet of its own ⏸️ WAITING_HUMAN
+- **Files modified:** the same four files (ai-skills `6b93100`, dev-workbench `03c6963`). Replaces the entry above's public subnets and firewall list.
+- One closed-off subnet in the shared network: no public address, nothing in, out only through the existing NAT gateway. The subnet's own
+  network rules refuse every private address both ways. One zone only: if AWS has no machine free there, the start fails.
+- Known cost: test traffic leaves from the same public address as the real servers, and AWS charges for data through the gateway.
+- Checked: AWS's template validation, cfn-lint, 6 tests. Not run yet.
 
 ### Task Detail
 - **3.2** uses the configured machine type, not a small one: the group has one launch setting, and changing it would need Alex twice.

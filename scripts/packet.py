@@ -277,6 +277,28 @@ def latest_record(pane, blank_is_here=False, path=None):
     return last, ""
 
 
+def lane_refusal(pane, path=None):
+    """'' when this pane or app terminal may speak as a driver, else why not. One rule for a registration (dispatch-log.py) and
+    for driver_identity. An open lane record makes it a lane. In the app a terminal needs no registration, so one without a
+    driver's record is also asked for its parent: a terminal another terminal started is a lane, recorded or not, and one a
+    person opened in the window has none. No answer is a refusal (fail closed)."""
+    rec, why = latest_record(pane, blank_is_here=True, path=path)
+    if why:
+        return f"dispatch log unreadable ({why}) — an open lane record cannot be ruled out"
+    if rec and rec.get("kind") == "driver":
+        return ""
+    if rec and rec.get("status") in OPEN_LANE:
+        return f"{pane} is a lane (task {rec.get('task')}, {rec.get('status')} {rec.get('ts') or ''})"
+    ui = _load("herdr-ui")
+    if not ui.TERMINAL.fullmatch(pane):
+        return ""
+    try:
+        parent = ui.App().get(pane).get("parent")
+    except (ui.Stop, OSError, KeyError) as e:
+        return f"the Herdr app does not say who started terminal {pane} ({e})"
+    return f"terminal {pane} was started by terminal {parent}, so it is a lane" if parent else ""
+
+
 def driver_registration(pane):
     """(record, '') when `pane` has an open driver registration on this host, ('', latest) when
     it has none (latest = the pane's latest record here, or None), (None, why) when the log
@@ -305,22 +327,18 @@ def driver_identity(args):
     not the driver, so a registration nobody closed is harmless (10.3-r6-03). Fails closed: no
     log, no registration, an unreadable log, a registration with no session, or no session id
     here are all "not a driver". The refusal tells a lane to stop and never names the
-    registration command (10.3-r6-05). Accepted gap (10.3-r4-02, 10.3-r8-01; Alex 98, testing
-    phase): registration admits any pane with no open lane record, and helper, review and fix
-    panes are not logged, so a /plan run in one of them registers by following its Phase 0 and
-    passes --driver. Closing it needs a lane record written at pane creation."""
+    registration command (10.3-r6-05). Every lane, helper, review and fix
+    terminal gets its lane record when it is created (herdr-slot.py, herdr-ui.py), so none of
+    them can register. In the app no registration is asked for: lane_refusal decides."""
     if not getattr(args, "driver", False):
         return False, "not a driver (no --driver)"
     if herdr_clash():
         return False, f"--driver refused: {herdr_clash()}, so whose registration counts is unknown — not a driver (fail closed)"
     pane = (os.environ.get("HERDR_PANE_ID") or "").strip()
-    if not pane and app_terminal():  # a terminal the log knows as an open lane is a lane; a missing record: plan 13.1 Task 1.5
-        rec, why = latest_record(app_terminal(), blank_is_here=True)
+    if not pane and app_terminal():
+        why = lane_refusal(app_terminal())
         if why:
-            return False, f"--driver refused: dispatch log unreadable ({why}) — not a driver (fail closed)"
-        if rec and rec.get("kind") != "driver" and rec.get("status") in OPEN_LANE:
-            return False, (f"--driver refused: terminal {app_terminal()} is a lane (task {rec.get('task')}, {rec.get('status')}). "
-                           "A lane never merges or POSTs: stop, do not re-run.")
+            return False, f"--driver refused: {why}. A lane never merges or POSTs: stop, do not re-run."
         return True, f"--driver (Herdr app terminal {app_terminal()})"
     if not pane:
         return True, "--driver (outside herdr)"

@@ -14,6 +14,10 @@ claimed it in the last CLAIM_S seconds (the time between a claim and its launch)
 in ~/.config/herdr/slots.json for that window only. `free` empties a pane and keeps it, which is
 what teardown runs instead of `herdr pane close`.
 
+A pane is handed out only once its shell is proved to be in --cwd and its lane record is in the dispatch log of the machine
+it is on, so what runs there can never register as a driver; `free` closes that record. A slot on another machine is refused
+while that machine's ai-skills clone is behind origin/main (placement.clone_refusal).
+
 LIMITS (Alex, 2026-12-24) counts agents that are working or blocked in every lanes tab of the
 machine: 4-6 is normal, 7-8 warns, past that `claim` exits 4 until the driver has asked Alex and
 passes --over. `helper` only ever warns, so a lane is never stuck. Other machines have no limit.
@@ -37,7 +41,6 @@ import importlib.util
 import json
 import os
 import re
-import shlex
 import signal
 import socket
 import subprocess
@@ -71,20 +74,35 @@ def state_dir():
     return os.path.expanduser("~/.config/herdr")
 
 
-def sh(cmd):
+def sh(cmd, timeout=40):
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=40)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, "", str(exc)
     return p.returncode, p.stdout, p.stderr
 
 
-def herdr_ui():
-    """herdr-ui.py, the one script that names the herdr programs."""
-    spec = importlib.util.spec_from_file_location("herdr_ui", os.path.join(os.path.dirname(os.path.abspath(__file__)), "herdr-ui.py"))
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(HERE, name + ".py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def herdr_ui():
+    """herdr-ui.py, the one script that names the herdr programs."""
+    return load("herdr-ui")
+
+
+def clone_refusal(machine):
+    return load("placement").clone_refusal(machine)
+
+
+def drop_claim(h, pane):
+    with Lock():
+        claims = read_claims()
+        claims.pop(f"{h.host}:{pane}", None)
+        write_claims(claims)
 
 
 class Herdr:
@@ -257,6 +275,13 @@ def find(h, ws, base, cwd, tabs, panes, claims):
 def cmd_claim(a, helper=False):
     h = Herdr(a.machine)
     cwd = a.cwd or ("~" if a.machine else os.getcwd())
+    if not cwd.startswith(("/", "~")):
+        if a.machine:
+            raise Refused(f"--cwd {cwd}: name the whole path on {h.host}")
+        cwd = os.path.abspath(cwd)
+    behind = clone_refusal(a.machine)
+    if behind:
+        raise Refused(behind)
     with Lock():
         claims = read_claims()
         tabs, panes = h.tabs(), h.panes()
@@ -272,18 +297,21 @@ def cmd_claim(a, helper=False):
         pane, label = find(h, ws, base, cwd, tabs, panes, claims)
         claims[f"{h.host}:{pane}"] = time.time()
         write_claims(claims)
-    # An existing pane keeps the folder of its last lane; a new one is already there.
-    old = next((p.get("foreground_cwd") or p.get("cwd") for p in panes if p["pane_id"] == pane), None)
-    if old and old != cwd:
-        home = cwd == "~" or cwd.startswith("~/")
-        h.call("pane", "run", pane, "cd " + ("~/" + shlex.quote(cwd[2:]) if home and cwd[2:] else
-                                             "~" if home else shlex.quote(cwd)))
+    ui = herdr_ui()
+    try:
+        tui, slot = ui.Tui(a.machine, run=sh), slot_name(h, pane)
+        tui.empty(pane)
+        tui.enter(pane, cwd)
+        ui.lane_record(a.machine, pane, a.name or a.cmd, base[:-len(" lanes")], cwd)
+    except (Refused, ui.Stop) as exc:
+        drop_claim(h, pane)
+        raise Refused(f"{pane} was not handed out: {exc}")
     if a.name:
         cmd = [os.path.join(HERE, "herdr-pane.sh"), "name", pane, a.name, "--source", a.source]
         rc, _, err = sh(cmd + (["--machine", h.machine] if h.machine else []))
         if rc:
             print(err.strip(), file=sys.stderr)
-    print(pane if helper else f"{pane} {slot_name(h, pane)} {label}")
+    print(pane if helper else f"{pane} {slot} {label}")
     return 0
 
 
@@ -320,10 +348,12 @@ def cmd_free(a):
     h.call("pane", "rename", a.pane, "--clear")
     for source in ("concurrency", "promote", "review", "herdr", "port"):      # port: panes named before 13.1 changed it
         h.call("pane", "report-metadata", a.pane, "--source", source, "--clear-display-agent")
-    with Lock():
-        claims = read_claims()
-        claims.pop(f"{h.host}:{a.pane}", None)
-        write_claims(claims)
+    ui = herdr_ui()
+    try:      # whatever comes here next, a driver included, is not the lane that has ended
+        ui.lane_record(a.machine, a.pane, p.get("label") or "slot", LANES.match(tab["label"])["base"][:-len(" lanes")], None, "done")
+    except ui.Stop as exc:
+        raise Refused(f"{a.pane} is empty, but its lane record is still open, so the slot stays claimed; free it again: {exc}")
+    drop_claim(h, a.pane)
     print(f"{a.pane} free ({tab['label']} {slot_name(h, a.pane)})")
     return 0
 

@@ -57,7 +57,7 @@ class Base(unittest.TestCase):
         git(self.wt, "remote", "add", "origin", "git@github.com:Owner/app.git")
         git(self.wt, "commit", "-q", "--allow-empty", "-m", "base")
         git(self.wt, "checkout", "-q", "-b", "feature/x")
-        self.version, self.calls = "2.1.355 (Claude Code)", []
+        self.version, self.calls, self.front = "2.1.355 (Claude Code)", [], {"pid": 1, "name": "zsh"}
 
     def fake_sh(self, cmd, cwd=None, timeout=120):
         if cmd[0] == "git":
@@ -65,6 +65,8 @@ class Base(unittest.TestCase):
         self.calls.append(cmd)
         if cmd[0] == "claude":
             return 0, self.version, ""
+        if cmd[:2] == ["herdr", "pane"] and cmd[2] in ("get", "process-info"):
+            return 0, json.dumps({"result": {"pane": {"pane_id": "w1:p9"}, "process_info": {"shell_pid": 1, "foreground_processes": [self.front]}}}), ""
         return 0, "w1:p9\n" if "helper" in cmd else "", ""
 
     def main(self, *argv):
@@ -107,6 +109,12 @@ class OpenTest(Base):
         with open(os.path.join(self.wt, sho.STEWARD)) as f:
             self.assertIn(sho.MARK, f.read())
         self.assertEqual(git(self.wt, "status", "--porcelain"), "", "/ship must not commit the steward file")
+
+    def test_types_nothing_unless_the_shell_is_in_front(self):
+        self.front = {"pid": 2, "name": "vim"}
+        with mock.patch.object(sho, "herdr_ui", lambda real=sho.herdr_ui: mock.patch.object(ui := real(), "SHELL_WAIT", 0).start() or ui):
+            self.assertEqual(self.open()[0], 3)
+        self.assertFalse([c for c in self.calls if c[:3] == ["herdr", "pane", "run"]])
 
     def test_third_handoff_is_refused(self):
         self.assertEqual([self.open()[0] for _ in range(3)], [0, 0, 3])

@@ -9,6 +9,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 from _helpers import load
 
@@ -175,6 +176,11 @@ class Move(unittest.TestCase):
 
 
 class Small(unittest.TestCase):
+    def test_no_lane_goes_to_a_machine_with_an_old_clone(self):
+        clone = type("P", (), {"clone_refusal": staticmethod(lambda m: m and f"{m} is behind")})
+        with unittest.mock.patch.object(pd, "script", lambda name: clone):
+            self.assertEqual([pd.lanes_refused(*x) for x in (([{}], "box"), ([], "box"), ([{}], None))], [["box is behind"], [], []])
+
     def test_remap_prefers_the_longest_path(self):
         maps = [("/Users/a", "/home/a"), ("/Users/a/p/r", "/home/a/w/r-x")]
         self.assertEqual(pd.remap("/Users/a/p/r/sub", maps), "/home/a/w/r-x/sub")

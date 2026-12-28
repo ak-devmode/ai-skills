@@ -12,6 +12,9 @@ also run where no variable is set (cron, ssh) and always meant the terminal vers
 An address says which program it belongs to: `w1:p2` is a pane, `t7` or `machine/t7` a terminal in the app.
 
 App lanes start with --outlive-parent: without it the app ends a lane, unsaved work included, when its driver ends.
+No lane without its record: whatever is started here is written to the dispatch log of the machine it runs on before its
+address is given out, so it can never register as a driver. A lane on another machine is refused while that machine's
+ai-skills clone is behind (placement.clone_refusal).
 A lane on another machine cannot send to its driver (the driver's short address means nothing there), so drivers read.
 
 Usage: herdr-ui.py [--ui app|tui] [--machine HOST] COMMAND
@@ -41,7 +44,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from snapshot_lib import Stop  # noqa: E402
+from snapshot_lib import Host, Stop  # noqa: E402
 
 TERMINAL = re.compile(r"(?:([\w.-]+)/)?(t[0-9a-z]{1,8})")
 LANE_TAG = re.compile(r"\s*\[lane ([^/\]\[\n]+)/([^/\]\[\n]+)/([^/\]\[\n]+) [A-Za-z0-9_-]{8,64}\]")
@@ -106,8 +109,33 @@ def plain(name):
     return (n if n[0].isalpha() else "l-" + n)[:32]
 
 
-def run_json(cmd, timeout=60):
-    rc, out, err = sh(cmd, timeout)
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(HERE, name + ".py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def on_log(machine, fn, **kw):
+    """A function of dispatch-log.py, run on `machine` with this copy of it: the clone there may be older."""
+    local = not machine or machine.split(".")[0].lower() == this_machine()
+    host = Host(None if local else machine)
+    host.main = os.path.join(HERE, "dispatch-log.py")
+    try:
+        return host.op(fn, **kw)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Stop(f"{machine or 'this machine'}: the dispatch log was not reached: {exc}")
+
+
+def lane_record(machine, address, task, scope, cwd, status="dispatched", log=None):
+    """Write a terminal's lane record in the dispatch log of the machine it is on, or raise: without one, what runs there
+    could register as a driver."""
+    host, _, own = address.rpartition("/")
+    on_log(host or machine, "op_lane", address=own, task=task, scope=scope or "", status=status, cwd=cwd, log=log)
+
+
+def run_json(cmd, timeout=60, run=None):
+    rc, out, err = (run or sh)(cmd, timeout=timeout)
     if rc:
         raise Stop(f"{' '.join(cmd[:5])} failed: {(err or out).strip()[:300]}")
     try:
@@ -145,10 +173,7 @@ def wait_ready(screen, seconds=60):
 
 def slots():
     """herdr-slot.py: what counts as a shell, and which process is in front of a pane."""
-    spec = importlib.util.spec_from_file_location("herdr_slot", os.path.join(HERE, "herdr-slot.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return load("herdr-slot")
 
 
 def agent_name(label):
@@ -169,8 +194,18 @@ class Ui:
     answer is the very terminal named: both programs also accept other words (a name, an old id) and act on whatever has them.
     """
 
+    trial = None        # selftest only: the log its throwaway lanes are recorded in. They run no agent, so no clone is checked
+
     def __init__(self, machine=None, run=None):
         self.m, self.run = machine, run or sh
+
+    def may_place(self):
+        why = "" if self.trial else load("placement").clone_refusal(self.m)
+        if why:
+            raise Stop(why)
+
+    def record(self, lane, task, scope, cwd, status="dispatched"):
+        lane_record(self.m, lane, task, scope, cwd, status, self.trial)
 
     def screen(self, pane):
         return self.look(pane)[1].strip()
@@ -256,7 +291,7 @@ class Tui(Ui):
         return out
 
     def get(self, lane):
-        p = run_json(self.h + ["pane", "get", lane]).get("pane") or {}
+        p = run_json(self.h + ["pane", "get", lane], run=self.run).get("pane") or {}
         if p.get("pane_id") != lane:
             raise Stop(f"{lane} is not that pane's own id: the terminal version answers with {p.get('pane_id') or 'nothing'}")
         return p
@@ -297,8 +332,10 @@ class Tui(Ui):
                 raise Stop(f"no lane slot: {err.strip()[:300]}")
             pane = out.split()[0]
         else:
+            self.may_place()
             self.empty(pane)
             self.name(pane, name)
+            self.record(pane, name, scope, cwd)
         if argv[0] != "claude":
             self.empty(pane)
             rc, out, err = self.type(pane, f"cd {folder_word(cwd)} && {shlex.join(argv)}")
@@ -380,7 +417,12 @@ class Tui(Ui):
 
     def front(self, pane):
         """(whether an agent runs there, whether an idle shell is in front)"""
-        return bool(self.get(pane).get("agent")), slots().Herdr(self.m).foreground(pane)[2]
+        s = slots()
+        s.sh = self.run
+        try:
+            return bool(self.get(pane).get("agent")), s.Herdr(self.m).foreground(pane)[2]
+        except s.Refused as exc:
+            raise Stop(str(exc))
 
     def enter(self, pane, folder):
         """Put the pane's shell in `folder`, or raise. Typing a cd says nothing about where the shell ended up, so the shell
@@ -390,7 +432,7 @@ class Tui(Ui):
         if rc:
             raise Stop(f"cannot type into {pane}: {(err or out).strip()[:200]}")
         if not self.wait(pane, output=f"in-folder-{nonce}", timeout=FOLDER_WAIT, poll=0.3):
-            raise Stop(f"its shell did not get into {folder}, so Claude was not started")
+            raise Stop(f"its shell did not get into {folder}; nothing was started")
 
     def start_in(self, pane, label, argv, folder=None):
         """"" once Claude is ready for text in an open terminal, else why not. Never started outside `folder`."""
@@ -448,7 +490,7 @@ class App(Ui):
         return out
 
     def get(self, lane):
-        g = run_json(["hc", "get", "--json", self.at(lane)])
+        g = run_json(["hc", "get", "--json", self.at(lane)], run=self.run)
         if not self.same(g.get("address"), self.at(lane)):
             raise Stop(f"{lane} is not a terminal's address: the Herdr app answers with {g.get('address') or 'nothing'}")
         return g
@@ -498,10 +540,12 @@ class App(Ui):
             raise Stop("--pane and --workspace belong to the terminal version")
         if self.m and not cwd:
             raise Stop("name the folder on the other machine (--cwd)")
+        self.may_place()
         labels = {"port.name": name, **({"scope": scope} if scope else {}), **(labels or {})}
         g = run_json(["hc", "run", "--json", "--bg", "--outlive-parent", "--name", plain(name), "--cwd", cwd or os.getcwd()]
                      + (["--on", self.m] if self.m else []) + [x for k, v in labels.items() for x in ("--label", f"{k}={v}")] + ["--", *argv])
         lane = self.at(g["address"])
+        self.record_or_end(lane, name, scope, cwd or os.getcwd())
         if argv[0] == "claude":
             err = self.ready(lane)
             if err:
@@ -532,9 +576,25 @@ class App(Ui):
             raise Stop("that is this session's own terminal")
         if not force and self.state(g) in ("working", "blocked"):
             raise Stop(f"{lane} is {self.state(g)}; --force to end it")
-        if g["state"] == "live":
+        self.end(lane, g["state"] == "live", lambda: self.record(lane, self.label(g) or "lane", (g.get("labels") or {}).get("scope"), g.get("cwd"), "done"))
+
+    @staticmethod
+    def end(lane, live=True, between=lambda: None):
+        if live:
             run_json(["hc", "kill", "--json", lane])
+        between()             # after the kill: a lane whose record is closed must not still run. Before the rm: a retry can still find it
         run_json(["hc", "rm", "--json", lane])
+
+    def record_or_end(self, lane, task, scope, cwd):
+        """Record a terminal this has just made. One that cannot be recorded is ended, not handed out."""
+        try:
+            self.record(lane, task, scope, cwd)
+        except Stop as exc:
+            try:
+                self.end(lane)
+            except Stop as left:
+                raise Stop(f"{exc}. Its terminal {lane} is STILL OPEN and could register as a driver: end it by hand ({left})")
+            raise Stop(f"{exc}. Its terminal {lane} was ended")
 
     @staticmethod
     def label(g):
@@ -675,6 +735,7 @@ class App(Ui):
 
     def open_lane(self, d, lane, folder):
         """Tabs of six, filled three columns wide then a second row, like the terminal grid."""
+        self.may_place()
         label = re.sub(r" lanes( \d+)?$", "", lane["tab"]) + " lanes"
         grids = d.setdefault("grids", {}).setdefault(label, [])
         if not grids or len(grids[-1]["panes"]) >= 6:
@@ -688,6 +749,7 @@ class App(Ui):
             r = self.made("pane.split", ("pane", "terminal"), "--direction", way, "--pane", at)
             term, pane = r["terminal"], r["pane"]
             g.append(pane)
+        self.record_or_end(self.at(term), lane["label"] or "lane", label[:-len(" lanes")], folder)
         self.call_it(term, pane, lane["label"] or "lane")
         return self.at(term)
 
@@ -744,11 +806,28 @@ def try_lane(ui, nonce, start):
             ui.close(lane, force=True)
 
 
+def trial_log(nonce):
+    return f"/tmp/herdr-ui-selftest-{nonce}.jsonl"
+
+
+def drop_trials(machines, nonce):
+    """How many machines still have the selftest's own log."""
+    bad = 0
+    for m in machines:
+        try:
+            on_log(m, "op_drop_trial", log=trial_log(nonce))
+        except Stop as exc:
+            bad += 1
+            print(f"FAILED {m or 'local'}: {trial_log(nonce)} is still there: {exc}")
+    return bad
+
+
 def selftest_app(machines, nonce):
     """The driver's half, run inside a terminal of the app."""
     bad = 0
     for m in machines:
         ui = use(pick(), m)
+        ui.trial = trial_log(nonce)
         try:
             lane = try_lane(ui, nonce, lambda: ui.start(f"selftest-{nonce}", LANE, cwd="/tmp", labels={"selftest": nonce}))
             print(f"SELFTEST ok {m or 'local'}: {lane} started under {os.environ['HC_TERMINAL_ID']}, reported, closed", flush=True)
@@ -765,6 +844,7 @@ def selftest(machines, kind):
         bad = 0
         for m in machines:
             ui, ws = Tui(m), None
+            ui.trial = trial_log(nonce)
             try:
                 r = run_json(ui.h + ["workspace", "create", "--cwd", "/tmp", "--label", f"selftest-{nonce}", "--no-focus"])
                 ws = r["workspace"]["workspace_id"]
@@ -780,8 +860,9 @@ def selftest(machines, kind):
                 except Stop as exc:
                     bad += 1
                     print(f"FAILED {m or 'local'}: workspace {ws} is still open: {exc}")
-        return min(bad, 1)
+        return min(bad + drop_trials(machines, nonce), 1)
     ui, driver, out = App(), None, ""
+    ui.trial = trial_log(nonce)
     try:
         driver = run_json(["hc", "run", "--json", "--bg", "--no-parent", "--name", f"selftest-driver-{nonce}", "--label", f"selftest={nonce}",
                            "--cwd", HERE, "--", "sh", "-c", shlex.join([sys.executable, os.path.abspath(__file__), "_selftest", nonce,
@@ -791,13 +872,16 @@ def selftest(machines, kind):
     finally:
         # Found by this run's own label, so a driver that died half-way leaves nothing behind.
         rows = run_json(["hc", "ls", "--all", "--json", "--label", f"selftest={nonce}"])["terminals"]
-        for t in sorted(rows, key=lambda t: t["address"] == driver):
-            ui.close(t["address"], force=True)
+        try:
+            for t in sorted(rows, key=lambda t: t["address"] == driver):
+                ui.close(t["address"], force=True)
+        finally:
+            logs = drop_trials([*machines, None], nonce)
     print("\n".join(x for x in out.splitlines() if x.startswith("SELFTEST ")) or "FAILED: the driver printed nothing")
     left = [t["address"] for t in rows if t["address"] != driver]
     if left:
         print(f"FAILED: closed for the driver, which had left them open: {' '.join(left)}")
-    return 0 if "SELFTEST-END 0" in out and not left else 1
+    return 0 if "SELFTEST-END 0" in out and not left and not logs else 1
 
 
 # ---------- command line -------------------------------------------------------------------

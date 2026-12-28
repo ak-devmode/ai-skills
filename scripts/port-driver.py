@@ -350,12 +350,24 @@ def ref_of(port, repo):
 
 # ---------- Herdr ---------------------------------------------------------------------------
 
-def herdr(kind, machine):
-    """The app or the terminal version, through herdr-ui.py. Loaded here, not on top: op_* runs without that file."""
-    spec = importlib.util.spec_from_file_location("herdr_ui", os.path.join(os.path.dirname(os.path.abspath(__file__)), "herdr-ui.py"))
+def script(name):
+    """Another script of this folder. Loaded here, not on top: op_* runs without those files."""
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    return mod
+
+
+def herdr(kind, machine):
+    """The app or the terminal version, through herdr-ui.py."""
+    mod = script("herdr-ui")
     return mod.use(kind or mod.pick_or_terminal(), machine)
+
+
+def lanes_refused(lanes, machine):
+    """Why these lanes may not go to `machine`, said before anything there is stopped or moved; go would refuse them too."""
+    why = script("placement").clone_refusal(machine) if lanes else ""
+    return [why] if why else []
 
 
 # ---------- plan ---------------------------------------------------------------------------
@@ -423,7 +435,7 @@ def cmd_plan(a):
     here, there = src.op("op_host"), dst.op("op_host")
     if here["host"] == there["host"]:
         raise Stop(f"source and target are both {here['host']}")
-    port, blocked, repos, elsewhere = sid[:8], [], {}, {}
+    port, blocked, repos, elsewhere = sid[:8], lanes_refused(lanes, dst.name), {}, {}
     for m in [me] + lanes:
         if m["agent"] != "claude" or not m["sid"]:
             blocked.append(f"{m['pane']} ({m['label'] or m['agent']}): only Claude conversations can move; finish it, or leave it with --without {m['pane']}")

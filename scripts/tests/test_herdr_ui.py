@@ -18,7 +18,7 @@ from pathlib import Path
 import unittest
 import unittest.mock
 
-from _helpers import REPO, SCRIPTS, load, run
+from _helpers import REPO, SCRIPTS, far_machine, load, run
 
 UI = load("herdr-ui.py")
 FAKE = "#!" + sys.executable + r''' -IS
@@ -241,7 +241,7 @@ class Base(unittest.TestCase):
             json.dump({"calls": [], "n": 20, "busy": False, "stuck": False, "dies": False, "behind": 0, "late": False, "linger": 0, "hold": 0, "moved": {}, "shown": {}, "s": {"w1": {"name": "x"}} if kind == "tui" else {},
                        "t": {"w1:p1": row(), "w1:p2": row()} if kind == "tui" else {"t1": row()}}, f)
         base = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HC_"))}
-        return {**base, **OWN[kind], "HOME": self.tmp, "FAKE_STATE": self.state, "PATH": self.tmp + os.pathsep + os.environ["PATH"]}
+        return {**base, **OWN[kind], "HOME": self.tmp, "FAKE_STATE": self.state, "PATH": os.pathsep.join([self.tmp, os.path.join(self.tmp, "box-bin"), os.environ["PATH"]])}
 
     def calls(self, program=None):
         with open(self.state) as f:
@@ -318,6 +318,7 @@ class BothPrograms(Base):
             self.assertIn("own", self.ui(self.world(kind), "close", own, "--force", rc=1))
 
     def test_other_machine(self):
+        far_machine(self.tmp)
         env = self.world("app")
         self.assertEqual(self.ui(env, "--machine", "box", "start", "a", "--cwd", "/x", "--", "cat"), "box/t9")
         self.ui(env, "--machine", "box", "send", "t9", "hi")
@@ -360,6 +361,7 @@ class Callers(Base):
 
 class LanesSurvive(Base):
     def test_every_app_lane_outlives_its_driver(self):
+        far_machine(self.tmp)
         for extra in ([], ["--machine", "box"]):
             env = self.world("app")
             self.ui(env, *extra, "start", "a", "--cwd", "/x", "--", "cat", "--outlive-parent-is-not-this-word")
@@ -406,6 +408,7 @@ class Identity(Base):
                 self.quiet(self.world(kind), *step, "--force", says="own")
 
     def test_an_address_on_another_machine_than_the_one_named(self):
+        far_machine(self.tmp)
         env = self.world("app")
         self.ui(env, "--machine", "box", "start", "a", "--cwd", "/x", "--", "cat")
         self.quiet(env, "--machine", "other", "send", "box/t9", "x", says="not on other")
@@ -760,6 +763,96 @@ class Replies(Base):
         self.assertEqual(self.check(repo, {**env, "HC_TERMINAL_ID": "t7"}, doc).returncode, 0)
         p = self.check(repo, {**env, "HC_TERMINAL_ID": "t7", "CLAUDE_CODE_SESSION_ID": "sess-other-one"}, doc)
         self.assertEqual(p.returncode, 1)
+
+
+class LaneRecords(Base):
+    """Whatever starts a lane records it on the lane's own machine before anyone hears its address."""
+
+    def log(self, home=""):
+        path = Path(self.tmp, home, ".config/herdr/concurrency-log.jsonl")
+        return [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+
+    def test_from_its_start_to_its_close(self):
+        for kind, key, pane in (("app", "terminal_id", []), ("tui", "pane_id", ["--pane", "w1:p2"])):
+            with self.subTest(kind=kind):
+                env = self.world(kind)
+                lane = self.ui(env, "start", "fix-a", "--scope", "9", "--cwd", self.tmp, *pane, "--", "claude")
+                r = self.log()[-1]
+                self.assertEqual((r[key], r["task"], r["scope"], r["worktree"], r["status"]), (lane, "fix-a", "9", self.tmp, "dispatched"))
+                if kind == "tui":
+                    self.put(lane, agent=None, status=None, prog="")
+                self.ui(env, "close", lane)
+                self.assertEqual((self.log()[-1][key], self.log()[-1]["status"]), (lane, "done"))
+
+    def test_on_the_lanes_own_machine(self):
+        far_machine(self.tmp)
+        env = self.world("app")
+        self.ui(env, "--machine", "box", "start", "a", "--cwd", "/x", "--", "cat")
+        self.ui(env, "close", "box/t9")
+        self.assertEqual([(r["terminal_id"], r["machine"], r["status"]) for r in self.log("box")], [("t9", "box", "dispatched"), ("t9", "box", "done")])
+        self.assertEqual(self.log(), [])
+
+    def test_a_lane_that_cannot_be_recorded_is_ended(self):
+        log = Path(self.tmp, ".config/herdr/concurrency-log.jsonl")
+        log.mkdir(parents=True)                       # nothing can be written there
+        env = self.world("app")
+        self.assertIn("was ended", self.ui(env, "start", "a", "--cwd", self.tmp, "--", "claude", rc=1))
+        self.assertEqual(list(self.now()["t"]), ["t1"])
+        env = self.world("tui")
+        self.ui(env, "start", "a", "--cwd", self.tmp, "--pane", "w1:p2", "--", "claude", rc=1)
+        self.assertEqual(self.now("w1:p2")["ran"], [], "nothing was started in it")
+
+    def test_a_ported_lane_is_recorded_and_its_driver_is_not(self):
+        env, d = self.world("app"), {"space": "Port", "tab": "main", "label": "driver"}
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            ui = UI.App()
+            ui.open_driver(d, self.tmp)
+            lane = ui.open_lane(d, {"tab": "13 lanes 2", "label": "l1"}, self.tmp)
+        self.assertEqual([(r["terminal_id"], r["task"], r["scope"]) for r in self.log()], [(lane, "l1", "13")])
+
+    def test_no_lane_on_a_machine_with_an_old_clone(self):
+        far_machine(self.tmp)
+        git = lambda *a: subprocess.run(["git", "-C", self.tmp + "/seed", "-c", "user.name=t", "-c", "user.email=t@example.com", *a], check=True, capture_output=True)
+        git("commit", "-q", "--allow-empty", "-m", "two")
+        git("push", "-q", "origin", "HEAD:main")
+        for kind, pane in (("app", []), ("tui", ["--pane", "w1:p2"])):
+            env = self.world(kind)
+            before = self.now()["t"]
+            self.assertIn("behind", self.ui(env, "--machine", "box", "start", "a", "--cwd", "/x", *pane, "--", "cat", rc=1))
+            self.assertEqual(self.now()["t"], before)
+
+    def test_who_may_be_a_driver_in_the_app(self):
+        pk, args = load("packet.py"), type("A", (), {"driver": True})
+        cases = [("a person's own new terminal", {}, None, True), ("started by another terminal, no record", {"parent": "t1"}, None, False),
+                 ("started by one on another machine", {"parent": "far/t1"}, None, False), ("an open lane", {}, "dispatched", False),
+                 ("a lane that has ended, still a lane", {"parent": "t1"}, "done", False), ("the app does not answer", None, None, False)]
+        for name, terminal, status, want in cases:
+            with self.subTest(name):
+                env = {**self.world("app"), "HC_TERMINAL_ID": "t5", "CLAUDE_CODE_SESSION_ID": "s1"}
+                if terminal is not None:
+                    st = self.now()
+                    st["t"]["t5"] = {**st["t"]["t1"], **terminal}
+                    self.put(t=st["t"])
+                log = Path(self.tmp, ".config/herdr/concurrency-log.jsonl")
+                log.unlink(missing_ok=True)
+                if status:
+                    run("dispatch-log.py", "--scope", "9", "--task", "x", "--terminal", "t5", "--status", status, env=env)
+                with unittest.mock.patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(pk.driver_identity(args)[0], want, pk.driver_identity(args)[1])
+                self.assertEqual(run("dispatch-log.py", "--scope", "9", "--status", "driver", "--pane", "", env=env).returncode, 0 if want else 3)
+
+    def test_the_selftests_lanes_stay_out_of_the_real_log(self):
+        trial = UI.trial_log("0123abcd")
+        env = self.world("app")
+        with unittest.mock.patch.dict(os.environ, env, clear=True):
+            ui = UI.App()
+            ui.trial = trial
+            try:
+                ui.close(ui.start("a", ["cat"], self.tmp))
+                self.assertEqual((len(Path(trial).read_text().splitlines()), self.log()), (2, []))
+            finally:
+                self.assertEqual(UI.drop_trials([None], "0123abcd"), 0)
+        self.assertFalse(os.path.exists(trial))
 
 
 class LogRecords(Base):

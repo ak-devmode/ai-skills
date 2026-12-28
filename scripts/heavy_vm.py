@@ -162,8 +162,8 @@ def settle(conf, rec):
     if not begun and (now() - when(s["at"])).total_seconds() < STARTING:
         return s
     if all(ended.get(i) for i in begun):                               # else keep the whole reservation: never too little
-        s["minutes"] = sum(int((when(ended[i]) - when(t)).total_seconds() // 60) + 1 for i, t in begun.items())
-        s["at"] = min(begun.values(), default=s["at"])                 # the month it ran in
+        s["at"] = min(begun.values(), key=when, default=s["at"])         # first start to last end: a pause between two machines counts too
+        s["minutes"] = max((int((when(ended[i]) - when(s["at"])).total_seconds() // 60) + 1 for i in begun), default=0)
     s["open"] = False
     return None
 

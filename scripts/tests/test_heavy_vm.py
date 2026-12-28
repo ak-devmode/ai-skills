@@ -292,6 +292,17 @@ class Machine(Case):
             self.assertEqual(vm.spent({}, rec), 60)
 
     @alone
+    def test_a_replaced_machine_never_counts_too_little(self):
+        rec = {"starts": [{"approval": "a", "at": "2026-12-31T23:50:00+00:00", "ends": "2027-01-01T03:50:00+00:00", "minutes": RESERVE, "open": True}]}
+        self.put(self.t + "/aws.json", json.dumps({"activities": [
+            {"Description": f"{what} EC2 instance: {i}", "StartTime": f"{at}:00+00:00", "EndTime": f"{at}:59+00:00"} for what, i, at in (
+                ("Terminating", "i-2", "2027-01-01T01:04"), ("Launching a new", "i-2", "2027-01-01T00:05"),
+                ("Terminating", "i-1", "2026-12-31T23:54"), ("Launching a new", "i-1", "2026-12-31T23:50"))]}))
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(vm, "now", lambda: vm.when("2027-01-02T00:00:00+00:00")):
+            vm.settle({"profile": "testing", "region": "nowhere-1"}, rec)
+            self.assertEqual((vm.spent({}, rec), rec["starts"][0]["minutes"]), (65, 75), "60 of them really used in January")
+
+    @alone
     def test_unknown_use_keeps_the_whole_reservation_and_a_start_that_never_was_costs_nothing(self):
         at = (vm.now() - datetime.timedelta(minutes=30)).isoformat()
         for activities, minutes in (([{"Description": "Launching a new EC2 instance: i-9", "StartTime": vm.now().isoformat()}], RESERVE), ([], 0)):

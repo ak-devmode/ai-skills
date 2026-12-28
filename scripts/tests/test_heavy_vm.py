@@ -1,6 +1,5 @@
 """heavy_vm.py: nothing in AWS without the private config and a person's yes. AWS is a stand-in on PATH."""
 
-import ipaddress
 import json
 import os
 import pty
@@ -24,7 +23,9 @@ profile = "testing"
 region = "nowhere-1"
 machine = "m1.test"
 network = "vpc-test"
-subnets = ["subnet-a", "subnet-b"]
+nat = "nat-test"
+range = "10.9.0.0/27"
+zone = "z1"
 disk_gb = 10
 usd_per_100_hours = 53
 cap_usd_month = 50
@@ -93,7 +94,7 @@ class Setup(unittest.TestCase):
 
     def test_a_bad_setting_is_refused(self):
         for bad in (("cap_usd_month = 50", "cap_usd_month = 0"), ("cap_usd_month = 50\n", ""), ('machine = "m1.test"', 'machine = ""'),
-                    ('network = "vpc-test"\n', ''), ('["subnet-a", "subnet-b"]', '[]')):
+                    ('network = "vpc-test"\n', ''), ('zone = "z1"\n', ''), ('nat = "nat-test"\n', '')):
             self.config(CONF.replace(*bad))
             self.assertEqual((self.in_terminal("yes")[0], self.calls()), (1, []), bad)
 
@@ -113,18 +114,22 @@ class Setup(unittest.TestCase):
         self.assertEqual(call[call.index("--region") + 1], "nowhere-1")
         self.assertIn("Machine=m1.test", call)
         self.assertIn("Network=vpc-test", call)
-        self.assertIn("Subnets=subnet-a,subnet-b", call)
+        self.assertIn("Nat=nat-test", call)
+        self.assertIn("Range=10.9.0.0/27", call)
+        self.assertIn("Zone=z1", call)
         self.assertIn('SshKeys=["ssh-ed25519 AAAAkey"]', call, "the comment names a person and stays behind")
 
 
-    def test_the_machine_reaches_every_public_address_and_no_private_one(self):
+    def test_private_addresses_are_refused_both_ways_before_anything_is_allowed(self):
         with open(os.path.join(os.path.dirname(VM), "heavy-vm.yaml")) as f:
             text = f.read()
+        rules = re.findall(r"RuleNumber: (\d+), Protocol: -1, RuleAction: (\w+), Egress: (\w+), CidrBlock: ([0-9./]+)", text)
+        self.assertEqual(len(rules), text.count("AWS::EC2::NetworkAclEntry"))
+        for way in ("true", "false"):
+            mine = sorted((int(n), what, where) for n, what, w, where in rules if w == way)
+            self.assertEqual([r[1:] for r in mine], [("deny", "10.0.0.0/8"), ("deny", "172.16.0.0/12"), ("deny", "192.168.0.0/16"), ("allow", "0.0.0.0/0")])
         self.assertIn("SecurityGroupIngress: []", text)
-        out = [ipaddress.ip_network(n) for n in re.findall(r"CidrIp: ([0-9./]+)", text)]
-        private = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
-        self.assertFalse([(o, p) for o in out for p in private if o.overlaps(p)])
-        self.assertEqual(list(ipaddress.collapse_addresses(out + private)), [ipaddress.ip_network("0.0.0.0/0")])
+        self.assertIn("AssociatePublicIpAddress: false", text)
 
 
 if __name__ == "__main__":

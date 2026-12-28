@@ -361,12 +361,13 @@ class TestPin(RunnerTest):
         self.assertIn("B=" + self.reviewed, recs["b"]["output_tail"])
         self.assertEqual((recs["a"]["env"]["VERIFY_UNIT"], recs["b"]["env"]["VERIFY_UNIT"]), ("5.1", "5.2"))
 
-    def test_dirty_is_read_not_assumed(self):
-        # a row that changes a tracked file leaves the next row's checkout dirty (review adhoc-06)
-        p = self.go([row("write", "echo changed > f.txt"), row("after", "true")], self.reviewed)
+    def test_a_row_never_sees_what_an_earlier_row_changed(self):
+        p = self.go([row("write", "echo changed > f.txt; touch new"), row("after", "cat f.txt; ls; pwd"), row("same", "pwd")], self.reviewed)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIs(self.pending("write")["dirty"], False)
-        self.assertIs(self.pending("after")["dirty"], True)
+        self.assertEqual(self.pending("after")["output_tail"].split()[:2], ["x", "f.txt"])
+        self.assertIs(self.pending("after")["dirty"], False)
+        self.assertEqual(self.pending("same")["cwd"], self.pending("after")["cwd"], "unchanged: shared")
+        self.assertEqual(self.worktrees(), 1)
 
     def test_retry_line_reruns_the_runner_at_the_pin(self):
         # the run's worktree is gone by the time anyone reads the failure: the next line re-runs
@@ -424,10 +425,11 @@ class TestPin(RunnerTest):
         argv = shlex.split([ln for ln in p.stdout.splitlines() if "next" in ln][0].split("·", 1)[1])
         self.assertEqual(argv[argv.index("--owner") + 1], "5.2")
 
-    def test_dirty_unknown_when_git_cannot_tell(self):
-        # a failing `git status` records dirty null, never "clean" (review r3-04)
-        p = self.go([row("break", 'echo not an index > "$(git rev-parse --git-dir)/index"'), row("a", "true")], None)
-        self.assertIsNone(self.pending("a")["dirty"], p.stdout + p.stderr)
+    def test_a_row_that_breaks_or_moves_its_checkout_leaves_the_next_a_new_one(self):
+        for change in ('echo not an index > "$(git rev-parse --git-dir)/index"', "git checkout -q HEAD~1"):
+            with self.subTest(change=change):
+                p = self.go([row("change", change), row("a", "git rev-parse HEAD")], None)
+                self.assertEqual((self.pending("a")["output_tail"], self.pending("a")["dirty"]), (self.later, False), p.stdout + p.stderr)
 
     def test_provisioning_error_blocks_the_row_not_the_run(self):
         # an OSError making the worktree is a blocked row, never an aborted run (review r2-05)
@@ -649,6 +651,7 @@ class TestQueue(_heavy.Case):
             with self.subTest(exit=flag):
                 r = self.go_([row("deps", "cat ../node_modules/x", timeout="300")], CI_FLAG=flag)["deps"]
                 self.assertEqual((r["result"], want[1] in r["output_tail"]), (want[0], True), r)
+                self.assertEqual((r["rung_reached"], bool(r["machine"]), bool(r["ran_at"])), (4, True, True) if flag == "0" else (0, False, False), r)
         self.assertTrue(all(x.startswith(os.path.realpath(self.box)) for x in self.text(self.t + "/calls").split()))
 
 

@@ -213,7 +213,9 @@ class Pins:
             path, pin, block = self.resolve(repo_path, now_sha, "HEAD", away=away) if now_sha else (repo_path, {}, None)
             return path, {**pin, "sha": None, "source": UNPINNED}, block
         key = (repo_path, want, away)
-        if key not in self.made:
+        path, pin, _ = self.made.get(key) or (None, {}, None)
+        if not pin or pin.get("repo_path") and (git(path, "rev-parse", "HEAD"), git(path, "status", "--porcelain")) != ((0, pin["sha"]), (0, "")):
+            # the first row there, or an earlier row changed its files or commit: a new worktree
             self.made[key] = self._resolve(repo_path, want, source)
         return self.made[key]
 
@@ -315,12 +317,15 @@ def queued(row):
             and not THIS_MACHINE.search(text) and os.path.exists(heavy.CONFIG) and not os.environ.get("HEAVY_JOB"))
 
 
+NOT_READY = ("verify: the folder is not clean", "verify: the install failed")
+
+
 def through_queue(row, cwd, install, head):
     """Run a row with heavy.py: the fields of its record. The job's own record decides, not the exit
     code: a queue failure is never the row's result. The runner reuses a folder of its own per repo, and an
     earlier job's ignored files (dist/, node_modules/) are still in it, so the job removes them first."""
-    prep = """git -C "$(git rev-parse --show-toplevel)" clean -ffdxq || { echo 'verify: the folder is not clean'; exit 126; }\n"""
-    prep += "".join(f"(cd {shlex.quote(d)} && {shlex.join(cmd)}) || {{ echo 'verify: the install failed'; exit 126; }}\n"
+    prep = f"""git -C "$(git rev-parse --show-toplevel)" clean -ffdxq || {{ echo '{NOT_READY[0]}'; exit 126; }}\n"""
+    prep += "".join(f"(cd {shlex.quote(d)} && {shlex.join(cmd)}) || {{ echo '{NOT_READY[1]}'; exit 126; }}\n"
                    for d, cmd in install)
     limit = row["timeout"] + (INSTALL_TIMEOUT if install else 0)
     argv = [sys.executable, os.path.abspath(heavy.__file__)]
@@ -344,6 +349,9 @@ def through_queue(row, cwd, install, head):
     ran = bool(job.get("started"))
     rec = {"machine": job.get("machine") if ran else None, "ran_at": job.get("snap") if ran else None, "job": jid,
            "duration_s": round(job.get("run_s") or 0, 3), "output": out}
+    if job.get("code") == 126 and out.rstrip().endswith(NOT_READY):    # the row's command never started
+        return {**rec, "machine": None, "ran_at": None, "code": None, "result": "inconclusive",
+                "reason": f"not executable: {out.rstrip().splitlines()[-1]}"}
     if ran and job["snap"] != head:
         return {**rec, "code": None, "result": "inconclusive", "reason": f"the queue ran {job['snap'][:10]}, not {head[:10]}"}
     if job.get("state") == "done":

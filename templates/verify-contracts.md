@@ -193,7 +193,8 @@ end of the latest `review` record naming that repo in `artifacts/review-<unit>.j
 with no `--owner` spans units, so heads and ledger bases are resolved per row's unit. Then:
 - the row runs in a detached worktree at the head, never in the checkout (scope 12.4: a checkout
   at the head once ran with its uncommitted edits, so a row could pass on code nobody committed).
-  The worktree is shared by the run's rows at that head (queued rows, §4.3b, have one that no row runs
+  The worktree is shared by the run's rows at that head until one of them changes its files; the next row
+  gets a new one (queued rows, §4.3b, have one that no row runs
   in) and removed after the run (a removal git refuses is a `[WARN]` naming the path); `sha` is the head and `dirty` is read before each row;
 - a class A row runs in place when the checkout is at the head and has no uncommitted change: it
   checks a product env and may need ignored files such as logins. Otherwise it gets the worktree too;
@@ -330,7 +331,7 @@ toward the same cap. The cap stops the loop; it never changes a verdict.
 
 **Uncommitted work is never tested** (scope 12.4; it replaces "accepted, deliberately", Alex
 2026-09-26): rows run on the committed head (§4.3a), so commit before `/verify`. `dirty: true` on a
-record now means that an earlier row of the run changed the worktree. It stays visible; it is not a block.
+record is from before that, or from a class A row's checkout edited during the run; it is not a block.
 
 5.2.1 **Per unit, the gate also blocks when** a repo with a recorded base has commits in
 `base..HEAD` but no `review` record (§6.0) names that repo and covers the unit's first

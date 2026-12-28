@@ -23,14 +23,12 @@
 
 ## 3. What changed for a run
 
-3.1 New step names: `downpick`, and `pick-own` (PR picked as its own commits). The prod prompt lists the latter.
-3.2 An own-commit retry STOPs when the PR's merge of its source branch edited anything outside its conflicts, or gave
-    up the PR's side of one: its commits alone would lose or revive work. Whether the real #101 passes this was not
-    checked (its repo is out of bounds here).
+3.1 New step name: `downpick`.
+3.2 Superseded 2026-12-27 (11.2-r13-01): item 2's own-commit retry was removed; a conflicting `-m 1` pick is a STOP.
 
 ## 4. Residuals
 
-4.1 `promote/SKILL.md` step list lacks `downpick` and `pick-own` (another lane's file).
+4.1 Closed: `promote/SKILL.md` lists `downpick`.
 4.2 A down-pick that truly conflicts still STOPs, naming commit and files. The scope-244 one (#1139 onto develop:
     migration manifest/registry, blueprint seedpin) probably does.
 4.3 One down-pick PR per edge per run: another droppable hotfix landing after that PR opens STOPs "even after

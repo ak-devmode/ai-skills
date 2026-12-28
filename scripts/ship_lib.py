@@ -862,6 +862,14 @@ def boot_epoch():
     return time.clock_gettime(time.CLOCK_REALTIME) - time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
+def report(a, ups):
+    # every read ends here: a fixed port owes its completion record like an nginx upstream (11.2-r5-05)
+    obs = {"flock": True, "upstreams": ups}
+    if a.get("complete"):
+        obs["complete"], obs["complete_err"] = read_complete(a["complete"]["name"], a["complete"].get("region"))
+    print(json.dumps(obs))
+
+
 def main(a):
     health = a["health"]  # one probe for every upstream, or {upstream: "grpc" | "/path"} (11.1-r3-08)
     ver = a.get("version")  # version_from health: the JSON field naming the served commit (11.2 item 3)
@@ -875,8 +883,7 @@ def main(a):
             u["images"] = images_on(sh("docker ps --format '{{.Image}}|{{.Ports}}'").splitlines(), port)
             u["healthy"] = probe(port, health)
         ups.append(u)
-        print(json.dumps({"flock": True, "upstreams": ups}))
-        return
+        return report(a, ups)
     btime = boot_epoch()
     hz = os.sysconf("SC_CLK_TCK")
     pid = read(a["pidfile"]).strip()
@@ -918,10 +925,7 @@ def main(a):
         else:
             u["images"], u["healthy"] = images_on(ps, port), probe(port, how)
         ups.append(u)
-    obs = {"flock": True, "upstreams": ups}
-    if a.get("complete"):
-        obs["complete"], obs["complete_err"] = read_complete(a["complete"]["name"], a["complete"].get("region"))
-    print(json.dumps(obs))
+    report(a, ups)
 
 
 if __name__ == "__main__":
@@ -1243,11 +1247,15 @@ class GitHub:
         rc, out, _ = self.gh("run", "view", str(run_id), "-R", slug, "--log-failed")
         return out[-20000:] if rc == 0 else ""
 
-    def rerun(self, slug, run_id):
+    def run_attempt(self, slug, run_id):
+        """Which attempt a workflow run is on, from 1; unreadable is a STOP, never "no reruns yet"."""
         rc, out, err = self.gh("run", "view", str(run_id), "-R", slug, "--json", "attempt", "--jq", ".attempt")
-        if rc:
-            raise Stop(f"gh run view {slug} {run_id}: {clip(err, 200)}")
-        key, attempt = (slug, run_id), out.strip()
+        if rc or not out.strip().isdigit():
+            raise Stop(f"gh run view {slug} {run_id}: {clip(err or f'no attempt number in {out!r}', 200)}")
+        return int(out)
+
+    def rerun(self, slug, run_id):
+        key, attempt = (slug, run_id), self.run_attempt(slug, run_id)
         if self.lost_reruns.pop(key, attempt) != attempt:
             return  # the lost rerun landed: GitHub is already on a newer attempt
         try:
@@ -1276,7 +1284,10 @@ class GitHub:
         goes only into gh's env and is scrubbed from any error returned."""
         key = (slug, n, sha)
         if key in self.unsure:  # an earlier post's answer was lost: did it land?
-            rc, out, err = self.gh(*app_lib.approvals_args(slug, n, sha))
+            try:
+                rc, out, err = self.gh(*app_lib.approvals_args(slug, n, sha, app_lib.bot_login(token=token)))
+            except app_lib.AppError as e:
+                raise Stop(f"{e}; an approval of {slug}#{n} was lost and cannot be read back")
             if rc:
                 raise Stop(f"reviews of {slug}#{n} unreadable after a lost approval: {clip(err, 200)}")
             if out.strip():

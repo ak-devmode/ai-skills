@@ -13,6 +13,7 @@ import io
 import json
 import re
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -24,6 +25,18 @@ dm = load("driver-merge.py")
 dm.UNKNOWN_SLEEP = 0
 dm.rules_lib.RETRY_DELAYS = (0, 0, 0)  # transport retries, without the wait
 LOST = "Post https://api.github.com/graphql: read tcp: connection reset by peer"
+
+
+def review(rid, login, sha, state="APPROVED"):
+    return {"id": rid, "state": state, "commit_id": sha, "user": {"login": login, "type": "Bot"}}
+
+
+def jq(expr, doc):
+    """The real jq, as `gh --jq` runs it: the filter itself is what these tests are about. No jq
+    installed skips the test, named, rather than failing on FileNotFoundError (CLAUDE.md §6)."""
+    if not shutil.which("jq"):
+        raise unittest.SkipTest("jq not installed: the gh --jq approval filter needs the real jq")
+    return subprocess.run(["jq", "-r", expr], input=json.dumps(doc), capture_output=True, text=True, check=True).stdout
 
 
 def git(repo, *args):
@@ -340,6 +353,13 @@ CASES = [
 # Who acts on a refusal (Alex 69): name, scenario, route on the `next:` line.
 RED = [dict(GREEN[0], conclusion="FAILURE")]
 RUNNING = [dict(GREEN[0], status="IN_PROGRESS", conclusion=None)]
+APP_THREADS = {"state": "BLOCKED", "app": "installed"}
+THREAD_BASES = [
+    ("classic", {"classic": {"required_conversation_resolution": {"enabled": True}}}),
+    ("ruleset", {"rulesets": (0, [{"type": "pull_request", "parameters": dict(
+        RULE_REVIEW["parameters"], required_review_thread_resolution=True)}])}),
+    ("ruleset not modelled", {"rulesets": (0, [{"type": "pull_request", "parameters": dict(
+        RULE_REVIEW["parameters"], required_review_thread_resolution=True, new_key=1)}])})]
 ROUTES = [
     ("red check", {"checks": RED, "state": "UNSTABLE"}, "ship"),
     ("red and pending", {"checks": RED + [dict(RUNNING[0], name="e2e")]}, "ship"),
@@ -350,6 +370,12 @@ ROUTES = [
     ("unresolved review thread", {"state": "BLOCKED", "review": "APPROVED", "threads": [True, False]}, "ship"),
     ("blocked, threads resolved", {"state": "BLOCKED", "review": "APPROVED", "threads": [True]}, "alex"),
     ("blocked, threads unreadable", {"state": "BLOCKED", "review": "APPROVED"}, "alex"),
+    ("unresolved review thread, first read lost", {"state": "BLOCKED", "review": "APPROVED", "threads": [False],
+                                                   "flaky": {"read": True}}, "ship"),  # 11.2-r5-10
+    # 11.2-r5-09: a missing approval does not hide an open thread the base wants resolved
+    *[(f"approval missing, thread open, {why}", dict(APP_THREADS, threads=[True, False], **base), "ship")
+      for why, base in THREAD_BASES],
+    *[(f"approval missing, threads unreadable, {why}", dict(APP_THREADS, **base), "alex") for why, base in THREAD_BASES],
     ("pending", {"checks": RUNNING}, "wait"),
     ("mergeability unknown", {"state": "UNKNOWN"}, "wait"),
     ("fixes past the review", {"after_review": "app/fix.go"}, "review"),
@@ -536,7 +562,10 @@ class DriverMergeTest(unittest.TestCase):
                     seen.add(args)
                     return 1, "", LOST
                 if args[-1:] and any(str(x).endswith("/reviews") for x in args):
-                    return 0, "91\n" if "approve" in landed else "", ""
+                    if plan.get("reviews_err"):
+                        return 1, "", plan["reviews_err"]
+                    mine = [review(91, "promote-reviewer[bot]", self.head)] if "approve" in landed else []
+                    return 0, jq(args[args.index("--jq") + 1], plan.get("reviews", lambda h: [])(self.head) + mine), ""
                 rc, out, err = gh(*args)
                 if "state,mergeCommit,headRefOid" in args and "merge" in plan and "merge" not in landed:
                     out = json.dumps(dict(json.loads(out), state="OPEN", mergeCommit=None))
@@ -552,6 +581,7 @@ class DriverMergeTest(unittest.TestCase):
 
     def run_case(self, cmd, o):
         repo, scope, base, head = self.build(o)
+        self.head = head
         calls = []
         env = {k: v for k, v in os.environ.items() if k != "DECISION_QUEUE_URL" and not k.startswith("HERDR_")}
         env["CLAUDE_CODE_SESSION_ID"] = "test-session"
@@ -585,7 +615,7 @@ class DriverMergeTest(unittest.TestCase):
             return 0, "{}", ""
         fake = self.fake_gh(o, base, head, calls, repo)
         if "flaky" in o:
-            net = self.flaky({k: v if isinstance(v, bool) else list(v) for k, v in o["flaky"].items()},
+            net = self.flaky({k: list(v) if isinstance(v, list) else v for k, v in o["flaky"].items()},
                              lambda *a: (app_gh if a[0] == "AS" else fake)(*a))
         else:
             net = lambda *a: (app_gh if a[0] == "AS" else fake)(*a)
@@ -852,6 +882,46 @@ class DriverMergeTest(unittest.TestCase):
                 a, b = list(answers), list(landed)
                 self.assertEqual(dm.rules_lib.reobserving(lambda: a.pop(0), lambda: b.pop(0)), want)
                 self.assertEqual((a, b), ([], []))
+
+    def test_only_the_apps_own_approval_counts_as_landed(self):  # 11.2-r5-06
+        """The App's approval was lost before GitHub: an approval by another bot, or the App's of
+        another commit, or its dismissed one, must not stand in for it."""
+        for name, reviews in (("another bot", lambda h: [review(5, "dependabot[bot]", h)]),
+                              ("another commit", lambda h: [review(5, "promote-reviewer[bot]", "d" * 40)]),
+                              ("dismissed", lambda h: [review(5, "promote-reviewer[bot]", h, "DISMISSED")])):
+            with self.subTest(name):
+                rc, out, calls, _, _ = self.run_case("merge", {
+                    "state": "BLOCKED", "app": "installed", "flaky": {"approve": ["lost", "ok"], "reviews": reviews}})
+                self.assertEqual(rc, 0, out)
+                self.assertEqual(sum(c[0] == "AS" and "-X" in c for c in calls), 1, "the App's approval was never posted")
+
+    def test_lost_approval_with_unreadable_reviews_refuses_with_the_reason(self):
+        rc, out, calls, _, _ = self.run_case("merge", {"state": "BLOCKED", "app": "installed",
+                                                       "flaky": {"approve": ["lost"], "reviews_err": "HTTP 403: no scope"}})
+        self.assertEqual(rc, 1, out)
+        self.assertIn("its reviews unreadable (HTTP 403: no scope)", out)
+        self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
+
+    def test_app_without_a_slug_approves_nothing(self):
+        with mock.patch.object(dm.app_lib, "load_meta", lambda d: {"app_id": 1}):
+            rc, out, calls, _, _ = self.run_case("merge", {"state": "BLOCKED", "app": "installed"})
+        self.assertEqual(rc, 1, out)
+        self.assertIn("no `slug`", out)
+        self.assertEqual([c for c in calls if c[0] == "AS" or c[:2] == ("pr", "merge")], [])
+
+    def test_threads_are_read_in_every_blocked_review_state(self):  # 11.2-r5-09, -10
+        for o, says in (({"review": "APPROVED"}, "review threads unreadable (HTTP 502)"),
+                        (dict(THREAD_BASES[0][1], app="installed"), "review threads unreadable (HTTP 502)"),
+                        ({"app": "installed", "threads": [False]}, "1 unresolved review thread(s)")):
+            with self.subTest(o):
+                _, out, calls, _, _ = self.run_case("check", dict(o, state="BLOCKED"))
+                self.assertTrue([c for c in calls if c[:2] == ("api", "graphql")])
+                self.assertIn(says, out)
+
+    def test_an_open_thread_the_base_does_not_require_resolved_still_merges(self):
+        for o in ({"app": "installed"}, {"app": "not-installed"}):
+            with self.subTest(o):
+                self.assertEqual(self.run_case("merge", dict(o, state="BLOCKED", threads=[False]))[0], 0)
 
     def test_a_lasting_outage_still_refuses(self):
         rc, out, calls, packets, events = self.run_case("merge", {"flaky": {"merge": ["lost"]}})

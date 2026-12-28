@@ -29,8 +29,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.2 Tasks 2.1 to 2.6 and 2.R done; `heavy` merged and in use since 2026-12-27
-**Next action:** 12.3 Task 3.1: Alex runs `bash ~/cc/heavy-aws-setup.sh` again, now for the right account; then 3.2. After 12.3 comes 12.4, then 12.2's measuring (Task 2.7) and 2.V
-**Open blockers:** 12.3 Task 3.1 (Alex)
+**Next action:** 12.3 Task 3.3 (start, status, stop and hours in `heavy_vm.py`). After 12.3 comes 12.4, then 12.2's measuring (Task 2.7) and 2.V
+**Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
 ---
@@ -295,9 +295,9 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 ## Plan 12.3: AWS on demand
 
 ### Resume Context (Plan 12.3)
-**Last action:** Task 3.1's setup moved to the account and network Alex named (2026-12-28); not run there yet
-**Next action:** Alex runs `bash ~/cc/heavy-aws-setup.sh` and `bash ~/cc/heavy-aws-setup-kalpa.sh` (simplifies the first account's dormant setup; blocks nothing); then Task 3.2 (Alex said yes to starting its machine, in the right account only)
-**Open blockers:** Task 3.1 (Alex); starting a machine needs Alex's yes each time
+**Last action:** Tasks 3.1 and 3.2 done (2026-12-28)
+**Next action:** Task 3.3
+**Open blockers:** none; starting a machine needs Alex's yes each time
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-aws (code) · ~/Projects/dev-workbench.worktrees/heavy-aws (settings), both on
   `feature/12-heavy-aws`
 
@@ -336,6 +336,14 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - Then trimmed to one deny rule instead of six (`c0fbdd0`), at Alex's word; checked the same way.
 - The first account's stack is not removed after all. Its settings are a second file, `heavy-kalpa.toml` (`db59640`), that `heavy` never reads;
   `~/cc/heavy-aws-setup-kalpa.sh` applies them. Hamzah's use of it needs their public key and a check of their AWS login.
+
+#### Task 3.1: One-time setup ✅ DONE
+- Alex ran both setups on 2026-12-28; read back from AWS: right networks, routes and rules, one daily end each, no machine.
+
+#### Task 3.2: Prove the two unproven parts ✅ DONE
+- **Files created:** artifacts/aws-live-run.md. Both hold. A frozen machine was gone 4 min 56 s after its arranged end; in nine races of four
+  writers exactly one won. Nothing was left behind.
+- Alex's "instance down" alert fired during the test; Alex is turning it off for this machine.
 
 ### Task Detail
 - **3.2** uses the configured machine type, not a small one: the group has one launch setting, and changing it would need Alex twice.

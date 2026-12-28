@@ -29,7 +29,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.4 done and merged 2026-12-28 (#74): /verify tests a clean copy and uses `heavy` for long checks
-**Next action:** `/verify 12.2`, then closeout
+**Next action:** Alex decides on the warning fix (branch `fix/12-heavy-named-secrets`), then the second `/verify 12.2` and closeout
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
@@ -171,7 +171,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.2)
 **Last action:** Tasks 2.1 to 2.7 and 2.R done; the global CLAUDE.md now tells every session about `heavy` (2026-12-28)
-**Next action:** `/verify 12.2`, ranges ai-skills 11459e8..baa3591 and dev-workbench 30b8aad..b22fd3e; then mark Done and closeout
+**Next action:** Alex answers on review finding 12.2-r8-01 and the merge; then `/verify 12.2` run 2 of 2 with the fix commits in range, mark Done, closeout
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`); both clean and merged,
   kept for fixes the measuring turns up
@@ -305,6 +305,15 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - **Files modified:** dev-workbench config/claude-code/CLAUDE.md (`2246f6b`, on `main`; live on the Mac and homelab2026). 8 lines that restate `/plan` §6.3.1; not sent through `/review`.
 - Alex: AWS is the fallback when the others are queued. The section says so, and that starting it needs a yes. Once it is on, jobs that find the queue full go there by themselves.
 - Not measured: whether use rises after this.
+
+#### Task 2.V: Verify ⏸️ WAITING_HUMAN (run 1 of 2: 9 pass, 3 fail)
+- Run `12.2-20261228T114558-ba55`, codex judge. Two causes: an ignored secret-looking file that no tracked file names was left behind without a word
+  (design.md §4 says always named), and the cancel test did not force "while starting" and "while finishing" (design.md §8).
+- Fixed on branch `fix/12-heavy-named-secrets`, not pushed: `595369d`, `f395ce7`. **Files modified:** scripts/heavy.py, scripts/tests/test_heavy.py.
+  The new checks fail on the old warning code, on a start that ignores a cancel, and on a finish that lets a late cancel win.
+- On homelab at `f395ce7`: test_heavy 36 and test_heavy_services 14 pass. At `595369d`: test_heavy_vm and test_port_driver pass.
+- Review r7 SHIP, 1 finding (fixed); r8 DO NOT SHIP, 1 should-fix that reopens it: files in an ignored `credentials/` folder are not named, because the
+  shared rule for "looks secret" knows only `secrets/` as a folder. Round 3 and cascade stops both fired; open until Alex answers.
 
 ## Plan 12.3: AWS on demand
 

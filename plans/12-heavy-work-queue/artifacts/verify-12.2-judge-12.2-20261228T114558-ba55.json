@@ -1,0 +1,104 @@
+{
+  "verdicts": [
+    {
+      "check_id": "p2-names-resolve",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "Pinned runner resolved all four identifiers. The revision diff declares the new HEAVY variables and supports the reported result."
+    },
+    {
+      "check_id": "p2-scope-deliverables",
+      "verdict": "fail",
+      "rung_reached": 4,
+      "reason": "The named-left-behind-files contract is incomplete: an ignored secret-looking file can be omitted without any warning. A controlled probe of the pinned left_behind function reproduced this."
+    },
+    {
+      "check_id": "p2-no-overbuild",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "The shared snapshot library, runner isolation classes, queue and Docker relay serve explicit scope requirements. No unnecessary abstraction found in the revision range."
+    },
+    {
+      "check_id": "p2-rejections-justified",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "The three rejections align with recorded decisions about folder reuse, dependency caches and the accepted macOS leader-kill limitation. Inspected the referenced fixes and subsequent corrections."
+    },
+    {
+      "check_id": "heavy-tests",
+      "verdict": "fail",
+      "rung_reached": 4,
+      "reason": "The pinned runner genuinely ran 36 passing tests, but its file-warning test leaves .env unignored. It misses the reproduced case where an ignored secret-looking file is silently omitted."
+    },
+    {
+      "check_id": "port-still-works",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "The pinned runner ran all 20 port-driver tests successfully. The diff confirms port-driver imports the extracted snapshot and transfer implementation."
+    },
+    {
+      "check_id": "heavy-told",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "plan/SKILL.md §6.3.1 owns the rule; concurrency, review and herdr reference it. The concurrency brief carries the required lane instruction."
+    },
+    {
+      "check_id": "heavy-week-1",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "Recomputed local transcript measurements: 7.32 hours direct versus 17.39 hours in the baseline. Raw queue logs corroborate 123 homelab jobs plus five local jobs, waits and failures. Progress records approval of the shortened 30-hour window."
+    },
+    {
+      "check_id": "heavy-db-tests",
+      "verdict": "pass",
+      "rung_reached": 4,
+      "reason": "The pinned Linux runner executed all 14 tests without skips. Tests exercise real PostgreSQL and RabbitMQ access, isolation, cleanup, cancellation and memory limits."
+    },
+    {
+      "check_id": "database-trial",
+      "verdict": "pass",
+      "rung_reached": 3,
+      "reason": "Raw t2 suite logs show 207 and 73 passing packages. Queue records for 4ec9b1b0 and 878798b2 show exit 0 with both services; timestamps and durations establish overlapping execution."
+    },
+    {
+      "check_id": "slots-measured",
+      "verdict": "pass",
+      "rung_reached": 2,
+      "reason": "Inspected slots.sh, both configurations, suite logs and samples. They corroborate real three-slot and four-slot trials taking 246 and 234 seconds. The report discloses the flaky test and later CPU-limit change."
+    },
+    {
+      "check_id": "p2-failures-tested",
+      "verdict": "fail",
+      "rung_reached": 2,
+      "reason": "The cancellation test does not force the starting and finishing interleavings required by design.md §8; its attempted starting case may simply finish normally."
+    }
+  ],
+  "findings": [
+    {
+      "check_id": "p2-scope-deliverables",
+      "lens": "conformance",
+      "severity": "medium",
+      "where": "scripts/heavy.py:959; scripts/snapshot_lib.py:43",
+      "text": "secrets_in excludes ignored files. left_behind reports those files only when a tracked file mentions their basename, so an ignored .env with no tracked reference disappears silently. This contradicts the secret-looking-files warning contract. A probe loading the pinned function with controlled Git responses returned [] and failed the warning assertion."
+    },
+    {
+      "check_id": "heavy-tests",
+      "lens": "evidence",
+      "severity": "medium",
+      "where": "scripts/tests/test_heavy.py:44; scripts/tests/_heavy.py:81",
+      "text": "The warning test creates .env under ignore rules containing only junk/ and *.local. It therefore tests an unignored secret, leaving the ignored-secret warning defect undetected despite the runner's successful exit."
+    },
+    {
+      "check_id": "p2-failures-tested",
+      "lens": "test-plan",
+      "severity": "medium",
+      "where": "scripts/tests/test_heavy.py:205; artifacts/design.md §8",
+      "text": "The cancellation test waits only for a job record before writing cancel, without establishing the starting state, and accepts either stopped or done. Its later cancel happens after completion, rather than during finishing. Add barriers that force both interleavings and verify cleanup and exactly-once slot release."
+    }
+  ],
+  "nit_checks": [],
+  "lever_candidates": [],
+  "feature_map": "n/a",
+  "judge": "codex gpt-6.1-sol",
+  "run_id": "12.2-20261228T114558-ba55"
+}

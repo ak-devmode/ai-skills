@@ -262,3 +262,4 @@ Resumed/restarted phases append a SECOND block:
 ### 2026-12-28, Phase 2 measuring
 - §2 Files Changed: dev-workbench · doc · config/claude-code/CLAUDE.md (`2246f6b`): the `heavy` rule for every session
 - §2 Files Changed: ai-skills · doc · plans/12-heavy-work-queue/artifacts/heavy-week-1.md
+- §2 Files Changed: ai-skills · code · scripts/heavy.py; test · scripts/tests/test_heavy.py (`595369d`, `f395ce7`, branch `fix/12-heavy-named-secrets`)

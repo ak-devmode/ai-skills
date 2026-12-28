@@ -49,11 +49,13 @@ class Run(Case):
         self.assertIn(".env (looks secret)", err)
         self.assertIn("conf.local (ignored", err)
         self.assertNotIn("quiet.local", err)
-        self.put(".gitignore", "junk/\n*.local\n.env\nsecrets/\n"), self.put("secrets/k", "x")      # ignored, and no tracked file names them
+        self.put(".gitignore", "junk/\n*.local\n.env\nnode_modules/\n")                  # ignored, and no tracked file names them
+        self.put("junk/deep/key.pem", "x"), self.put("node_modules/p/test.pem", "x")
         _, out, err = self.run_("--", "ls -a")
         self.assertNotIn(".env", out)
         self.assertIn(".env (looks secret)", err)
-        self.assertIn("secrets/ (looks secret)", err)
+        self.assertIn("junk/deep/key.pem (looks secret)", err)
+        self.assertNotIn("node_modules", err)
 
     def test_bring_and_history(self):
         code, out, err = self.run_("--bring", "out", "--bring", "nope", "--", "git log --oneline | wc -l; mkdir -p out/d; echo r > out/d/f")

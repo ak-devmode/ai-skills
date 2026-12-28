@@ -539,7 +539,7 @@ its evidence. Its `finish-conditions.md` header then names a home, relative to t
   commit message or a PR. The lever items (§4.9) and `/closeout`'s failed-check items go only to the
   project's one private TO-DO, `<parent of the home>/TO-DO.md` (`verify-evidence/ai-skills/TO-DO.md`
   above), which all its scopes share so second sightings count; the public `TO-DO.md` gets nothing, and
-  sightings are never matched across the two files.
+  sightings are never matched across the two files. `lever-candidates.py` writes both kinds of item.
 - **Fail closed.** A home outside any git repo, in a public repo, in a repo whose `origin` cannot be
   read or parsed, not a plain relative path, or
   declared twice is a `[BLOCK]` with exit 3 from every script that reads or writes evidence, never a

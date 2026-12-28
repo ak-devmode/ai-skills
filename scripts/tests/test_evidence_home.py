@@ -257,6 +257,15 @@ class TestLeverText(Base):
         self.assertIn("Sighting: pub/9-x", private)
         self.assertIn("Sighting: pub/10-y", private)
 
+    def test_a_failed_check_goes_to_the_private_todo(self):
+        self.verify()  # no lever named: the failed check alone
+        before = read(self.todo)
+        p = self.lc("--failed", "live", "9.1", "SECRET-REASON")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("## pub/9-x\n\n- [ ] verify failed: live (9.1) — SECRET-REASON\n", read(self.private))
+        self.assertNotIn("## Lever candidates", read(self.private))
+        self.assertEqual(read(self.todo), before)
+
     def test_an_unwritable_todo_is_a_diagnosed_error(self):
         self.verify([self.LEVER])
         with open(self.private, "w") as fh:
@@ -323,9 +332,8 @@ class TestRealDestination(Base):
                 self.assert_refused(self.sh(JUDGE, *args), why)
 
     def test_log_path_refuses_what_closeout_writes_by_hand(self):
-        for name in ("TO-DO.md", "feature-map-handoff-9.1.md"):
-            for why, _ in self.each_target(name):
-                self.assert_refused(self.log_path(), why)
+        for why, _ in self.each_target("feature-map-handoff-9.1.md"):
+            self.assert_refused(self.log_path(), why)
 
     def test_judge_prompt_and_retry(self):
         log, rid, _ = self.verify()
@@ -504,9 +512,10 @@ class TestConcurrentWriters(Base):
                 self.write_table(PRIVATE_ROWS if evidence else OWN_ROWS, *evidence)
                 self.verify([dict(TestLeverText.LEVER, check_id="live" if evidence else "own")])
                 todo = os.path.join(self.projects, "pub", "plans", "TO-DO.md")
+                failed = ("--failed", "live", "9.1", "why")
                 code, err = self.blocked_until_released(
                     os.path.join(os.path.dirname(self.home), "TO-DO.md") if evidence else todo,
-                    ("lever-candidates.py", "--scope", self.scope, "--todo", todo))
+                    ("lever-candidates.py", "--scope", self.scope, "--todo", todo, *failed))
                 self.assertEqual(code, 0, err)
 
 

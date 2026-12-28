@@ -17,9 +17,13 @@ A scope with a declared evidence home (§7.4) gets its items in the project's pr
 its homes, instead: gap, lever and lever_id are evidence text. --todo is then neither read nor written. Each read-apply-write holds
 the file's lock, so two closeouts never drop each other's items.
 
-Usage:  lever-candidates.py --scope DIR --todo FILE [--dry-run]
+/closeout's failed checks (closeout §5.6.3) go through the same write, never a hand edit: each --failed
+is one item, `- [ ] verify failed: <check_id> (<unit>) — <reason>`, under `## <docs repo>/<scope>`.
+A check and unit with an open item there is a no-op, whatever its reason says.
+
+Usage:  lever-candidates.py --scope DIR --todo FILE [--failed CHECK_ID UNIT REASON]... [--dry-run]
 Output: `private items: <file>` for a declared home, one line per candidate (`new` · `sighting` ·
-        `already recorded`), then
+        `already recorded`) and per --failed (`failed check` · `already recorded`), then
         `SECOND SIGHTING: <lever_id> — build the lever now` for each item that just flipped.
 Exit:   0 written (or nothing to write) · 2 usage · 3 malformed input / write did not land
 """
@@ -104,8 +108,8 @@ def parse_items(lines, start, end):
     return items
 
 
-def section(lines):
-    at = next((i for i, l in enumerate(lines) if l.strip() == HEAD), None)
+def section(lines, head=HEAD):
+    at = next((i for i, l in enumerate(lines) if l.strip() == head), None)
     if at is None:
         return None, None
     end = next((i for i in range(at + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
@@ -145,18 +149,41 @@ def apply(text, cands, label, today):
     return "\n".join(lines) + "\n", report, flipped
 
 
+def apply_failed(text, failed, label):
+    lines, report = text.splitlines(), []
+    for cid, unit, reason in failed:
+        head = f"## {label}"
+        if section(lines, head)[0] is None:
+            lines += ["", head, ""]
+        at, end = section(lines, head)
+        item = f"- [ ] verify failed: {cid} ({unit}) — "
+        if any(l.startswith(item) for l in lines[at + 1:end]):
+            report.append(f"already recorded  {cid} ({unit})")
+            continue
+        while end > at + 1 and not lines[end - 1].strip():
+            end -= 1
+        lines[end:end] = ([""] if end == at + 1 else []) + [item + reason]
+        report.append(f"failed check      {cid} ({unit})")
+    return "\n".join(lines) + "\n", report
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description="Record lever candidates in TO-DO.md (verify-contracts.md §4.9).")
     ap.add_argument("--scope", required=True)
     ap.add_argument("--todo", required=True)
+    ap.add_argument("--failed", nargs=3, action="append", default=[], metavar=("CHECK_ID", "UNIT", "REASON"))
     ap.add_argument("--dry-run", action="store_true")
     try:
         a = ap.parse_args(argv)
     except SystemExit as exc:
         return vl.EXIT_USAGE if exc.code else vl.EXIT_PASS
+    a.failed = [[" ".join(x.split()) for x in f] for f in a.failed]  # one item is one line
+    if not all(all(f) for f in a.failed):
+        print("--failed needs a check_id, a unit and a reason, none empty", file=sys.stderr)
+        return vl.EXIT_USAGE
     try:
         cands = collect(a.scope)
-        private = vl.private_todo(a.scope) if cands else None
+        private = vl.private_todo(a.scope) if cands or a.failed else None
         if private:
             a.todo = private
             print(f"private items: {a.todo}")
@@ -165,6 +192,7 @@ def main(argv):
         return vl.EXIT_EVAL
     if not cands:
         print("lever candidates: none (no inconclusive or unreachable check, no judge-named lever)")
+    if not cands and not a.failed:
         return vl.EXIT_PASS
     try:
         with contextlib.nullcontext() if a.dry_run else vl.locked(a.todo):
@@ -174,7 +202,7 @@ def main(argv):
                     a.scope, "environment", "re-run", f"{vl.CONTRACT} §7.4"))
             return record(a, cands)
     except (OSError, UnicodeError) as exc:
-        print(vl.message("ERROR", "lever-candidate write did not land", "a readable, writable file", str(exc), a.todo,
+        print(vl.message("ERROR", "TO-DO.md write did not land", "a readable, writable file", str(exc), a.todo,
                          "environment", "fix the cause, then re-run", f"{vl.CONTRACT} §4.9"), file=sys.stderr)
         return vl.EXIT_EVAL
     except vl.ContractError as exc:
@@ -189,7 +217,10 @@ def record(a, cands):
         with open(a.todo, encoding="utf-8") as fh:
             text = fh.read()
     label = scope_label(a.scope)
-    out, report, flipped = apply(text, cands, label, datetime.date.today().isoformat())
+    out, report, flipped = apply(text, cands, label, datetime.date.today().isoformat()) if cands else (text, [], [])
+    if a.failed:
+        out, more = apply_failed(out, a.failed, label)
+        report += more
     print("\n".join(report))
     for lid in flipped:
         print(f"SECOND SIGHTING: {lid} — build the lever now")
@@ -204,7 +235,7 @@ def record(a, cands):
     items = parse_items(back, at + 1, end) if at is not None else {}
     missing = [c["lever_id"] for c in cands if (label, c["run_id"]) not in items.get(c["lever_id"], {}).get("sightings", [])]
     if missing or got != out:
-        print(vl.message("ERROR", "lever-candidate write did not land", "every candidate's sighting in the file",
+        print(vl.message("ERROR", "TO-DO.md write did not land", "every item in the file",
                          f"missing: {', '.join(missing)}" if missing else "different content on read-back", a.todo, "tooling",
                          "check nothing else is writing TO-DO.md, then re-run", f"{vl.CONTRACT} §4.9"),
               file=sys.stderr)

@@ -622,8 +622,7 @@ def cmd_finalize(a):
 
 
 def cmd_log_path(a):
-    # /closeout writes the other two by hand after this call, so they are refused here
-    vl.private_todo(a.scope, a.projects)
+    # /closeout writes the handoff by hand after this call, so it is refused here
     vl.evidence_file(a.scope, f"feature-map-handoff-{a.unit}.md", a.projects)
     log = f"verify-{a.unit}.jsonl"
     vl.evidence_file(a.scope, log, a.projects)

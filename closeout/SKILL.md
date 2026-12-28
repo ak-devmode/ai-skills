@@ -204,7 +204,7 @@ verdict lives in `finish-conditions.md` and `artifacts/verify-*.jsonl`
 
 **With a declared home, no evidence text goes into a public file** — not the scope folder, the
 public `TO-DO.md`, the index row, or a proposed commit message. The directory (`$SCOPE/artifacts` without a
-declared home) is resolved, never built by hand. `log-path` also refuses a private `TO-DO.md` or handoff file
+declared home) is resolved, never built by hand. `log-path` also refuses a handoff file
 that links out of the private repo, so run it for each unit before writing; a non-zero exit is a stop:
 ```bash
 LOG=$(~/Projects/ai-skills/scripts/verify-run.py log-path --scope "$SCOPE" --unit <unit>) && HOME_DIR=$(dirname "$LOG")
@@ -231,10 +231,12 @@ answer. The verdict of record is the one that exists.
 - **The scope still archives** (§13.0). The index row's status is `✅ Done ({date})`
   followed by the `marker:` that `--all` printed (`⚠ verify failed <ids>`, plus any
   `⚠ judge:` marker).
-- Each failed check goes to `TO-DO.md` under the scope's section, as
-  `- [ ] verify failed: <check_id> (<unit>) — <reason from the report>`, verified
-  against the trunk first like every residual (§13.0a). With a declared home the item
-  goes to the project's private `$(dirname "$HOME_DIR")/TO-DO.md` instead, and nothing to the public one.
+- Each failed check, verified against the trunk first like every residual (§13.0a), goes to
+  `TO-DO.md` (with a declared home, the project's private one) through the script, never a hand
+  edit, whether the scope is public or private; one `--failed` per check, reason from the report:
+  ```bash
+  $S/lever-candidates.py --scope "$SCOPE" --todo "$PLANS_DIR/TO-DO.md" --failed '<check_id>' '<unit>' '<reason>'
+  ```
 Exit 3 means the gate could not evaluate. Report it in the header and treat it as failed.
 
 5.6.4 **Lever candidates** — every scope, pass or fail:

@@ -54,8 +54,8 @@ class Levers(unittest.TestCase):
         run("verify-run.py", "finalize", "--log", log, "--run-id", rid, "--judge", "none t", env=self.env)
         return rid
 
-    def lc(self, sc):
-        return run("lever-candidates.py", "--scope", sc, "--todo", self.todo, env=self.env)
+    def lc(self, sc, *extra):
+        return run("lever-candidates.py", "--scope", sc, "--todo", self.todo, *extra, env=self.env)
 
     def text(self):
         with open(self.todo) as fh:
@@ -71,6 +71,22 @@ class Levers(unittest.TestCase):
         self.assertIn("Touches: svc · p1-env-up", t)
         self.assertIn("- [ ] unrelated item", t)
         self.assertNotIn("BUILD NOW", t)
+
+    def test_failed_checks_are_items_under_the_scopes_section_once(self):
+        sc = self.scope("1-a", "1.1")
+        failed = ("--failed", "p1-x", "1.1", "exit 1\n  twice", "--failed", "p1-y", "1.2", "rung 2 of 4")
+        p = self.lc(sc, *failed)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        t = self.text()
+        self.assertIn("## docs/1-a\n\n- [ ] verify failed: p1-x (1.1) — exit 1 twice\n"
+                      "- [ ] verify failed: p1-y (1.2) — rung 2 of 4\n", t)
+        self.assertIn("env-up-verified-unreachable", t)  # the lever, in the same write
+        self.assertIn("- [ ] unrelated item", t)
+        self.lc(sc, *failed)
+        self.lc(sc, "--failed", "p1-x", "1.1", "worded differently")
+        self.assertEqual(self.text(), t)
+        self.assertEqual(self.lc(sc, "--failed", "p1-z", "1.1", " ").returncode, 2)
+        self.assertEqual(self.text(), t)
 
     def test_rerunning_closeout_changes_nothing(self):
         sc = self.scope("1-a", "1.1")

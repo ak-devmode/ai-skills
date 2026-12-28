@@ -15,8 +15,10 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
-from _helpers import load, run
+import _heavy
+from _helpers import load, run, script
 
 HEADER = ("| check_id | deliverable | owner | class | check | repo | dir | env | timeout | rung "
           "| unreachable_ok | evidence |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n")
@@ -125,9 +127,9 @@ class TestRun(RunnerTest):
         p = self.env.run([row("ctx", "pwd; echo FOO=$FOO; git rev-parse HEAD", env="FOO=bar")])
         self.assertEqual(p.returncode, 0, p.stderr)
         rec = self.pending("ctx")
-        want_cwd = os.path.realpath(os.path.join(self.env.projects, "svc", "sub"))
-        self.assertEqual(os.path.realpath(rec["cwd"]), want_cwd)
-        self.assertEqual(os.path.realpath(rec["output_tail"].splitlines()[0]), want_cwd)
+        want_cwd = "sub"
+        self.assertEqual(os.path.basename(rec["cwd"]), want_cwd)
+        self.assertEqual(os.path.basename(rec["output_tail"].splitlines()[0]), want_cwd)
         self.assertIn("FOO=bar", rec["output_tail"])
         self.assertIn(self.env.svc_sha, rec["output_tail"])
         self.assertEqual(rec["sha"], self.env.svc_sha)
@@ -285,7 +287,7 @@ class TestPin(RunnerTest):
     def test_where_rows_run(self):
         cases = [  # (name, review head, extra args, want sha, source contains, later.txt present)
             ("moved checkout pins to the reviewed head", "reviewed", (), "reviewed", "review 5.1-r2 (detached", False),
-            ("checkout already at the head", "later", (), "later", "already at it", True),
+            ("checkout already at the head", "later", (), "later", "review 5.1-r2 (detached", True),
             ("no review record", None, (), "later", "unpinned: no review record", True),
             ("explicit --range end wins", "later", ("--range", "svc={base}..{reviewed}"), "reviewed", "--range", False),
             ("explicit --range ..HEAD stays put", "reviewed", ("--range", "svc={base}..HEAD"), "later", "--range", True),
@@ -305,6 +307,29 @@ class TestPin(RunnerTest):
                 self.assertIs(rec["dirty"], False)
                 self.assertEqual(self.worktrees(), 1, "the pinned worktree outlived the run")
                 self.assertEqual(git(self.svc, "rev-parse", "HEAD"), self.later, "the checkout itself moved")
+
+    def test_an_uncommitted_edit_is_never_the_evidence(self):
+        # a clean class A checkout runs in place (its logins are ignored files); any other row gets a copy
+        rows = [row("a", "pwd; cat f.txt", cls="A"), row("b", "pwd; cat f.txt")]
+        self.go(rows, self.later)
+        self.assertEqual([self.pending(c)["cwd"].startswith(self.env.projects) for c in "ab"], [True, False])
+        with open(os.path.join(self.svc, "sub", "f.txt"), "w") as fh:
+            fh.write("nobody committed this\n")
+        for head in (self.later, None):
+            with self.subTest(head=head):
+                self.go(rows, head)
+                for c in "ab":
+                    self.assertEqual(self.pending(c)["output_tail"].splitlines()[1:], ["x"])
+                    self.assertIs(self.pending(c)["dirty"], False)
+
+    def test_a_dir_outside_the_repo_is_refused(self):
+        os.symlink(self.svc, os.path.join(self.svc, "out"))
+        git(self.svc, "add", "-A"), git(self.svc, "commit", "-qm", "a link out")
+        for d in (self.svc, "../svc", "out"):
+            with self.subTest(dir=d):
+                self.go([row("at", "true", d=d)])
+                self.assertEqual((self.pending("at")["result"], self.pending("at")["exit_code"]), ("inconclusive", None))
+                self.assertIn("leaves the repo", self.pending("at")["reason"])
 
     def test_unusable_head_blocks_the_row(self):
         # fail closed: a named head the runner cannot check out never falls back to other code
@@ -336,12 +361,19 @@ class TestPin(RunnerTest):
         self.assertIn("B=" + self.reviewed, recs["b"]["output_tail"])
         self.assertEqual((recs["a"]["env"]["VERIFY_UNIT"], recs["b"]["env"]["VERIFY_UNIT"]), ("5.1", "5.2"))
 
-    def test_dirty_is_read_not_assumed(self):
-        # a row that changes a tracked file leaves the next row's checkout dirty (review adhoc-06)
-        p = self.go([row("write", "echo changed > f.txt"), row("after", "true")], self.reviewed)
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertIs(self.pending("write")["dirty"], False)
-        self.assertIs(self.pending("after")["dirty"], True)
+    def test_a_row_never_sees_what_an_earlier_row_left(self):
+        with open(os.path.join(self.svc, ".gitignore"), "w") as fh:
+            fh.write("dist/\n")
+        git(self.svc, "add", "-A"), git(self.svc, "commit", "-qm", "ignore")
+        head = git(self.svc, "rev-parse", "HEAD")
+        for name, change in (("a tracked file", "echo changed > f.txt"), ("a new file", "touch new"), ("an ignored file", "mkdir dist"),
+                             ("the index", 'echo not an index > "$(git rev-parse --git-dir)/index"'), ("the commit", "git checkout -q HEAD~1")):
+            with self.subTest(name):
+                p = self.go([row("change", change), row("after", "cat f.txt; ls; git rev-parse HEAD")], head)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertEqual(self.pending("after")["output_tail"].split(), ["x", "f.txt", "later.txt", head])
+                self.assertIs(self.pending("after")["dirty"], False)
+                self.assertEqual(self.worktrees(), 1)
 
     def test_retry_line_reruns_the_runner_at_the_pin(self):
         # the run's worktree is gone by the time anyone reads the failure: the next line re-runs
@@ -399,13 +431,6 @@ class TestPin(RunnerTest):
         argv = shlex.split([ln for ln in p.stdout.splitlines() if "next" in ln][0].split("·", 1)[1])
         self.assertEqual(argv[argv.index("--owner") + 1], "5.2")
 
-    def test_dirty_unknown_when_git_cannot_tell(self):
-        # a failing `git status` records dirty null, never "clean" (review r3-04)
-        with open(os.path.join(self.svc, ".git", "index"), "wb") as fh:
-            fh.write(b"not an index")
-        p = self.go([row("a", "true")], None)
-        self.assertIsNone(self.pending("a")["dirty"], p.stdout + p.stderr)
-
     def test_provisioning_error_blocks_the_row_not_the_run(self):
         # an OSError making the worktree is a blocked row, never an aborted run (review r2-05)
         mod = load("verify-run.py")
@@ -436,7 +461,7 @@ class TestPin(RunnerTest):
 
     def test_deps_installed_fresh_at_the_pin(self):
         # Alex 2026-12-21: a pinned worktree installs its own deps from the pin's lockfile, only
-        # for the directory a row runs under, once per run — never borrowed from the checkout,
+        # for the directory the row runs under — never borrowed from the checkout,
         # which may hold another lockfile's packages or link back into later source (r1-02, r2-01/03)
         bin_dir = os.path.join(self.env.tmp.name, "bin")
         os.makedirs(bin_dir)
@@ -461,11 +486,11 @@ class TestPin(RunnerTest):
         read = "cat node_modules/installed-at"
         # (name, rows, review head, FAKE_RC, extra setup, {check: (result, text in tail or reason)}, installs)
         cases = [
-            ("installed at the pin, once", [row("a", read), row("b", read)], reviewed, "0", None,
-             {"a": ("pass", reviewed), "b": ("pass", reviewed)}, 1),
+            ("installed at the pin, for each row", [row("a", read + "; echo spoilt > node_modules/installed-at"), row("b", read)], reviewed, "0", None,
+             {"a": ("pass", reviewed), "b": ("pass", reviewed)}, 2),
             ("installed with the row's env", [row("a", "cat node_modules/env", env="NODE_ENV=test")], reviewed,
              "0", None, {"a": ("pass", "test")}, 1),
-            ("env alternates: reinstalled each time", [row("a", "cat node_modules/env", env="NODE_ENV=test"),
+            ("each row its own env", [row("a", "cat node_modules/env", env="NODE_ENV=test"),
                                                         row("b", "cat node_modules/env", env="NODE_ENV=production"),
                                                         row("c", "cat node_modules/env", env="NODE_ENV=test")],
              reviewed, "0", None, {"a": ("pass", "test"), "b": ("pass", "production"), "c": ("pass", "test")}, 3),
@@ -473,8 +498,8 @@ class TestPin(RunnerTest):
              {"root": ("pass", "")}, 0),
             ("install fails: not run", [row("a", read)], reviewed, "1", None,
              {"a": ("inconclusive", "exited 1")}, 1),
-            ("checkout at the head: in place, no install", [row("a", "true")], None, "0", None,
-             {"a": ("pass", "")}, 0),
+            ("checkout at the head: a copy of its own too", [row("a", read)], None, "0", None,
+             {"a": ("pass", "")}, 1),
             ("no installer for the lockfile", [row("a", "true")], reviewed, "0", "yarn",
              {"a": ("inconclusive", "no installer for sub/yarn.lock")}, 0),
         ]
@@ -534,6 +559,109 @@ class TestPin(RunnerTest):
                 self.env.projects, "--owner", "5.1", env=env)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(sorted(self.pending("both")["pin"]["installed"]), ["sub: pnpm install", "sub: uv sync"])
+
+
+class TestQueue(_heavy.Case):
+    """§4.3b, with the real heavy.py: "box" is a second machine behind a stand-in ssh."""
+
+    def setUp(self):
+        super().setUp()
+        self.v = Env()
+        self.addCleanup(self.v.close)
+        self.svc = os.path.join(self.v.projects, "svc")
+
+    def argv(self, rows):
+        return [sys.executable, script("verify-run.py"), "run", "--table", self.v.table(rows), "--log", self.v.priv_log,
+                "--projects", self.v.projects, "--owner", "5.1"]
+
+    def go_(self, rows, **env):
+        p = subprocess.run(self.argv(rows), env={**self.env, **env}, capture_output=True, text=True, timeout=120)
+        self.said = p.stdout + p.stderr
+        return {r["check_id"]: r for r in self.v.records()}
+
+    def test_which_rows_go(self):
+        with open(os.path.join(self.svc, "sub", "f.txt"), "w") as fh:
+            fh.write("nobody committed this\n")
+        with open(os.path.join(os.path.dirname(self.v.table([])), "closeout-prep.md"), "w") as fh:
+            fh.write(f"- base: 5.1 svc {self.v.svc_sha}\n")
+        got = self.go_([row("long", "cat f.txt; git rev-list --count $VERIFY_BASE..HEAD; echo $MODE", timeout="300", env="MODE=ci"),
+                        row("short", "cat f.txt"), row("product", "true", cls="A", timeout="300"),
+                        row("home", "ls ~/ >/dev/null", timeout="300"), row("server", "true || curl localhost:1", timeout="300"),
+                        row("told", "true", timeout="300", env="VERIFY_HERE=1")])
+        self.assertEqual({c for c, r in got.items() if r["job"]}, {"long"}, self.said)
+        self.assertEqual({r["result"] for r in got.values()}, {"pass"}, self.said)
+        long = got["long"]
+        self.assertEqual((long["machine"], long["output_tail"], long["rung_reached"]), ("box", "x\n0\nci", 4))
+        self.assertEqual(long["ran_at"], self.v.svc_sha)
+        self.assertNotIn(got["short"]["machine"], ("box", None))
+
+    def test_a_row_here_never_changes_what_a_queued_row_gets(self):
+        got = self.go_([row("spoil", "echo changed > f.txt"), row("after", "cat f.txt", timeout="300")])
+        self.assertEqual(got["after"]["output_tail"], "x", self.said)
+
+    def test_what_an_earlier_job_left_is_gone(self):
+        self.put(self.svc + "/.gitignore", "dist/\n")
+        git(self.svc, "add", "-A"), git(self.svc, "commit", "-qm", "ignore")
+        git(self.svc, "remote", "add", "origin", "git@github.com:acme/svc.git")               # one folder per repo, by its origin
+        got = self.go_([row(c, "pwd; test -e ../dist && echo STALE; mkdir ../dist", timeout="300") for c in ("one", "two")])
+        self.assertEqual(got["one"]["output_tail"], got["two"]["output_tail"], "the same folder, and nothing stale: " + self.said)
+        self.assertEqual({r["result"] for r in got.values()}, {"pass"}, self.said)
+
+    def test_the_result_is_the_commands_own(self):
+        got = self.go_([row(f"e{n}", f"exit {n}", timeout="300") for n in (1, 3, 75, 127)])
+        self.assertEqual([(r["result"], r["exit_code"]) for r in got.values()],
+                         [("fail", 1), ("verified-unreachable", 3), ("fail", 75), ("inconclusive", 127)], self.said)
+
+    def test_a_queue_failure_is_inconclusive(self):
+        p = subprocess.Popen(self.argv([row("cut", f"touch {self.t}/began; sleep 60", timeout="300")]), env=self.env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.until(lambda: os.path.exists(self.t + "/began"))
+        self.run_("cancel", self.records()[0]["id"])
+        p.communicate(timeout=60)
+        with open(self.t + "/heavy.toml", "w") as fh:
+            fh.write("not toml [")
+        got = {**{r["check_id"]: r for r in self.v.records()}, **self.go_([row("never", "true", timeout="300")])}
+        for cid, why in (("cut", "cancelled"), ("never", "heavy.toml")):
+            r = got[cid]
+            self.assertEqual((r["result"], r["exit_code"], r["rung_reached"]), ("inconclusive", None, 0), r)
+            self.assertEqual((bool(r["ran_at"]), bool(r["machine"])), (cid == "cut",) * 2, "never started: ran nowhere")
+            self.assertIn("the queue failed, not the check", r["reason"])
+            self.assertIn(why, r["reason"])
+
+    def test_other_code_or_no_disk_is_inconclusive_too(self):
+        mod = load("verify-run.py")
+        table = self.v.table([row("a", "true", timeout="300"), row("b", "true")])
+        args = ["run", "--table", table, "--log", self.v.priv_log, "--projects", self.v.projects, "--owner", "5.1"]
+        real = mod.through_queue
+        for name, fake, why in (("other commit", lambda r, c, i, h: real(r, c, i, "f" * 40), "not ffffffffff"),
+                                ("no disk", mock.Mock(side_effect=PermissionError("no room")), "no room")):
+            with self.subTest(name), mock.patch.dict(os.environ, self.env), mock.patch.object(mod.heavy, "CONFIG", self.t + "/heavy.toml"), \
+                    mock.patch.object(mod, "through_queue", fake), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                mod.main(args)
+            last = {r["check_id"]: r for r in self.v.records()}
+            self.assertEqual([last[c]["result"] for c in "ab"], ["inconclusive", "pass"])
+            self.assertIn(why, last["a"]["reason"])
+
+    def test_deps_install_inside_the_job(self):
+        self.put(self.t + "/bin/pnpm", f"#!/bin/sh\npwd >> {self.t}/calls\nmkdir -p node_modules; echo here > node_modules/x\n[ x$CI_FLAG != xslow ] || exec sleep 60\nexit ${{CI_FLAG:-0}}\n")
+        os.chmod(self.t + "/bin/pnpm", 0o755)
+        self.put(self.svc + "/pnpm-lock.yaml", "lock\n"), self.put(self.svc + "/.gitignore", "node_modules/\n")
+        git(self.svc, "add", "-A"), git(self.svc, "commit", "-qm", "lock")
+        os.makedirs(self.svc + "/node_modules")
+        for flag, want in (("0", ("pass", "here")), ("1", ("inconclusive", ""))):
+            with self.subTest(exit=flag):
+                r = self.go_([row("deps", "cat ../node_modules/x", timeout="300")], CI_FLAG=flag)["deps"]
+                self.assertEqual((r["result"], want[1] in r["output_tail"]), (want[0], True), r)
+                self.assertEqual((r["rung_reached"], bool(r["machine"]), bool(r["ran_at"])), (4, True, True) if flag == "0" else (0, False, False), r)
+        os.remove(self.t + "/calls")
+        p = subprocess.Popen(self.argv([row("slow", "true", timeout="300")]), env={**self.env, "CI_FLAG": "slow"},
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.until(lambda: os.path.exists(self.t + "/calls"))
+        self.run_("cancel", self.records()[-1]["id"])
+        p.communicate(timeout=60)
+        r = {r["check_id"]: r for r in self.v.records()}["slow"]
+        self.assertEqual((r["result"], r["rung_reached"], r["machine"], r["ran_at"]), ("inconclusive", 0, None, None), r)
+        self.assertTrue(all(x.startswith(os.path.realpath(self.box)) for x in self.text(self.t + "/calls").split()))
 
 
 class TestReadBack(RunnerTest):

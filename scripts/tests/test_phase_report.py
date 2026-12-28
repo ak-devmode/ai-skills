@@ -173,16 +173,24 @@ class PhaseReport(unittest.TestCase):
                "- (2026-12-22) Q1 (Alex, 7.3): use a queue", "- 2026-11-30 — two reframes (Alex 1): use a queue",
                "- (2026-10-29) finish table rev 4 (Alex, 1): use a queue", "- (2026-12-17) Answers 1–3: use a queue",
                "- Alex 1. Use a queue", "- Merge stop answered (Alex): 7 narrow it; 1 use a queue",  # 13.0-r4-07
-               "- Cards too long (Alex, first card): 1 use a queue"]
+               "- Cards too long (Alex, first card): 1 use a queue",
+               "- Alex 5, 1: use a queue", "- (2026-12-20) Answers 5, 1 and 6: use a queue"]
         other = ["- (2026-10-28) 22 answered (Alex): unit 7.2 needs 1 worker", "- (2026-10-01) Alex 3 1: no",
                  "- 4 (Alex) keep 1 (one) queue", "- (2026-12-21) Finish table rev 1 (Alex): no",
-                 "- Live run: (1) approval needs write; (2) flush", "- (2026-12-17) Answers 5–12: 1 more", "- Alex 2.9 done; 1 more"]
+                 "- Live run: (1) approval needs write; (2) flush", "- (2026-12-17) Answers 5–12: 1 more", "- Alex 2.9 done; 1 more", "- Alex 5, 1 worker is enough"]
         for line in own:
             with self.subTest(line):
                 put(os.path.join(self.scope, "progress.md"), "# P\n\n## Decisions Log\n" + "\n".join(other + [line])
                     + "\n\n## Plan 9.1: x\n- built per Alex 1\n")
                 sec = self.report().split("### 3.2 Decisions", 1)[1].split("###", 1)[0]
                 self.assertEqual([l for l in sec.splitlines() if l.startswith("- ")], [line])
+
+    def test_a_cited_decision_without_an_entry_is_named(self):  # verify 13.0, p3-phase-report
+        put(os.path.join(self.scope, "progress.md"), "# P\n\n## Decisions Log\n- 1 (Alex) use a queue\n- D65 writer: no\n"
+            "\n## Plan 9.1: x\n- built per Alex 1, then Alex 65 and Alex 7\n")
+        sec = self.report().split("### 3.2 Decisions", 1)[1].split("###", 1)[0]
+        self.assertIn("- 1 (Alex) use a queue", sec)
+        self.assertIn("Cited, but no entry found with that number: 7, 65.", sec)
 
     def test_public_home_is_refused_and_nothing_is_saved(self):
         home = self.private_home(f"git@github.com:{PUBLIC}.git")

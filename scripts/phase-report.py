@@ -179,6 +179,7 @@ def decision_refs(text, review):
 
 SPAN = r"(\d{1,4})(?:[–-](\d{1,4}))?(?!\.?\d|[–-])"
 OWN_FIRST = re.compile(rf"(?:Alex,? |Answers? |Q){SPAN}|{SPAN}(?= \(Alex| answered)")
+OWN_MANY = re.compile(r"(?:Alex,? |Answers? )(\d{1,4}(?:(?:, | and )\d{1,4})+)(?=:)")  # `Alex 5, 6: …`
 OWN_LABEL = re.compile(rf"\(Alex,? {SPAN}[^)]*\)|\((?:decision )?(\d\d\d?)()\)|; {SPAN} \(Alex|\bD{SPAN} \(Alex")
 OWN_LIST = re.compile(rf"(?:\(Alex[^)]*\):|;) {SPAN}(?= [a-z])")  # `(Alex): 83 narrow …; 84 take …`
 
@@ -187,6 +188,9 @@ def own_numbers(line):
     """The number(s) a Decisions Log entry was given, `63–65` as three: the one it opens with, else
     each one labelled as an answer (`(Alex 97)`, `(83)`, `; 86 (Alex)`), else the list after `(Alex):`. Any other number is text."""
     text = re.sub(r"^- (?:\(\d{4}-\d\d-\d\d\)|\d{4}-\d\d-\d\d)?[\s—*]*", "", line)
+    many = OWN_MANY.match(text)
+    if many:
+        return {str(int(n)) for n in re.findall(r"\d+", many.group(1))}
     first = OWN_FIRST.match(text)
     found = [first] if first else list(OWN_LABEL.finditer(text))
     listed = [] if found else list(OWN_LIST.finditer(text))
@@ -211,9 +215,12 @@ def decisions_section(scope, unit, logs):
     # a standalone plan's progress file is the unit's own section
     refs = decision_refs(sec.group(0) if sec else ("" if path.endswith("progress.md") else text), review)
     pat = re.compile(rf"(?<![\d.]){re.escape(unit)}(?![\d])")
-    hits = [l for l in m.group(1).splitlines()
-            if l.startswith("- ") and (pat.search(l) or refs & own_numbers(l))]
-    return out + ([f"- {cell(l[2:])}" for l in hits] or [f"None mention {unit}."])
+    entries = [l for l in m.group(1).splitlines() if l.startswith("- ")]
+    hits = [l for l in entries if pat.search(l) or refs & own_numbers(l)]
+    # own_numbers cannot know every way to write an entry, so what it misses is named, never dropped
+    lost = sorted((int(n) for n in refs - set().union(*map(own_numbers, entries))))
+    return out + ([f"- {cell(l[2:])}" for l in hits] or [f"None mention {unit}."]) + (
+        ["", f"Cited, but no entry found with that number: {', '.join(map(str, lost))}."] if lost else [])
 
 
 def merges_section(merges, problem):

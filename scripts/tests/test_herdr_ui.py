@@ -164,9 +164,13 @@ elif me == "hc":
             word = x["status"] if x["agent"] else None
             if word == "blocked" and "--force" not in a: fail(9, "blocked", t + " is blocked (waiting)")
             if "--if" in a and word != opt("--if"): fail(10, "status_mismatch", "%s is %s, not %s" % (t, word or "silent", opt("--if")))
+            if st["late"]: x.update(agent=None, status=None, prog="")          # it has ended, and the app has not noticed yet
             typed(x, a[-1])
+            json.dump(st, open(path, "w"))
+            time.sleep(st["linger"])                # having typed, it stays to see whether a turn starts
             out = {"started": None if word is None else word == "working", "status": word, "turn": 0}
-        elif a[0] == "get": out = dict(row(t), status=status(x), labels=x["labels"], parent=x.get("parent"), pid=1, foreground=front(x))
+        elif a[0] == "get": out = dict(row(t), status=status(x), labels=x["labels"], parent=x.get("parent"), pid=1,
+                                          foreground=front(x if time.time() > st["behind"] else {"prog": ""}))   # what is in front shows late
         elif a[0] == "read": out = x["screen"]
         elif a[0] == "label": x["labels"].update([a[2].split("=", 1)])
         elif a[0] == "kill": x["state"] = "finished"
@@ -234,7 +238,7 @@ class Base(unittest.TestCase):
         row = lambda: {"name": "", "cwd": "/x", "state": "live", "status": None, "agent": None, "prog": "", "screen": "", "ran": [], "got": [],
                        "labels": {}, "meta": {}, "agent_name": None, "ws": "w1", "tab": "w1:t1"}
         with open(self.state, "w") as f:
-            json.dump({"calls": [], "n": 20, "busy": False, "stuck": False, "dies": False, "hold": 0, "moved": {}, "shown": {}, "s": {"w1": {"name": "x"}} if kind == "tui" else {},
+            json.dump({"calls": [], "n": 20, "busy": False, "stuck": False, "dies": False, "behind": 0, "late": False, "linger": 0, "hold": 0, "moved": {}, "shown": {}, "s": {"w1": {"name": "x"}} if kind == "tui" else {},
                        "t": {"w1:p1": row(), "w1:p2": row()} if kind == "tui" else {"t1": row()}}, f)
         base = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HC_"))}
         return {**base, **OWN[kind], "HOME": self.tmp, "FAKE_STATE": self.state, "PATH": self.tmp + os.pathsep + os.environ["PATH"]}
@@ -433,8 +437,20 @@ class Identity(Base):
             self.assertEqual(self.now("t1"), before)
             self.put("t1", prog="", draft={"prog": "vim"})            # hc holds the line for a person's draft, and that opens an editor
             self.put(hold=30)
-            self.assertIn("withdrawn", ui.start_in("t1", "a", ["claude"], self.tmp))
+            with unittest.mock.patch.object(UI, "HELD_AFTER", 1):
+                self.assertIn("withdrawn", ui.start_in("t1", "a", ["claude"], self.tmp))
             self.assertEqual(self.now("t1")["screen"], "")
+
+    def test_the_app_is_given_time_to_notice_a_program(self):
+        ui = self.open("app")
+        self.put("t1", prog="python3")
+        self.put(behind=time.time() + 0.6)
+        with unittest.mock.patch.object(UI, "SHELL_WAIT", 0.2):
+            self.assertIn("not at an idle shell", ui.start_in("t1", "a", ["claude"], self.tmp))
+        self.put("t1", prog="claude", agent="claude-code", status="working")
+        self.put(behind=time.time() + 0.6)
+        ui.tell("t1", "hello")
+        self.assertEqual(self.now("t1")["got"], ["hello"])
 
     def test_a_shell_that_is_still_starting_is_waited_for(self):
         for kind, lane in (("tui", "w1:p2"), ("app", "t1")):
@@ -655,8 +671,22 @@ class Replies(Base):
                     self.put(lane, ran=[])
                     self.refused(env, lane, tag)
 
+    def test_a_text_that_went_to_a_shell_is_never_called_unsent(self):
+        for state, how in (("done", "dies"), ("done", "late"), ("idle", "late"), ("working", "late")):
+            with self.subTest(state=state, how=how):
+                env, lane, tag = self.asker("app")
+                self.put(lane, status=state, ran=[])
+                self.put(linger=2, **{how: True})
+                said = self.ui(env, "send", lane, tag, rc=1)
+                self.assertEqual(self.now(lane)["ran"], [tag])
+                self.assertIn("no agent", said)
+                self.assertNotRegex(said, "not sent|withdrawn|before it was typed")
+
     def test_the_agent_changes_while_a_draft_holds_the_text(self):
         gone = {"agent": None, "status": None, "prog": ""}
+        held = unittest.mock.patch.object(UI, "HELD_AFTER", 1)
+        held.start()
+        self.addCleanup(held.stop)
         for state, then, hold in (("idle", gone, 0), ("idle", {"status": "blocked"}, 0), ("idle", {"status": "done"}, 0),
                                   ("done", {"status": "blocked"}, 0), ("done", gone, 30)):
             with self.subTest(state=state, then=then):

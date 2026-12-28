@@ -119,6 +119,8 @@ def run_json(cmd, timeout=60):
 
 FOLDER_WAIT = 15        # seconds a shell gets to report that it is in its folder
 SHELL_WAIT = 15         # and to come back to its prompt: one that has just opened runs its startup programs first
+APP_LAG = 1             # the app shows what is in front, and that an agent has ended, up to 0.6 s late
+HELD_AFTER = 7          # seconds after which a send still running is held by a draft: one that has typed watches 5 s for a turn
 SEND_WAIT = 60          # seconds a person's draft may hold back a text in the app
 QUESTION = re.compile(r"enter to confirm|esc to (exit|cancel)|then enter", re.I)
 READY = re.compile(r"^\s*(?:│\s*)?❯(?!\s*(No|Yes|Exit|\d+\.)\b)", re.M)
@@ -584,37 +586,60 @@ class App(Ui):
         shell = g["state"] == "live" and f.get("pid") == g.get("pid") and (f.get("name") or "").lstrip("-") in slots().SHELLS
         return bool(self.agent(g)), shell
 
+    def empty(self, lane):
+        """Looked at twice: the first look may still show the shell from before a program started."""
+        super().empty(lane)
+        time.sleep(APP_LAG)
+        super().empty(lane)
+
     def tell(self, pane, text):
         """Say it to the agent there. The app types only while the agent is still idle, or still working, and looks again after
-        waiting for a person's draft. It notices an ended agent within about 0.3 s; a text that arrives in between reaches the shell.
-        It has no such condition for `done`, which Claude is after every turn: there deliver() watches the wait, an agent that ends
-        in the last half second is missed, and what the app then says about the text is all that shows it."""
+        waiting for a person's draft. It has no such condition for `done`, which Claude is after every turn, and it notices an
+        ended agent up to about 0.6 s late: a text that arrives then still reaches the shell. That can only be reported, so look again."""
         g = self.get(pane)
         if not self.agent(g):
             raise Stop(f"no agent runs in {pane}; nothing was sent")
         word = g["status"].get("state")
         got = self.deliver(g["address"], text, lambda: self.agent(self.get(pane)), *(["--if", word] if word in ("idle", "working") else []))
-        if not got.get("status"):
-            raise Stop(f"no agent ran in {pane} any more when the text went in: a shell or another program got it")
+        time.sleep(APP_LAG)
+        try:
+            agent, shell = self.front(pane)
+        except Stop:
+            agent, shell = False, False
+        if not got.get("status") or not agent or shell:
+            raise Stop(f"the text went in, but no agent runs in {pane} now: a shell or another program may have got it")
+
+    def count(self, lane, text):
+        """How often a text is on the screen, however its lines are wrapped."""
+        try:
+            return "".join(self.look(lane, 200)[1].split()).count("".join(text.split())[:80])
+        except Stop:
+            return 0
 
     def deliver(self, lane, text, fits, *flags):
-        """`hc send`, which first waits for a person's unfinished draft. When `fits` stops holding meanwhile, the send is ended:
-        the app then types nothing."""
+        """`hc send`, which first waits for a person's unfinished draft. When `fits` stops holding during that wait, the send is
+        ended, and the app then types nothing. The screen has the last word: the draft may have been sent in that same moment."""
+        seen = self.count(lane, text)
         p = subprocess.Popen(["hc", "send", "--json", *flags, lane, text], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        end, why = time.time() + SEND_WAIT, ""
+        end, pause = time.time() + SEND_WAIT, HELD_AFTER
         while True:
             try:
-                out, err = p.communicate(timeout=0.5)
+                out, err = p.communicate(timeout=pause)
                 break
             except subprocess.TimeoutExpired:
+                pause = 0.5
                 try:
-                    why = "it is held by a person's draft" if time.time() >= end else "" if fits() else "another program is in front now"
+                    why = "" if fits() else "another program is in front now"
                 except Stop as exc:
                     why = str(exc)
+                if not why and time.time() >= end:
+                    why = "a person's draft is still there"
                 if why:
                     p.kill()
                     p.communicate()
-                    raise Stop(f"the text for {lane} was withdrawn before it was typed: {why}")
+                    if self.count(lane, text) > seen:
+                        raise Stop(f"the text for {lane} went in, but {why}")
+                    raise Stop(f"the text for {lane} was withdrawn while a person's draft held it back: {why}")
         if p.returncode:         # 9 blocked, 10 not the status asked for, 11 finished: refused before typing
             raise Stop(f"hc send to {lane} failed: {(err or out).strip()[:300]}" + ("; the text was not sent" if p.returncode in (9, 10, 11) else ""))
         try:

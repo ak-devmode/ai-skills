@@ -1,6 +1,6 @@
 ---
 name: plan
-version: 3.21.1
+version: 3.21.2
 effort: high
 description: |
   Execute tasks from a structured plan document step by step, logging progress and
@@ -381,9 +381,17 @@ scope's **Primary repo (worktree)** field is not "none":
 5.8.2 **Driver registration (every `/plan` inside a herdr pane)** — if `$HERDR_PANE_ID`
 is set, whatever the scope's Primary repo (Alex 97, 10.3-r6-04): run
 `~/Projects/ai-skills/scripts/dispatch-log.py --scope <scope> --status driver --pane "$HERDR_PANE_ID"`.
-Inside herdr, `packet.py` and `driver-merge.py` honour `--driver` only from the pane the
-driver registered, in the session that registered it (the record carries
-`$CLAUDE_CODE_SESSION_ID`; a pane id herdr reuses for a new session is not the driver).
+Who may pass `--driver` to `packet.py` and `driver-merge.py` (the one statement of this rule):
+- **Terminal version of Herdr:** only the pane the driver registered, in the session that
+  registered it (the record carries `$CLAUDE_CODE_SESSION_ID`; a pane id herdr reuses for a new
+  session is not the driver).
+- **Herdr app:** no registration is needed. A terminal a person opened in the window may; one that
+  another terminal started, or that was made as a lane, may not.
+- **Either:** never a pane or terminal a lane has. It has it from its claim until
+  `herdr-slot.py free` or `herdr-ui.py close`, whatever its task's status is by then. An unreadable
+  log, or an app that does not answer, refuses.
+
+What the registration itself answers:
 - **Exit 0** — this session is the driver. Name the pane as a label: `herdr agent rename
   "$HERDR_PANE_ID" driver`.
 - **Exit 3, the pane is a lane** — `/concurrency` logged this pane as a lane before
@@ -574,10 +582,8 @@ on a direct-to-main repo a branch diff is empty by construction.
      him to review the commits that landed unchecked.
    - **Exit 4** means the merge landed but the ticker event did not: run `packet.py
      flush --driver`, and tell Alex if it still fails.
-   - Only the registered driver merges: inside herdr, a pane without an open driver
-     registration on this host by this session (§5.8.2) is refused whatever `--driver` says; an
-     unreadable log refuses. Every lane, helper, review and fix pane gets an open lane record
-     when it is claimed, and a pane with one is refused registration. Nobody turns on GitHub auto-merge.
+   - Only the driver merges (§5.8.2 says who that is); anyone else is refused whatever `--driver`
+     says. Nobody turns on GitHub auto-merge.
 
 **Rules version.** Every review record stamps `rules_version`. A lineage started before
 the scope-10 cutover finishes under the rules it started with (`/review`'s lineage note,

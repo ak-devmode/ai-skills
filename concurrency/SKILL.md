@@ -1,6 +1,6 @@
 ---
 name: concurrency
-version: 0.14.0
+version: 0.14.1
 description: |
   ONE responsibility: map what can run in parallel and what cannot, against a
   clear set of rules — re-derived from repo ground truth on every run, never
@@ -212,9 +212,9 @@ Per partition, in this order (syntax authority: `herdr --skill`):
 1b. **Layout + naming: `herdr` §5 and §2.** Agents go in a new `<scope> lanes` tab in the
    driver's workspace (3x2 max). Get each lane's pane from `~/Projects/ai-skills/scripts/herdr-slot.py
    claim --scope <scope> --name <task> --cwd <slot folder> [--machine homelab2026 --workspace ID]`,
-   which prints `<pane> <a1..a6> <tab>` and builds the tab when needed. By then the pane's shell is
-   proved to be in `--cwd` and its open lane record is in the log; a claim that fails (exit 1) hands
-   out no pane, so launch nothing. Exit 4 = past the limit,
+   which prints `<pane> <a1..a6> <tab>` and builds the tab when needed. What a printed pane
+   guarantees is in `herdr` §5; a claim that fails (exit 1) hands out no pane, so launch nothing.
+   Exit 4 = past the limit,
    ask Alex, then `--over`. Never in Alex's main tab and never left
    in the worktree's own workspace: move the created root pane into its slot. Pane identity in one call
    (rename + sidebar metadata, read back): `~/Projects/ai-skills/scripts/herdr-pane.sh name <pane> <task>`
@@ -222,14 +222,11 @@ Per partition, in this order (syntax authority: `herdr --skill`):
 2. Log it BEFORE the lane runs (Alex 97) — `~/Projects/ai-skills/scripts/dispatch-log.py --scope <scope>
    --task <task> --seat <seat> --branch <b> --worktree <w> --pane <id> --machine <host> --account <key>
    --status dispatched` (appends to `~/.config/herdr/concurrency-log.jsonl` and reads the line back).
-   `--pane` is required. The claim already wrote an open lane record; this one adds seat, branch and
-   account. An open lane record is what makes the pane a lane: a lane that follows
-   `/plan` Phase 0 tries to register as the driver, and `dispatch-log.py` refuses a pane whose latest
-   record is an open lane record (exit 3). Only
-   the pane the driver registered as itself, in its own session (`--status driver`, `/plan` §5.8.2),
-   passes `--driver` (Alex 86). Helper, review and fix panes get the same record from their claim, so
-   none of them can register either; `herdr-slot.py free` closes it. A record for a pane id closes any
-   earlier driver registration of that id.
+   `--pane` is required. The claim already made the pane a lane's, helper, review and fix panes
+   included; this record adds seat, branch and account. A lane that follows `/plan` Phase 0 tries to
+   register as the driver, and `dispatch-log.py` refuses it (exit 3) until `herdr-slot.py free`
+   releases the pane: a `done` or `failed` record does not. Who may pass `--driver` is `/plan` §5.8.2.
+   A record for a pane id closes any earlier driver registration of that id.
 2b. **Deliver the brief before the launch, and gate the launch on it:** `~/Projects/ai-skills/scripts/lane-brief.py
    put [--machine <host>] --dir <briefs dir> <files…>` copies and reads every file back by sha256; launch only
    on exit 0. A plain `scp` whose exit is ignored started a WellMed 231 lane on a brief that was not there.
@@ -307,7 +304,7 @@ point — `herdr` skill §6.1 has the mechanics:
 - Read output with `pane read --source detection` (or `visible`) — never
   `recent` (`herdr` §7).
 - Record every terminal state with `dispatch-log.py … --pane <id> --status done|blocked|failed
-  --tail "<lines that prove it>"`.
+  --tail "<lines that prove it>"`. That is the task's outcome; the pane stays a lane's until freed.
 
 **7.2 In-pane status markers (all seats) — no SendMessage**
 Workers report by PRINTING a marker line in their own pane; the supervisor reads

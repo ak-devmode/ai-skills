@@ -104,8 +104,9 @@ class TestSlot(unittest.TestCase):
         self.addCleanup(env.stop)
         self.s, self.m = Server(), load("herdr-slot.py")
         self.m.sh = self.s.sh
-        self.m.socket.gethostname = lambda: "ak-mba2025.local"
-        self.addCleanup(setattr, self.m.socket, "gethostname", __import__("socket").gethostname)
+        host = mock.patch.object(self.m.socket, "gethostname", return_value="ak-mba2025.local")
+        host.start()
+        self.addCleanup(host.stop)
 
     def go(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -208,6 +209,18 @@ class TestSlot(unittest.TestCase):
         self.assertEqual(self.s.panes[lane]["meta"], {})
         self.assertEqual(self.claim()[1].split()[0], lane)
 
+
+    def test_a_label_that_does_not_clear_is_an_error(self):
+        lane = self.claim("--name", "t")[1].split()[0]
+        self.s.panes[lane].update(busy=False, agent=None)
+        self.m.write_claims({f"{self.m.Herdr().host}:{lane}": self.m.time.time()})
+        real = self.s.sh
+        self.m.sh = lambda cmd: (1, "", "no") if "report-metadata" in cmd else real(cmd)
+        rc, out, err = self.go("free", lane)
+        self.assertEqual((rc, out, "report-metadata failed" in err), (1, "", True), err)
+        self.assertTrue(self.m.read_claims(), "the slot is still claimed")
+        self.m.sh = real
+        self.assertEqual(self.go("free", lane)[0], 0, "and can be freed again")
 
     def test_never_frees_its_own_pane(self):
         lane = self.claim("--name", "t")[1].split()[0]

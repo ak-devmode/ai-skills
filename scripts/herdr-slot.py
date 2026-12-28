@@ -319,7 +319,7 @@ def cmd_free(a):
             raise Refused(f"{', '.join(names)} did not exit; {a.pane} left as it is")
     h.call("pane", "rename", a.pane, "--clear")
     for source in ("concurrency", "promote", "review", "herdr", "port"):      # port: panes named before 13.1 changed it
-        h.call("pane", "report-metadata", a.pane, "--source", source, "--clear-display-agent", soft=True)
+        h.call("pane", "report-metadata", a.pane, "--source", source, "--clear-display-agent")
     with Lock():
         claims = read_claims()
         claims.pop(f"{h.host}:{a.pane}", None)

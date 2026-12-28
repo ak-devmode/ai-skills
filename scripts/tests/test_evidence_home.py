@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from _helpers import SCRIPTS, run
 
@@ -324,6 +325,36 @@ class TestRealDestination(Base):
         self.assert_refused(self.sh(JUDGE, "record", "--scope", self.scope, "--unit", "9.1", "--run-id", rid,
                                     "--judge", "codex gpt-test", "--input", bad, "--prompt", prompt), "in public repo")
         self.assertEqual(os.listdir(public), ["p.md"])
+
+    def test_a_git_failure_is_not_the_absence_of_a_repo(self):
+        log, rid, _ = self.verify()  # its prompt went to a plain directory outside git
+        unit = ("--scope", self.scope, "--unit", "9.1", "--run-id", rid)
+        rid = self.start(log).stdout.split("run_id: ")[1].split()[0]
+        bad = os.path.join(self.tmp.name, "bad.json")
+        with open(bad, "w") as fh:
+            fh.write("{}")
+        config, lost = (os.path.join(self.tmp.name, n) for n in ("config", "lost"))
+        for path in (config, lost):
+            os.makedirs(path)
+            with open(os.path.join(path, "p.md"), "w") as fh:
+                fh.write("x")
+        git(config, "init", "-q")
+        with open(os.path.join(config, ".git", "config"), "w") as fh:
+            fh.write("[broken\n")
+        with open(os.path.join(lost, ".git"), "w") as fh:  # a worktree whose gitdir is gone
+            fh.write("gitdir: /nonexistent/gitdir\n")
+        for path in (config, lost):
+            with self.subTest(path=path):
+                why = "git could not tell which repo"
+                self.assert_refused(self.sh(JUDGE, "prepare", *unit, "--out-dir", path), why)
+                self.assert_refused(self.sh(JUDGE, "record", "--scope", self.scope, "--unit", "9.1", "--run-id", rid,
+                                            "--judge", "codex gpt-test", "--input", bad, "--prompt",
+                                            os.path.join(path, "p.md")), why)
+                self.assertEqual(sorted(os.listdir(path)), [".git", "p.md"])
+                with self.assertRaises(vl.ContractError):  # the evidence destination itself
+                    vl.private_file(os.path.join(path, "x"), "t")
+        with mock.patch.dict(os.environ, PATH="/nonexistent"), self.assertRaises(vl.ContractError):
+            vl.destination(bad)  # no git at all
 
     def test_a_link_inside_the_private_repo_is_fine(self):
         os.symlink(os.path.join(self.projects, "docs", "real.jsonl"), os.path.join(self.home, "verify-9.1.jsonl"))

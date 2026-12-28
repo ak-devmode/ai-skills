@@ -198,17 +198,30 @@ EVIDENCE_PATH = re.compile(r"^[\w-][\w.-]*(/[\w-][\w.-]*)*/?$")  # relative, no 
 def destination(file_path):
     """(toplevel or None, 'owner/repo' or None) of the repo a file is, or would be, written into:
     the file's real path, so a symlink is judged by its target.
-    A toplevel with None is a repo whose origin could not be read or parsed: unknown, never
+    No toplevel means git said there is no repo; any other git failure raises, since the file may
+    well be in one. A toplevel with None is a repo whose origin could not be read or parsed: unknown, never
     private. Callers go through not_private(), which refuses it. Lower case: GitHub ignores case."""
     d = os.path.dirname(os.path.realpath(file_path))
     while not os.path.isdir(d):
         d = os.path.dirname(d)
-    top = _git_lines(d, "rev-parse", "--show-toplevel")
-    if not top:
+    import subprocess
+    try:
+        p = subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                           env=dict(os.environ, LC_ALL="C"))
+        code, out, err = p.returncode, p.stdout.splitlines(), p.stderr.strip()
+    except OSError as exc:
+        code, out, err = None, [], str(exc)
+    # "(or any": the discovery found nothing. A `.git` file naming a lost gitdir says only "not a git repository: X"
+    if code == 128 and err.startswith("fatal: not a git repository (or any"):
         return None, None
-    url = (_git_lines(top[0], "remote", "get-url", "origin") or [""])[0]
+    if code != 0 or len(out) != 1:
+        raise ContractError(message(
+            "BLOCK", "git could not tell which repo a file is in", "a toplevel, or a clean `not a git repository`",
+            err or f"exit {code}, {len(out)} lines", d, "environment",
+            "fix what git reports there, then re-run", f"{CONTRACT} §7.4"))
+    url = (_git_lines(out[0], "remote", "get-url", "origin") or [""])[0]
     m = re.search(r"[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
-    return os.path.realpath(top[0]), (m.group(1).lower() if m else None)
+    return os.path.realpath(out[0]), (m.group(1).lower() if m else None)
 
 
 def not_private(top, slug):

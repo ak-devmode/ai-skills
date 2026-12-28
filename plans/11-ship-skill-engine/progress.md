@@ -127,6 +127,9 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ---
 
 ## Artifacts
+- verify 11.2 run 11.2-20261228T031948-0bb1 (codex judge, full mode): ADVISORY, would block (8). Stopped at run 1 and accepted (Alex, 2026-12-28: "i take your recommendations"). No range isolates 11.2: it merged to main alongside scope 12 and #54, so `p2-no-overbuild` and `p2-scope-deliverables` judged other PRs. names-resolve flags script knobs (TO-DO). `p2-rejections-justified` and `up-to-date-rule` are inconclusive on evidence the judge can't reach. Report: wellmed/kalpa-docs/verify-evidence/ai-skills/11-ship-skill-engine/verify-11.2-report.md (private home); summary: artifacts/verify-11.2-summary.jsonl.
+- verify 11.4 run 11.4-20261228T032020-8ed4 (codex judge): ADVISORY, would block (6). `go-cache-push-only-save` and `p4-no-overbuild` pass. `go-cache-warm-hit` and `p4-scope-deliverables` are inconclusive with no CI-log proof of cache hits per level (open evidence item). The 3 SHA-outside-range blocks come from the local infra checkout sitting on another session's branch. Report: same private home, verify-11.4-report.md.
+- verify 11.3: runner rows pass (run 11.3-20261228T032009-48f9); the judge waits for the 11.3 promote run, since `no-standing-promote-prs` needs it finished.
 - artifacts/review-11.1-r1.md — 11.1 codex review round 1
 - artifacts/review-11.1-r2.md — 11.1 codex review round 2 (b59c595..acbf067): DO NOT SHIP, 6 blocking, 8 [CASCADE] — loop stopped for reframe
 - artifacts/review-11.1-r3.md — 11.1 codex review round 3 (b59c595..0c132c0): DO NOT SHIP at the round cap, 6 blocking + 3 should-fix; [CONVERGENCE] ship.py + ship_lib.py; reframe (review-only promotion identity, drop --admin) accepted by the judge but overturns D40, so it's Alex's call

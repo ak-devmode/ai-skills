@@ -484,6 +484,35 @@ class Picks(Fixture):
         self.assertEqual(self.ship("plan", "--config", self.cfg, "--to", "staging", "s1"), 0, self.out)
         self.assertNotIn("landed #1", self.out)
 
+    def test_punctuation_only_lines_never_decide_a_partial_landing(self):
+        # WellMed 246: backbone #1200 "kept" 2 of 180 edits on staging — bare `}` lines another change
+        # had put there — which stopped the plan although nothing of #1200 was on staging.
+        real, brace, both = ("line 3\n", "line 3 one\n"), ("line 20\n", "line 20\n}\n"), "partly on origin/staging"
+        real2 = ("line 10\n", "line 10 one\n")
+        for name, pr, on_target, want in (
+                ("real edit absent, brace there", [real, brace], [brace], "pick #1  landed -"),
+                ("closing punctuation and brackets", [real, ("line 20\n", "line 20\n  });\n],\n")],
+                 [("line 20\n", "line 20\n  });\n],\n")], "pick #1  landed -"),
+                ("a removed brace", [real, ("line 25\n)\n", "line 25\n")], [("line 25\n)\n", "line 25\n")],
+                 "pick #1  landed -"),
+                ("every edit there", [real, brace], [real, brace], "pick -  landed #1"),
+                ("one real edit of two", [real, real2, brace], [real, brace], both),
+                ("only braces, there", [brace], [brace], "pick -  landed #1"),
+                ("only braces, absent", [brace], [], "pick #1  landed -"),
+                ("only braces, one of two", [brace, ("line 10\n", "line 10\n}\n")], [brace], both)):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                self.repo("svc", {"a.txt": "".join(f"line {i}\n" + (")\n" if i == 25 else "") for i in range(30))})
+                self.config({"svc": ""})
+                self.feature("svc", 1, [("a.txt", *e) for e in pr])
+                for e in on_target:
+                    self.hotfix("svc", "staging", "a.txt", *e, "another change")
+                self.scope("s1", [("svc", 1)])
+                rc = self.ship("plan", "--config", self.cfg, "--to", "staging", "s1")
+                self.assertEqual(rc, int(want == both), self.out)
+                self.assertIn(want, self.stop() if rc else "\n".join(self.out))
+
     def test_lines_the_target_never_had_are_not_a_partial_landing(self):
         self.repo("svc")
         self.config({"svc": ""})

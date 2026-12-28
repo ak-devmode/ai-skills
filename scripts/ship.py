@@ -1143,9 +1143,12 @@ def is_lockfile(path):
 def landed_state(g, u, target, cfg=None, plan=None):
     """D53: 'landed' when M is an ancestor of target, or a `-x` pick of it is on target, or
     every significant edit of M^1..M is in target's tree; 'absent' when none is; a partial
-    match STOPs. Never arrival()'s majority rule. A partial match whose files an unlisted
-    develop PR touched first names that PR (2026-12-23: satu-sehat #124 read "partly on staging"
-    when it needed scope 246's unpromoted commits)."""
+    match STOPs. Never arrival()'s majority rule. Edits that another change on target shares by
+    coincidence decide only when the change has nothing else: a lockfile line (a go.sum hash is
+    the same in every PR that pulls the dependency; WellMed 247 #418: 1 of 2458 "kept"), and a
+    punctuation-only line (a bare `}`; WellMed 246 #1200: 2 of 180 "kept"). A partial match whose
+    files an unlisted develop PR touched first names that PR (2026-12-23: satu-sehat #124 read
+    "partly on staging" when it needed scope 246's unpromoted commits)."""
     m = u["merge"]
     if g.ok("merge-base", "--is-ancestor", m, target):
         return "landed"
@@ -1154,12 +1157,13 @@ def landed_state(g, u, target, cfg=None, plan=None):
     ke = ll.kept_edits(g.path, f"{m}^1", m, target)
     if ke is None:  # a git failure is never "absent" (11.1-r1-06)
         raise Stop(f"#{u['pr']} ({m[:10]}): its edits could not be read against {target} (git failed)")
-    # A lockfile line (a go.sum hash) is shared by every PR that pulls the same dependency, so
-    # another PR on target "keeps" it by coincidence (WellMed 247 #418: 1 of 2458). Lockfile
-    # edits decide only when the change has nothing else.
-    src = tuple({e for e in s if not is_lockfile(e[0])} for s in ke)
-    if src[0] or src[1]:
-        ke = src
+    punct = ll.punctuation_edits(g.path, f"{m}^1", m)
+    if punct is None:
+        raise Stop(f"#{u['pr']} ({m[:10]}): its edits could not be read (git failed)")
+    for shared in (lambda e: is_lockfile(e[0]), punct.__contains__):
+        rest = tuple({e for e in s if not shared(e)} for s in ke)
+        if rest[0] or rest[1]:
+            ke = rest
     if not ke[0]:
         return "absent"  # none kept, or no edit to prove: picking it is the safe side
     if not ke[1]:

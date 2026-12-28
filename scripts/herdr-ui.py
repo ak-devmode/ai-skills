@@ -609,17 +609,9 @@ class App(Ui):
         if not got.get("status") or not agent or shell:
             raise Stop(f"the text went in, but no agent runs in {pane} now: a shell or another program may have got it")
 
-    def count(self, lane, text):
-        """How often a text is on the screen, however its lines are wrapped."""
-        try:
-            return "".join(self.look(lane, 200)[1].split()).count("".join(text.split())[:80])
-        except Stop:
-            return 0
-
     def deliver(self, lane, text, fits, *flags):
         """`hc send`, which first waits for a person's unfinished draft. When `fits` stops holding during that wait, the send is
-        ended, and the app then types nothing. The screen has the last word: the draft may have been sent in that same moment."""
-        seen = self.count(lane, text)
+        ended, and the app then types nothing. Whether it had typed just before is not known, and nothing here says it had not."""
         p = subprocess.Popen(["hc", "send", "--json", *flags, lane, text], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         end, pause = time.time() + SEND_WAIT, HELD_AFTER
         while True:
@@ -637,9 +629,7 @@ class App(Ui):
                 if why:
                     p.kill()
                     p.communicate()
-                    if self.count(lane, text) > seen:
-                        raise Stop(f"the text for {lane} went in, but {why}")
-                    raise Stop(f"the text for {lane} was withdrawn while a person's draft held it back: {why}")
+                    raise Stop(f"the send to {lane} was ended while it waited: {why}. It is not known whether the text went in: look before sending it again")
         if p.returncode:         # 9 blocked, 10 not the status asked for, 11 finished: refused before typing
             raise Stop(f"hc send to {lane} failed: {(err or out).strip()[:300]}" + ("; the text was not sent" if p.returncode in (9, 10, 11) else ""))
         try:

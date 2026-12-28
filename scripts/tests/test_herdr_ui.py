@@ -438,7 +438,7 @@ class Identity(Base):
             self.put("t1", prog="", draft={"prog": "vim"})            # hc holds the line for a person's draft, and that opens an editor
             self.put(hold=30)
             with unittest.mock.patch.object(UI, "HELD_AFTER", 1):
-                self.assertIn("withdrawn", ui.start_in("t1", "a", ["claude"], self.tmp))
+                self.assertIn("not known", ui.start_in("t1", "a", ["claude"], self.tmp))
             self.assertEqual(self.now("t1")["screen"], "")
 
     def test_the_app_is_given_time_to_notice_a_program(self):
@@ -682,6 +682,18 @@ class Replies(Base):
                 self.assertIn("no agent", said)
                 self.assertNotRegex(said, "not sent|withdrawn|before it was typed")
 
+    def test_a_send_that_was_ended_is_never_called_unsent(self):
+        """It had typed already, and the screen cannot be read."""
+        env, lane, tag = self.asker("app")
+        self.put(lane, status="done", ran=[])
+        self.put(late=True, linger=3)
+        look = lambda ui, *a: (1, "", "no answer")
+        with unittest.mock.patch.object(UI, "HELD_AFTER", 1), unittest.mock.patch.object(UI.App, "look", look):
+            said = self.ui(env, "send", lane, tag, rc=1)
+        self.assertEqual(self.now(lane)["ran"], [tag])
+        self.assertIn("not known", said)
+        self.assertNotRegex(said, "not sent|withdrawn")
+
     def test_the_agent_changes_while_a_draft_holds_the_text(self):
         gone = {"agent": None, "status": None, "prog": ""}
         held = unittest.mock.patch.object(UI, "HELD_AFTER", 1)
@@ -693,7 +705,7 @@ class Replies(Base):
                 env, lane, tag = self.asker("app")
                 self.put(lane, status=state, draft=then)
                 self.put(hold=hold)
-                self.refused(env, lane, tag, "withdrawn" if hold else "not sent")
+                self.refused(env, lane, tag, "not known" if hold else "not sent")
 
     def test_an_agent_that_is_done_gets_its_answer(self):
         """Claude is `done` after every turn. hc has no condition for that word, so a miss can only be reported."""

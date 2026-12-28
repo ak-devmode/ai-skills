@@ -240,6 +240,7 @@ a command or env naming what only this machine has (`~/`, `$HOME`, `/Users/`, `/
 for a need the command does not show, or a file it leaves as evidence. No heavy config on this machine: every row runs here.
 - `machine` names where a row ran (`null`, like `ran_at`, if it never started), `job` the queue's id
   for it (`null` here). The commit the job ran must be the row's head, or the row is `inconclusive`.
+- The job first removes what an earlier job left in the runner's own folder, ignored files too (Alex 2026-12-28).
 - The deps §4.3a would install are installed inside the job; its limit is the row's `timeout` plus
   900 s when there are any, rounded up to a minute. Time in the queue does not count.
 - The job's own record decides, not `heavy.py`'s exit code. A job that did not finish (queue failure,

@@ -317,8 +317,10 @@ def queued(row):
 
 def through_queue(row, cwd, install, head):
     """Run a row with heavy.py: the fields of its record. The job's own record decides, not the exit
-    code: a queue failure is never the row's result."""
-    prep = "".join(f"(cd {shlex.quote(d)} && {shlex.join(cmd)}) || {{ echo 'verify: the install failed'; exit 126; }}\n"
+    code: a queue failure is never the row's result. The runner reuses a folder of its own per repo, and an
+    earlier job's ignored files (dist/, node_modules/) are still in it, so the job removes them first."""
+    prep = """git -C "$(git rev-parse --show-toplevel)" clean -ffdxq || { echo 'verify: the folder is not clean'; exit 126; }\n"""
+    prep += "".join(f"(cd {shlex.quote(d)} && {shlex.join(cmd)}) || {{ echo 'verify: the install failed'; exit 126; }}\n"
                    for d, cmd in install)
     limit = row["timeout"] + (INSTALL_TIMEOUT if install else 0)
     argv = [sys.executable, os.path.abspath(heavy.__file__)]

@@ -597,6 +597,14 @@ class TestQueue(_heavy.Case):
         got = self.go_([row("spoil", "echo changed > f.txt"), row("after", "cat f.txt", timeout="300")])
         self.assertEqual(got["after"]["output_tail"], "x", self.said)
 
+    def test_what_an_earlier_job_left_is_gone(self):
+        self.put(self.svc + "/.gitignore", "dist/\n")
+        git(self.svc, "add", "-A"), git(self.svc, "commit", "-qm", "ignore")
+        git(self.svc, "remote", "add", "origin", "git@github.com:acme/svc.git")               # one folder per repo, by its origin
+        got = self.go_([row(c, "pwd; test -e ../dist && echo STALE; mkdir ../dist", timeout="300") for c in ("one", "two")])
+        self.assertEqual(got["one"]["output_tail"], got["two"]["output_tail"], "the same folder, and nothing stale: " + self.said)
+        self.assertEqual({r["result"] for r in got.values()}, {"pass"}, self.said)
+
     def test_the_result_is_the_commands_own(self):
         got = self.go_([row(f"e{n}", f"exit {n}", timeout="300") for n in (1, 3, 75, 127)])
         self.assertEqual([(r["result"], r["exit_code"]) for r in got.values()],

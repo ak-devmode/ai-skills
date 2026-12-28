@@ -75,7 +75,7 @@ start to understand which skills exist and how they fit together.
 - `kalpa-*` — WellMed/Kalpa skills (`kalpa-coding-standards`, `kalpa-context`,
   `kalpa-generate-api`, `kalpa-migrate`, `kalpa-satu-sehat-fhir`). Flat top-level
   dirs, namespaced — a container dir registered only 2 of 6 (CLAUDE.md §3.8).
-- `member-record-amend/`, `pha-console/` — PMG Padma Care skills.
+- `member-record-amend/`, `pha-console/`, `pha-handover/` — PMG Padma Care skills.
 - `nano-banana/` — image generation helper.
 
 ### 1.4 Shared resources

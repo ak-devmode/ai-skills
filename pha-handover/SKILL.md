@@ -5,12 +5,12 @@ description: >-
   Faith or Glo) runs it before they stop working. It reads the member's chat, record and
   Desk tickets, asks the sender only about what is missing or conflicting, then writes a
   short handover the next person can act on without digging. Use it when the user types
-  "/pha-handover", pastes a rough handover note, or says things like "hand over Peter to
+  "/pha-handover", pastes a rough handover note, or says things like "hand over Anna to
   Glo", "bikin handover", "operan shift", "pass this to the afternoon shift" or "I'm off,
   what does Faith need to know". Do NOT use it to work out what a member means or to draft
   a reply to a member: that is pha-console.
 metadata:
-  version: 0.2.1
+  version: 0.3.0
 ---
 
 # PHA Handover
@@ -42,7 +42,7 @@ without asking anyone or reading back through the chat.
 
 2.7 **Ask the sender** (section 6), once, in one message.
 
-2.8 **Write the handover** (section 7) and show it. Change what the sender asks for.
+2.8 **Write the handover** (section 7) and show it. Change what the sender asks for. Then always ask: "Save this as a private note on the chat?" Text that is only shown or copied is not on record.
 
 2.9 **Save it only after the sender says yes**, with `save_handover`: one private note on each member's chat. Pass the `member_ref`, `people_key` and `chat_id` you were given. If the household has more than one chat, use the one where the case is being discussed, and ask if that is not clear. Leave out the heading: the tool adds it. Then give the sender the finished text it returns, so they can paste it into the Case Coordination WhatsApp group. Only say "saved" if the tool says SAVED or ALREADY SAVED. If the tool is not available or does not confirm, say it is NOT saved, say what the tool said, and give the text to copy. If that text still has "Patient-1" or similar in it, list who each one is by relation and chat ("Patient-1: the member", "Patient-2: her son") and tell the sender to put the real names in **before** pasting it anywhere.
 
@@ -146,7 +146,7 @@ Use this when the sender types "/pha-handover end of shift", "selesai shift" or 
 
 8.3 Then follow section 2 for the members they confirm. Put all questions in one message, grouped by member, conflicts first.
 
-8.4 A chat with someone who is not a member cannot be saved with the tool. Name it and let the sender write that note.
+8.4 Someone who is not a member is handed over the same way. Their `member_ref` starts with `CW-`. Write "not a member, no record" in Situation, and write "unknown" for anything only a record would show. If the sender says they are a member, tell them the record needs that phone number.
 
 8.5 When the handovers are saved, show the email rows: member, one-line situation, next action, who, by when. Earliest first, no links. After the sender says yes, send it once with `send_shift_summary`. It goes to the receiver, with Alex and Dr. Gita copied. Nothing is sent on a timer: if this step is skipped, there is no email. If the tool is not available or does not confirm, say the email was NOT confirmed as sent and give the rows to copy, with the same check for names as in 2.9.
 

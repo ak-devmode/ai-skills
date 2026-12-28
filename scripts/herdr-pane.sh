@@ -26,7 +26,8 @@ usage() { sed -n '13,22p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 command -v herdr >/dev/null || { echo "herdr-pane: herdr not installed" >&2; exit 3; }
 
 cmd="${1:-}"; shift || true
-H=(herdr)
+UI="$(dirname "$0")/herdr-ui.py"   # the one script that names the herdr program
+H=("$UI" terminal); on=""
 case "$cmd" in
   name)
     [ $# -ge 2 ] || usage
@@ -35,18 +36,18 @@ case "$cmd" in
     while [ $# -gt 0 ]; do
       case "$1" in
         --source)  source="${2:?--source needs a value}"; shift 2 ;;
-        --machine) H=(herdr --machine "${2:?--machine needs a value}"); shift 2 ;;
+        --machine) on="${2:?--machine needs a value}"; H=("$UI" terminal --machine "$on"); shift 2 ;;
         *) usage ;;
       esac
     done
     "${H[@]}" workspace list >/dev/null 2>&1 \
-      || { echo "herdr-pane: ${H[*]} server not answering — report and stop (never start it mid-skill)" >&2; exit 3; }
+      || { echo "herdr-pane: herdr${on:+ --machine $on} server not answering — report and stop (never start it mid-skill)" >&2; exit 3; }
     "${H[@]}" pane rename "$pane" "$label" >/dev/null || { echo "herdr-pane: rename failed for $pane" >&2; exit 1; }
     "${H[@]}" pane report-metadata "$pane" --source "$source" --display-agent "$label" >/dev/null \
       || { echo "herdr-pane: report-metadata failed for $pane" >&2; exit 1; }
     "${H[@]}" pane get "$pane" 2>/dev/null | grep -qF "$label" \
       || { echo "herdr-pane: label '$label' not visible on $pane after rename" >&2; exit 1; }
-    echo "named $pane: $label (source $source${H[2]:+, machine ${H[2]}})"
+    echo "named $pane: $label (source $source${on:+, machine $on})"
     ;;
   helper)
     exec "$(dirname "$0")/herdr-slot.py" helper "$@"
@@ -58,13 +59,13 @@ case "$cmd" in
       case "$1" in
         --workspace) ws="${2:?--workspace needs an id}"; shift 2 ;;
         --cwd)       cwd="${2:?--cwd needs a dir}"; shift 2 ;;
-        --machine)   H=(herdr --machine "${2:?--machine needs a value}"); shift 2 ;;
+        --machine)   on="${2:?--machine needs a value}"; H=("$UI" terminal --machine "$on"); shift 2 ;;
         *) usage ;;
       esac
     done
     [ -n "$ws" ] || { echo "herdr-pane: grid needs --workspace (no \$HERDR_WORKSPACE_ID here)" >&2; exit 2; }
     "${H[@]}" workspace list >/dev/null 2>&1 \
-      || { echo "herdr-pane: ${H[*]} server not answering — report and stop (never start it mid-skill)" >&2; exit 3; }
+      || { echo "herdr-pane: herdr${on:+ --machine $on} server not answering — report and stop (never start it mid-skill)" >&2; exit 3; }
     pid() { python3 -c 'import json,sys; d=json.load(sys.stdin)["result"]; print((d.get("root_pane") or d.get("pane"))["pane_id"])' 2>/dev/null; }
     split() {  # $1 pane, $2 direction, $3 ratio -> new pane id
       local out id

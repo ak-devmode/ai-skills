@@ -33,6 +33,7 @@ Exit: 0 ok · 1 herdr call failed, or refused · 2 usage · 3 no herdr server ·
 
 import argparse
 import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -66,10 +67,18 @@ def sh(cmd):
     return p.returncode, p.stdout, p.stderr
 
 
+def herdr_ui():
+    """herdr-ui.py, the one script that names the herdr programs."""
+    spec = importlib.util.spec_from_file_location("herdr_ui", os.path.join(os.path.dirname(os.path.abspath(__file__)), "herdr-ui.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 class Herdr:
     def __init__(self, machine=None):
         self.machine = machine
-        self.base = ["herdr"] + (["--machine", machine] if machine else [])
+        self.base = herdr_ui().Tui.cmd(machine)
         self.host = (machine or socket.gethostname()).split(".")[0].lower()
 
     def call(self, *args, soft=False):
@@ -340,7 +349,7 @@ def main(argv):
         a = ap.parse_args(argv)
     except SystemExit as exc:
         return 2 if exc.code else 0
-    if sh(["herdr"] + (["--machine", a.machine] if a.machine else []) + ["workspace", "list"])[0]:
+    if sh(herdr_ui().Tui.cmd(a.machine, "workspace", "list"))[0]:
         print("herdr-slot: herdr server not answering — report and stop (never start it mid-skill)", file=sys.stderr)
         return 3
     try:

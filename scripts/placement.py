@@ -29,6 +29,7 @@ Exit:   0 ok · 1 check-base refused / fetch-back failed · 2 usage · 3 could n
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -77,11 +78,19 @@ def read_accounts(path):
     return rows
 
 
+def herdr_ui():
+    """herdr-ui.py, the one script that names the herdr programs."""
+    spec = importlib.util.spec_from_file_location("herdr_ui", os.path.join(os.path.dirname(os.path.abspath(__file__)), "herdr-ui.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def reachable(host, local, timeout):
     if host == local:
         return True, "local"
-    rc, _, _ = sh(["herdr", "--machine", host, "workspace", "list"], timeout)
-    return rc == 0, "herdr server answers" if rc == 0 else f"herdr --machine {host} failed (rc {rc})"
+    ui = herdr_ui()
+    return ui.use(ui.pick_or_terminal(), host, sh).reachable(timeout)
 
 
 def login_live(host, local, key, seat, timeout):

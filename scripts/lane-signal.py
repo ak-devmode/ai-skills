@@ -23,7 +23,7 @@ reads them there over ssh and asks that machine's herdr server for pane state.
 Usage:
   lane-signal.py run  <run> <lane> -- <command...>       (exit code = the command's)
   lane-signal.py done <run> <lane> [note...]
-  lane-signal.py wait <run> --lane NAME=PANE [--lane ...] [--machine HOST]
+  lane-signal.py wait <run> --lane NAME=PANE [--lane ...] [--machine HOST]      (PANE: w1:p2, or t7 in the app)
                       [--idle-min 10] [--timeout-min 240] [--poll 30]
 Exit: 0 an event was printed · 1 timeout · 2 usage
 """
@@ -31,6 +31,7 @@ Exit: 0 an event was printed · 1 timeout · 2 usage
 import argparse
 import hashlib
 import datetime as dt
+import importlib.util
 import json
 import os
 import re
@@ -98,19 +99,24 @@ def waiting_on_shells(screen):
     return bool(SHELLS_RUNNING.search("\n".join(screen.splitlines()[-6:])))
 
 
+def herdr_ui():
+    """herdr-ui.py, the one script that names the herdr programs."""
+    spec = importlib.util.spec_from_file_location("herdr_ui", os.path.join(os.path.dirname(os.path.abspath(__file__)), "herdr-ui.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def pane_status(machine, pane):
-    h = ["herdr"] + (["--machine", machine] if machine else [])
-    try:
-        out = subprocess.run(h + ["pane", "get", pane], capture_output=True, text=True, timeout=30).stdout
-        st = json.loads(out)["result"]["pane"].get("agent_status") or "unknown"
-        if st == "idle":
-            screen = subprocess.run(h + ["pane", "read", pane, "--source", "visible"], capture_output=True,
-                                    text=True, timeout=30).stdout
-            if waiting_on_shells(screen):
-                return "waiting"
-        return st
-    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError):
-        return "unreachable"
+    ui = herdr_ui().for_address(pane, machine)
+    st = ui.status(pane)
+    if st == "idle":
+        rc, screen, _ = ui.look(pane)
+        if rc == 127:                             # the program did not run, or hung
+            return "unreachable"
+        if waiting_on_shells(screen):
+            return "waiting"
+    return st
 
 
 def cmd_wait(a):

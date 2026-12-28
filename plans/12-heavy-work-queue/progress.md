@@ -10,7 +10,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 12 | 🔄 In progress (2026-12-25) — 12.1 done, 12.2 merged and in use | `12-heavy-work-queue/` | Adds one command, `heavy`, that runs any big test or build on homelab2026 with the caller's exact files and returns its output and exit code, so the MBA stops slowing down when several agents work at once. Each run gets its own throwaway Postgres and RabbitMQ. When Alex asks, or homelab is full or unreachable, an AWS machine starts after a yes, deletes itself when idle, and stays under a monthly cap kept in private config. `/verify` then runs its checks through the same queue. It starts by fixing the `verdict-gate.py` memory growth that once starved homelab. | Alex |
 | 12.1 | ✅ Done (2026-12-25) — growth already fixed by #34/#35; evidence and regression test added | `12-heavy-work-queue/` | Phase 1 — verdict-gate.py stops eating memory: cause, bound and a regression test. | Alex |
 | 12.2 | 🔄 In progress (2026-12-26) — merged and in use since 2026-12-27; measure about 2026-12-31, then /verify | `12-heavy-work-queue/` | Phase 2 — heavy on homelab: queue, limits, reattach, own database per run, MBA fallback; sessions told to use it, then measured. | Alex |
-| 12.3 | 🔄 In progress (2026-12-27) — setup written, waiting for Alex to run it | `12-heavy-work-queue/` | Phase 3 — AWS on demand: ask first, delete when idle, monthly cap, settings in private config. | Alex |
+| 12.3 | ✅ Done (2026-12-28) — merged and live; Alex accepted that a machine frozen within seconds of a job's end loses that result ⚠ verify advisory: 1 blocked — see artifacts/verify-12.3-report.md | `12-heavy-work-queue/` | Phase 3 — AWS on demand: ask first, delete when idle, monthly cap, settings in private config. | Alex |
 | 12.4 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 4 — /verify through the queue, always on a clean copy of the reviewed commit. | Alex |
 <!-- plans-index:end -->
 
@@ -28,8 +28,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
-**Last action:** 12.2 Tasks 2.1 to 2.6 and 2.R done; `heavy` merged and in use since 2026-12-27
-**Next action:** 12.3: Alex's word on the one open check, then the merges. After 12.3 comes 12.4, then 12.2's measuring (Task 2.7) and 2.V
+**Last action:** 12.3 done and merged 2026-12-28 (AWS on demand); 12.2's `heavy` in use since 2026-12-27
+**Next action:** 12.4 Task 4.2 (compare three past units), then 12.2's measuring (Task 2.7) and 2.V
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
@@ -98,6 +98,8 @@ separator before the first row (`/promote` refuses a block missing a ladder leve
 | ai-skills | #58 | 12.1 | test: [verdict-gate] memory and time ceilings on a large scope | - | - | - |
 | ai-skills | #60 | 12.2 | feature: [scope 12.2] heavy: big tests and builds run on homelab through one queue | - | - | - |
 | dev-workbench | #12 | 12.2 | feature: heavy: homelab's slots and limits | - | - | - |
+| ai-skills | #73 | 12.3 | feature: heavy can use one AWS machine on demand | - | - | - |
+| dev-workbench | #19 | 12.3 | feature: settings and approval hook for heavy's AWS machine | - | - | - |
 <!-- ship:prblock:end -->
 
 ---
@@ -295,9 +297,9 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 ## Plan 12.3: AWS on demand
 
 ### Resume Context (Plan 12.3)
-**Last action:** 3.R done (round 3, outcomes accepted by Alex); 3.V run 2: six of seven pass (2026-12-28)
-**Next action:** Alex: accept the open one (a result is lost if the machine freezes within ten seconds of the job's end) and merge? Then PRs, ai-skills first
-**Open blockers:** that answer; starting a machine needs Alex's yes each time
+**Last action:** Plan complete — 7/7 tasks done; merged 2026-12-28 (ai-skills #73, dev-workbench #19)
+**Next action:** none here. For the closeout: the new subnet and rules go into pmg-docs `infrastructure/pbmc-vpc-system-map.md`
+**Open blockers:** none; starting a machine needs Alex's yes each time
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-aws (code) · ~/Projects/dev-workbench.worktrees/heavy-aws (settings), both on
   `feature/12-heavy-aws`
 
@@ -380,6 +382,33 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 #### Task 3.V: Verify 🟡 run 2 of 2
 - Six of seven pass. Open: `p3-scope-deliverables`, the ten seconds between a job's end and its upload. `artifacts/verify-12.3-report.md`
+- ✅ DONE 2026-12-28: Alex accepted that risk ("yes i accept that risk go ahead with all") and both PRs were merged.
+- The hook was tried in a live session after the merge: Claude Code asked, Alex approved once, and the one-use yes reached the command (empty config, so nothing could start).
+- Both machines run the merged version.
 
 ### Task Detail
 - **3.2** uses the configured machine type, not a small one: the group has one launch setting, and changing it would need Alex twice.
+
+## Plan 12.4: /verify through the queue
+
+### Resume Context (Plan 12.4)
+**Last action:** Task 4.1 done on `feature/12-heavy-verify` (2026-12-28)
+**Next action:** Task 4.2, then 4.R, 4.V
+**Open blockers:** none
+**Key files changed:** scripts/verify-run.py, templates/verify-contracts.md, verify/SKILL.md
+
+### Session: 2026-12-28
+
+#### Phase 0 ✅ DONE
+- Ready (pushed by its author). Worktree `~/.herdr/worktrees/ai-skills/feature-12-heavy-verify`, base `97607a9`.
+- Repo Graph check said DRIFT: ai-skills only for this scope's own unpublished notes; dev-workbench advanced on `main`. Went on.
+
+#### Task 4.1: /verify through heavy ✅ DONE
+- Every row runs in a detached worktree at the reviewed head. Only a class A row in a clean checkout at that head runs in place.
+- Long class B rows go through `heavy.py --history`; the job's record decides; a job that did not finish is `inconclusive`. `machine` and `job` are recorded.
+- **Files modified:** ai-skills/scripts/verify-run.py, scripts/tests/{test_verify_run,test_verdict_gate,_helpers}.py, templates/verify-contracts.md, verify/SKILL.md, .env.example
+- Tests on homelab: verify_run 47 pass (11 s, against over 80 s on the busy Mac), verdict_gate 85, judge 26, evidence_home 33, review 70, lever_candidates 7, verify_fixtures 10 (2 skipped).
+
+### Task Detail
+- **4.1** "Rows" means rows with a time limit over the default 120 s. A quick check gains nothing from a slot and could wait behind long jobs.
+- **4.1** A row that needs this Mac is recognised by its text (`~/`, `localhost`, `aws`, …) or says `VERIFY_HERE=1`.

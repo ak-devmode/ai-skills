@@ -436,6 +436,9 @@ class MergeLogTest(unittest.TestCase):  # 10.5-r1-12
                 found = [os.path.relpath(d, t) for d, _, fs in os.walk(t) if "merges-9.1.jsonl" in fs]
                 self.assertEqual(found, [where] if where else [], err.getvalue())
                 self.assertEqual("MERGE-UNLOGGED" in err.getvalue(), where is None)
+                if where is None:  # 13.0-r2-03: a refused place is never offered for a hand-made line
+                    self.assertNotIn("add this line", err.getvalue())
+                    self.assertIn("Never re-merge", err.getvalue())
 
 
 class DriverMergeTest(unittest.TestCase):

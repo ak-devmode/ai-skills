@@ -485,7 +485,7 @@ seconds, and every test that needs Postgres or RabbitMQ.
 - **It closes the unit** through §6.8 (review, verify, merge, phase report, Gate, Done) once, at the
   file's last checkpoint. A plan with several `## Phase` sections is still one unit: its earlier
   phase ends run no §6.8. Each saves its own report, `phase-report.py --scope <scope folder>
-  --unit {N}.{P} --phase <n>` (`<n>` from its `## Phase <n>` heading; it says that review and
+  --unit {N}.{P} --plan "$PLAN_FILE" --phase <n>` (`<n>` from its `## Phase <n>` heading; it says that review and
   verify are still to come), shows it, and applies its Gate.
 - **Any other checkpoint is a save point**, added by hand in a long phase: refresh both
   Resume Contexts, publish, go on to the next task. It carries no Gate. If one does, the plan
@@ -589,7 +589,7 @@ on a direct-to-main repo a branch diff is empty by construction.
      that runs `/plan` can register. Nobody turns on GitHub auto-merge.
 4. **Phase report — print it, then move on.** Once the unit is verified (and merged, if it
    merges), run `~/Projects/ai-skills/scripts/phase-report.py --scope <scope folder> --unit
-   {N}.{P}`. It saves `phase-report-{N}.{P}.md` beside the unit's verify report (`artifacts/`,
+   {N}.{P} --plan "$PLAN_FILE"`. It saves `phase-report-{N}.{P}.md` beside the unit's verify report (`artifacts/`,
    or the private evidence home, `verify-contracts.md` §7.4; it says where) and prints the same
    text: the outcome in one sentence, what is not covered (weak rows too), what is next, then
    checks, review and what was decided without them, folded. Exit 3 means it was not saved: fix

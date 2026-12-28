@@ -77,13 +77,15 @@ class PhaseReport(unittest.TestCase):
         self.assertEqual(out.count("<details>"), out.count("</details>"))
 
     def test_an_earlier_phase_of_one_file_keeps_its_own_report(self):  # 13.0-r1-11
-        put(os.path.join(self.scope, "9.1-thing-PLAN.md"),
+        plan = os.path.join(self.scope, "thing-PLAN.md")  # no number: /plan §2.2 (13.0-r2-01)
+        put(plan,
             "# P\n\n## Phase 1: Lay | out\n\n### 🔲 CHECKPOINT: one\n**Gate**: A human\n\n"
             "## Phase 2: Wire\n\n### 🔲 CHECKPOINT: two\n**Gate**: B concurrency\n\n"
             "## Phase 3: End\n\n### 🔲 CHECKPOINT: end\n**Gate**: C\n")
 
         def saved(*phase):
-            p = run("phase-report.py", "--scope", self.scope, "--unit", "9.1", "--projects", self.projects, *phase)
+            p = run("phase-report.py", "--scope", self.scope, "--unit", "9.1", "--projects", self.projects,
+                    "--plan", plan, *phase)
             return p.returncode, p.stdout, p.stderr
         texts = {}
         for args, name in ((("--phase", "1"), "9.1-p1"), (("--phase", "2"), "9.1-p2"), ((), "9.1")):
@@ -102,6 +104,21 @@ class PhaseReport(unittest.TestCase):
             code, out, err = saved("--phase", n)
             self.assertEqual((code, out), (2, ""), err)
             self.assertFalse(os.path.exists(os.path.join(self.art, f"phase-report-9.1-p{n}.md")))
+
+    def test_no_plan_file_is_a_usage_error(self):
+        for args, why in ((["--phase", "1"], "needs --plan"), (["--plan", "/nowhere-PLAN.md"], "no plan file")):
+            p = run("phase-report.py", "--scope", self.scope, "--unit", "9.1", "--projects", self.projects, *args)
+            self.assertEqual((p.returncode, p.stdout), (2, ""))
+            self.assertIn(why, p.stderr)
+
+    def test_a_waiting_phase_is_never_called_done(self):  # 13.0-r2-02
+        mod = load("phase-report.py")
+        for verdict in ("pass", "advisory", "blocked", "not-judged", "predates-gate", "?"):
+            self.assertNotRegex(mod.outcome("9.1", {"verdict": verdict}, [], []), r"(?i)\b(done|finished|complete)")
+        put(os.path.join(self.scope, "9.1-thing-PLAN.md"), "# P\n\n### 🔲 CHECKPOINT: end\n**Gate**: A human\n")
+        top = self.top(self.report())
+        self.assertIn("**Next:** no phase after this one. This phase ends at gate A (human).", top)
+        self.assertNotIn("closed out", top)
 
     def test_last_phase_says_the_scope_is_finished(self):
         self.assertIn("nothing left in this scope", self.top(self.report()))

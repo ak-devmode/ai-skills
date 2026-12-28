@@ -11,17 +11,18 @@ the driver's merges. Nothing is asked and nothing is decided here: the user read
 after the fact and amends one through `finish-table.py add --replace` (verify-contracts.md
 §3.1.1).
 
-  phase-report.py --scope DIR --unit N.P [--phase N] [--projects DIR] [--no-write]
+  phase-report.py --scope DIR --unit N.P [--plan FILE [--phase N]] [--projects DIR] [--no-write]
 
 `--phase N` is the end of an earlier `## Phase N` of a plan file with several (/plan §6.5): review
 and verify run once, at the file's end, so that report says they are still to come and is saved
-under its own name, phase-report-<unit>-p<N>.md.
+under its own name, phase-report-<unit>-p<N>.md. `--plan` is the unit's plan file, whatever its
+name; `--phase` needs it, and without it only a `<unit>-…PLAN.md` is found for the "Next" line.
 
 Writes phase-report-<unit>.md where the unit's verify report lives (unless --no-write): the
 scope's artifacts/, or the private evidence home it declares, because the report quotes
 evidence (§7.4). Reads it back and prints the same text. A missing or damaged record is
 reported as such, never as zero.
-Exit: 0 written/printed · 2 usage (no scope folder, no such earlier phase) · 3 not saved: the report did not read
+Exit: 0 written/printed · 2 usage (no scope folder, no such plan or earlier phase) · 3 not saved: the report did not read
 back, or its evidence home is refused.
 """
 import argparse
@@ -207,13 +208,14 @@ def merges_section(merges, problem):
 
 
 def outcome(unit, gate, logs, merges):
-    """The one sentence. `gate` decides it; nothing here upgrades what the gate said."""
+    """The one sentence. `gate` decides it; nothing here upgrades what the gate said, or says the
+    unit is done: its checkpoint's Gate comes after this report (/plan §6.8)."""
     blocks, unjudged = gate.get("blocks", []), gate.get("not_judged", [])
-    said = {"pass": "is done and every check it owns passes",
-            "advisory": f"finished with {len(blocks)} problem(s) the gate would stop on",
-            "blocked": f"is not done: {len(blocks)} problem(s) block it",
-            "not-judged": f"finished, but nobody judged {len(unjudged)} of its checks",
-            "predates-gate": "finished without checks: it is older than the gate",
+    said = {"pass": "passes every check it owns",
+            "advisory": f"has {len(blocks)} problem(s) the gate would stop on",
+            "blocked": f"has {len(blocks)} problem(s) that block it",
+            "not-judged": f"has {len(unjudged)} check(s) nobody judged",
+            "predates-gate": "has no checks: it is older than the gate",
             }.get(gate["verdict"], "has an unknown result: the gate could not evaluate it")
     last = [next((r for r in reversed(recs or []) if r.get("record") == "review"), None) for _, recs, _ in logs]
     said += "; review " + (", ".join(dict.fromkeys(str(r.get("verdict")) for r in last if r)) or "not recorded")
@@ -271,43 +273,41 @@ def stop_gate(text):
     return f". This phase ends at gate {stops[0][0]} ({stops[0][1].strip() or 'see its plan'})" if stops else ""
 
 
-def earlier_phase(scope, unit, n):
-    """(label, next line) of phase `n` of the unit's plan file. Raises unless a later phase follows
+def earlier_phase(plan, n):
+    """(label, next line) of phase `n` of a plan file. Raises unless a later phase follows
     it: the last one ends the unit, whose report takes no --phase."""
-    names = [f for f in sorted(os.listdir(scope)) if re.match(rf"{re.escape(unit)}-.*PLAN\.md$", f)]
-    if len(names) != 1:
-        raise ValueError(f"{len(names)} plan files for {unit} in {scope}")
-    with open(os.path.join(scope, names[0]), encoding="utf-8") as fh:
+    with open(plan, encoding="utf-8") as fh:
         text = fh.read()
     heads = list(PHASE.finditer(text))
     at = [i for i, h in enumerate(heads) if int(h[1]) == n]
     if len(at) != 1:
-        raise ValueError(f"{names[0]} has {len(at)} headings `## Phase {n}`")
+        raise ValueError(f"{plan} has {len(at)} headings `## Phase {n}`")
     if at[0] + 1 == len(heads):
-        raise ValueError(f"{names[0]} has no phase after {n}; report the unit without --phase")
+        raise ValueError(f"{plan} has no phase after {n}; report the unit without --phase")
     this, after = heads[at[0]], heads[at[0] + 1]
     return (f"phase {n}" + (f" ({cell(this[2])})" if this[2].strip() else ""),
             f"**Next:** phase {after[1]} of the same plan" + (f" — {cell(after[2])}" if after[2].strip() else "")
             + stop_gate(text[this.end():after.start()]) + ".")
 
 
-def next_line(scope, unit):
+def next_line(scope, unit, plan=None):
     """The next plan of this scope not marked Done, and the gate this phase ends at if it waits
     for a person, a deploy or a one-way step (/plan §11.8.4)."""
-    rows, own, plans = index_rows(scope), None, []
+    rows, own, plans = index_rows(scope), plan, []
     for name in os.listdir(scope):
         m = re.match(r"(\d+)\.(\d+)-.*PLAN\.md$", name)
         if m:
             plans.append(((int(m[1]), int(m[2])), f"{m[1]}.{m[2]}", name))
-            own = name if plans[-1][1] == unit else own
+            own = own or (os.path.join(scope, name) if plans[-1][1] == unit else None)
     pending = [u for _, u, _ in sorted(plans)
                if u != unit and not re.search(r"✅|\bdone\b", rows.get(u, ("",))[0], re.I)]
-    line = "**Next:** " + (f"{pending[0]} — {cell(rows[pending[0]][1]) if pending[0] in rows else 'no index row'}"
-                           if pending else "nothing left in this scope; it can be closed out")
+    gate = ""
     if own:
-        with open(os.path.join(scope, own), encoding="utf-8") as fh:
-            line += stop_gate(fh.read())
-    return line + "."
+        with open(own, encoding="utf-8") as fh:
+            gate = stop_gate(fh.read())
+    last = "no phase after this one" if gate else "nothing left in this scope; it can be closed out"
+    return "**Next:** " + (f"{pending[0]} — {cell(rows[pending[0]][1]) if pending[0] in rows else 'no index row'}"
+                           if pending else last) + gate + "."
 
 
 def folded(title, *sections):
@@ -317,7 +317,7 @@ def folded(title, *sections):
     return out + ["</details>", ""]
 
 
-def render(scope, unit, projects, phase=None):
+def render(scope, unit, projects, plan=None, phase=None):
     gate = read_gate(scope, unit, projects)
     verify, path, problem = verify_text(scope, unit, projects)
     logs = review_logs(scope, unit)
@@ -328,9 +328,9 @@ def render(scope, unit, projects, phase=None):
         merges, merge_problem = None, f"Merge log not read: {cell(str(e).splitlines()[0])}"
     rows = rows_section(scope, unit)
     head = [f"# Phase report — {unit}", "", outcome(unit, gate, logs, merges), "", "**Not covered:**", "",
-            *gaps(gate, logs, verify, problem, rows, merge_problem), "", next_line(scope, unit), ""]
+            *gaps(gate, logs, verify, problem, rows, merge_problem), "", next_line(scope, unit, plan), ""]
     if phase is not None:
-        label, after = earlier_phase(scope, unit, phase)
+        label, after = earlier_phase(plan, phase)
         head = [f"# Phase report — {unit}, {label}", "",
                 f"**Outcome:** {unit} {label} has ended; nothing in it is reviewed or verified yet.", "",
                 "**Not covered:**", "",
@@ -351,6 +351,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--scope", required=True)
     ap.add_argument("--unit", required=True)
+    ap.add_argument("--plan")
     ap.add_argument("--phase", type=int)
     ap.add_argument("--projects", default=vl.PROJECTS)
     ap.add_argument("--no-write", action="store_true")
@@ -359,8 +360,11 @@ def main(argv=None):
     if not os.path.isdir(scope):
         print(f"phase-report: no scope folder {scope}", file=sys.stderr)
         return 2
+    if a.phase is not None and not a.plan or a.plan and not os.path.isfile(a.plan):
+        print(f"phase-report: {f'no plan file {a.plan}' if a.plan else '--phase needs --plan <plan file>'}", file=sys.stderr)
+        return 2
     try:
-        text = render(scope, a.unit, a.projects, a.phase)
+        text = render(scope, a.unit, a.projects, a.plan, a.phase)
     except ValueError as e:  # earlier_phase's; a ContractError is handled where it is raised
         print(f"phase-report: {e}", file=sys.stderr)
         return 2

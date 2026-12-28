@@ -41,7 +41,7 @@ class CheckpointRule(unittest.TestCase):
     def test_every_phase_end_saves_a_report(self):  # 13.0-r1-11
         sec = self.section()
         self.assertIn("save the phase report", sec)
-        self.assertIn("--unit {N}.{P} --phase <n>`", sec)
+        self.assertIn('--unit {N}.{P} --plan "$PLAN_FILE" --phase <n>`', sec)
 
     def test_the_gate_is_settled_before_done(self):  # 13.0-r1-09: Done stops the clock
         text = flat("plan/SKILL.md")

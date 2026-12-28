@@ -393,7 +393,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.4)
 **Last action:** Task 4.1 done on `feature/12-heavy-verify` (2026-12-28)
-**Next action:** 22.2 once more both ways, then verify run 2 (the last without asking); merge only if it passes
+**Next action:** verify run 2 (the last without asking); merge only if it passes
 **Open blockers:** none
 **Key files changed:** scripts/verify-run.py, templates/verify-contracts.md, verify/SKILL.md
 
@@ -455,6 +455,9 @@ Quick rows ran here both times, with the same verdicts. 211.9 and 22.2 ran on `6
 | 153.2 lint | pass, 33 | pass, 16 | same |
 
 - An extra queue run of 22.2 on `291ccd5`, overlapping this comparison: suites pass on homelab; web fail here, ten unit tests over their 5 s limit under load.
+
+- 22.2 once more on `66e693e`, both ways, nothing else of mine running: all six rows the same, all pass (suites 153 s here, 161 s on homelab).
+- So on the final code each of the three units (211.9, 22.2, 153.2) has a pair of runs with every verdict the same. Every row of every comparison run, the flaky ones too: `artifacts/compare-12.4.jsonl` (`cmp` = first, `cmp2` = second, `cmp3` = final code; `queue` and `local` name the side).
 
 ### Task Detail
 - **4.1** "Rows" means rows with a time limit over the default 120 s. A quick check gains nothing from a slot and could wait behind long jobs.

@@ -10,7 +10,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 12 | 🔄 In progress (2026-12-25) — 12.1 done, 12.2 merged and in use | `12-heavy-work-queue/` | Adds one command, `heavy`, that runs any big test or build on homelab2026 with the caller's exact files and returns its output and exit code, so the MBA stops slowing down when several agents work at once. Each run gets its own throwaway Postgres and RabbitMQ. When Alex asks, or homelab is full or unreachable, an AWS machine starts after a yes, deletes itself when idle, and stays under a monthly cap kept in private config. `/verify` then runs its checks through the same queue. It starts by fixing the `verdict-gate.py` memory growth that once starved homelab. | Alex |
 | 12.1 | ✅ Done (2026-12-25) — growth already fixed by #34/#35; evidence and regression test added | `12-heavy-work-queue/` | Phase 1 — verdict-gate.py stops eating memory: cause, bound and a regression test. | Alex |
 | 12.2 | 🔄 In progress (2026-12-26) — merged and in use since 2026-12-27; measure about 2026-12-31, then /verify | `12-heavy-work-queue/` | Phase 2 — heavy on homelab: queue, limits, reattach, own database per run, MBA fallback; sessions told to use it, then measured. | Alex |
-| 12.3 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 3 — AWS on demand: ask first, delete when idle, monthly cap, settings in private config. | Alex |
+| 12.3 | 🔄 In progress (2026-12-27) — setup written, waiting for Alex to run it | `12-heavy-work-queue/` | Phase 3 — AWS on demand: ask first, delete when idle, monthly cap, settings in private config. | Alex |
 | 12.4 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 4 — /verify through the queue, always on a clean copy of the reviewed commit. | Alex |
 <!-- plans-index:end -->
 
@@ -29,9 +29,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** 12.2 Tasks 2.1 to 2.6 and 2.R done; `heavy` merged and in use since 2026-12-27
-**Next action:** `/plan 12.3` (AWS on demand) can start now, once Alex says go: its status is still Draft, and its first step is the setup
-  script for Alex to run. Separately, 12.2 Task 2.7: about 2026-12-31, measure the days of use and write artifacts/heavy-week-1.md; then 2.V
-**Open blockers:** none
+**Next action:** 12.3 Task 3.1: Alex runs `bash ~/cc/heavy-aws-setup.sh` again, now for the right account; then 3.2. After 12.3 comes 12.4, then 12.2's measuring (Task 2.7) and 2.V
+**Open blockers:** 12.3 Task 3.1 (Alex)
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
 ---
@@ -46,6 +45,11 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-26) Alex: land 12.1, start 12.2 (flips it to Ready to execute).
 - (2026-12-26) Containers get their label and limit from a per-job Docker socket, not design.md §4's `docker` wrapper: testcontainers bypasses a wrapper, and one mechanism covers both.
 - (2026-12-25) Alex: 12.1 runs reduced. #34/#35 (2026-11-28/29) had already bounded the gate, which the scope missed; what is left is the evidence and the regression test.
+- (2026-12-27) Alex: run the remaining phases now. Measuring `heavy` (12.2 Task 2.7) comes at the end, to validate the effort; it blocks nothing.
+- (2026-12-28) Alex: the AWS machine goes in the other account, in its normal network. The first setup went to the wrong one (Claude's proposal). The private config names it.
+- (2026-12-28) Alex: the machine gets a subnet of its own there, behind the network's existing NAT gateway; no inbound access.
+- (2026-12-28) Alex: low-risk work where errors are fine, so no unnecessary redundancy in the AWS part. One subnet, one zone, one rule keeping it off the other servers. Replaces design.md §7's second "go to zero" 15 minutes after the first: only the one at maximum age and the daily one stay.
+- (2026-12-28) Alex: the first account's setup stays, simplified the same way and dormant, to offer to Hamzah when needed.
 
 ---
 
@@ -285,3 +289,53 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
   `--db` and `--mq` start theirs the same way.
 - Private Go modules: the versions the module graph names are copied into the runner's download cache; `GOPRIVATE` and
   `GOVCS=…:off` then make a missing one fail without a public lookup.
+
+---
+
+## Plan 12.3: AWS on demand
+
+### Resume Context (Plan 12.3)
+**Last action:** Task 3.1's setup moved to the account and network Alex named (2026-12-28); not run there yet
+**Next action:** Alex runs `bash ~/cc/heavy-aws-setup.sh` and `bash ~/cc/heavy-aws-setup-kalpa.sh` (simplifies the first account's dormant setup; blocks nothing); then Task 3.2 (Alex said yes to starting its machine, in the right account only)
+**Open blockers:** Task 3.1 (Alex); starting a machine needs Alex's yes each time
+**Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-aws (code) · ~/Projects/dev-workbench.worktrees/heavy-aws (settings), both on
+  `feature/12-heavy-aws`
+
+### Session: 2026-12-27
+
+#### Phase 0: Pre-flight ✅ DONE
+- Repo Graph: both repos read "diverged" only for uncommitted files outside this plan (scope 11's review notes; one line in dev-workbench's
+  settings.json). Nothing in them touches 12.3. Status set to Ready to execute on Alex's word.
+
+#### Task 3.1: One-time setup ⏸️ WAITING_HUMAN
+- **Files modified:** ai-skills scripts/heavy-vm.yaml, scripts/heavy_vm.py (`setup`), scripts/tests/test_heavy_vm.py (`221c9fa`); dev-workbench
+  config/heavy/heavy.toml `[aws]` (`edead9d`); `~/cc/heavy-aws-setup.sh`.
+- One CloudFormation stack. It has its own network, since the account has no default one. Its machine role is narrower than AWS's standard
+  one, which can read every stored parameter in the account.
+- Checked: AWS's template validation, cfn-lint, 5 tests with a stand-in AWS, and that Alex's login may do each step. Nothing was created.
+- Account, machine and cap are proposals in the private config; Alex accepts them by running the script.
+
+### Session: 2026-12-28
+
+#### Task 3.1: One-time setup, moved to another account ⏸️ WAITING_HUMAN
+- **Files modified:** ai-skills scripts/heavy-vm.yaml, scripts/heavy_vm.py, scripts/tests/test_heavy_vm.py (`c97a5fd`); dev-workbench
+  config/heavy/heavy.toml (`a6c5931`); `~/cc/heavy-aws-setup.sh`; a removal script in `~/cc/`.
+- Alex ran the first setup on 2026-12-27; it completed without errors, but in the wrong account. No machine ever started there and its
+  bucket is empty. Its stack is to be removed.
+- The network is now an existing one, named in the private config, and production servers share it. The machine's firewall rules allow
+  nothing in, and out to public addresses only, so a test cannot reach those servers' private addresses.
+- Checked: AWS's template validation in the new account, cfn-lint, 6 tests, and that Alex's login may do each step.
+
+#### Task 3.1: A subnet of its own ⏸️ WAITING_HUMAN
+- **Files modified:** the same four files (ai-skills `6b93100`, dev-workbench `03c6963`). Replaces the entry above's public subnets and firewall list.
+- One closed-off subnet in the shared network: no public address, nothing in, out only through the existing NAT gateway. The subnet's own
+  network rules refuse every private address both ways. One zone only: if AWS has no machine free there, the start fails.
+- Known cost: test traffic leaves from the same public address as the real servers, and AWS charges for data through the gateway.
+- Checked: AWS's template validation, cfn-lint, 6 tests. Not run yet.
+
+- Then trimmed to one deny rule instead of six (`c0fbdd0`), at Alex's word; checked the same way.
+- The first account's stack is not removed after all. Its settings are a second file, `heavy-kalpa.toml` (`db59640`), that `heavy` never reads;
+  `~/cc/heavy-aws-setup-kalpa.sh` applies them. Hamzah's use of it needs their public key and a check of their AWS login.
+
+### Task Detail
+- **3.2** uses the configured machine type, not a small one: the group has one launch setting, and changing it would need Alex twice.

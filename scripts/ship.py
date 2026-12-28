@@ -876,27 +876,30 @@ class Engine:
             return "done"
         g = self.git(repo)
         g.fetch()
+        merged, sha = sha, self.pushed_by(g, lv, sha)  # events keep GitHub's sha, which proven() is asked for
         if not self.deploys(g, lv, repo, f"{sha}^1", sha):
-            self.emit(lv, repo, n, "deploy", "n/a", ref=sha)
+            self.emit(lv, repo, n, "deploy", "n/a", ref=merged)
             return "done"
-        return self.prove(lv, repo, n, sha)
+        return self.prove(lv, repo, n, sha, merged)
 
-    def prove(self, lv, repo, n, sha):
-        """"done" once the CD run of `sha` on `lv` succeeded and the level serves it; #0 is no PR of this run."""
+    def prove(self, lv, repo, n, sha, merged=None):
+        """"done" once the CD run of `sha` on `lv` succeeded and the level serves it; #0 is no PR of this run.
+        Events carry `merged` (GitHub's merge sha) when the push that deployed it was another commit's."""
+        merged = merged or sha
         if self.proven(lv, repo, sha):
             return "done"
         rc, g, wf = self.rc(repo), self.git(repo), self.cd_workflow(repo, lv)
         st = self.gh.cd_run(rc["slug"], lv, sha, wf)
         if st in (None, "pending"):
             return self.wait(("cd", lv, repo, sha), f"{repo} CD for {sha[:8]}")
-        self.emit(lv, repo, n, "cd", "ok" if st == "success" else "fail", ref=sha)
+        self.emit(lv, repo, n, "cd", "ok" if st == "success" else "fail", ref=merged)
         if st != "success":
             raise Stop(f"{repo} {lv} CD failed for {sha[:8]}")
         t = sl.deploy_target(self.cfg, repo, lv)
         if sl.workflow_proof(self.cfg, repo):
             self.journal(event="proof", repo=repo, level=lv, sha=sha,
                          why=f'proof = "workflow": {os.path.basename(wf)} succeeded for {sha[:8]}, no host read')
-            self.emit(lv, repo, n, "deploy", "ok", ref=sha)
+            self.emit(lv, repo, n, "deploy", "ok", ref=merged)
             return "done"
         nginx = t.get("serve_port") is None
         obs = self.host.serving(self.cfg["envs"].get(lv, lv), t)
@@ -907,17 +910,28 @@ class Engine:
                 ok, why, code = sl.judge_proof(obs, later, rc.get("migrates", False), nginx=nginx)
                 why = f"superseded by {later[:8]}: {why}"
         if not ok and code == "record":  # D65: no wait makes a missing completion record appear
-            self.emit(lv, repo, n, "deploy", "fail", ref=sha)
+            self.emit(lv, repo, n, "deploy", "fail", ref=merged)
             raise Stop(f"{repo} {lv} deploy not proven: {why}")
         if not ok:  # every other gap waits to its deadline, then STOPs (11.1-r1-09)
             try:
                 return self.wait(("deploy", lv, repo, sha), f"{repo} {lv} deploy proof ({why})")
             except Stop:
-                self.emit(lv, repo, n, "deploy", "fail", ref=sha)
+                self.emit(lv, repo, n, "deploy", "fail", ref=merged)
                 raise Stop(f"{repo} {lv} deploy not proven within {self.cfg['max_wait_minutes']} min: {why}") from None
         self.journal(event="proof", repo=repo, level=lv, sha=sha, why=why)
-        self.emit(lv, repo, n, "deploy", "ok", ref=sha)
+        self.emit(lv, repo, n, "deploy", "ok", ref=merged)
         return "done"
+
+    @staticmethod
+    def pushed_by(g, lv, sha):
+        """The commit whose push brought `sha` to `lv`: `sha` itself when it is on the level's
+        first-parent line. A PR whose commits landed inside another PR reads MERGED at an inner
+        commit, which no push ever carried and so no CD run names (246+250: consultation #443
+        inside #448 waited out its 90 min); its deploy is the outer merge's."""
+        for c in g.run("rev-list", "--first-parent", "--reverse", f"{sha}..origin/{lv}").split():
+            if g.ok("merge-base", "--is-ancestor", sha, c):
+                return sha if g.tip(f"{c}^1") == sha else c
+        return sha
 
     @staticmethod
     def superseded(g, obs, sha):

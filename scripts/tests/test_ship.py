@@ -13,6 +13,7 @@ import json
 import time
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -1492,6 +1493,29 @@ class ProdGate(Fixture):
         self.assertIn("intent (scopes, PRs, repos, migrations) changed", self.stop())
         self.assertEqual(len(self.asked), 1)
         self.assertNotIn("main", [b for _, b, _ in self.gh.merges])
+
+    def test_intent_stop_names_a_next_step_that_works(self):  # WellMed run 20261228-155627-0477
+        """`resume` compares with the hash `run` stored, so it can only STOP again; the printed
+        command must be a new run that finishes, with the stopped run's flags."""
+        def grow(slug, base, n):
+            self.gh.on_merge = None
+            with open(self.p) as fh:
+                text = fh.read()
+            with open(self.p, "w") as fh:
+                fh.write(sl.prblock_add(text, ["develop", "staging", "main"], "svc", 2, "1.2", "pr 2"))
+        self.gh.on_merge = grow
+        self.assertEqual(self.ship("run", "--config", self.cfg, "--to", "main", "--fast", "s1"), 1, self.out)
+        old = self.stop().split()[1].rstrip(":")
+        for _ in range(2):  # the old run stays refused, and says the same each time
+            self.assertIn("intent (scopes, PRs, repos, migrations) changed", self.stop())
+            self.assertNotIn("ship.py resume", self.stop())
+            step = shlex.split(self.stop().split(" — then: ship.py ")[1])
+            self.assertEqual(step, ["run", "--config", self.cfg, "--to", "main", "--fast", "s1"])
+            self.out.clear()
+            self.assertEqual(self.ship("resume", old), 1, self.out)
+        self.out.clear()
+        self.assertEqual(self.ship(*step), 0, self.out)
+        self.assertEqual(len(self.asked), 2)  # the new intent got its own yes
 
     def test_prod_gate_rechecks_intent_after_the_yes(self):  # verify 11.1 prod-gate-token
         def ask(prompt):  # the block grows while the confirmation waits on the TTY

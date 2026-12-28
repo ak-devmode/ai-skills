@@ -31,7 +31,7 @@ correct answer is enforced by `scripts/verify-run.py`, `scripts/verdict-gate.py`
 
 | # | Artifact | Writer | Readers |
 |---|---|---|---|
-| §3 | `finish-conditions.md` | `/scope`; `/plan` self-heal drafts it, Alex confirms | `verify-run.py`, `verdict-gate.py`, `/verify`, `/closeout` |
+| §3 | `finish-conditions.md` | `/scope`; `/plan` self-heal drafts it (standing policy, no approval) | `verify-run.py`, `verdict-gate.py`, `/verify`, `/closeout` |
 | §4 | `artifacts/verify-<unit>.jsonl` | `verify-run.py` only (all three run states) | `verdict-gate.py`, `/verify`, `/closeout` |
 | §5 | gate result (stdout + exit) | `verdict-gate.py` | `plans-index.py status`/`validate`, `/plan`, `/closeout` |
 | §6 | `artifacts/review-<unit>.jsonl` | `review/scripts/review.py` (`record`, `dispose`) | `verdict-gate.py` (coverage), `/verify` (rejection audit) |
@@ -64,7 +64,7 @@ is no threshold score — a rung-2 proof isn't blocked by a number, it is visibl
 
 **Writer:** `/scope` (template `templates/finish-conditions.md.template`, through
 `scripts/finish-table.py`); on an older scope with none, `/plan` drafts it from the scope's
-deliverables and Alex confirms once.
+deliverables and writes it; approved by standing policy (§3.1.1), nobody is asked.
 **Readers:** `verify-run.py` (executes rows), `verdict-gate.py` (evaluates rows), `/verify`
 (judges `judge` rows), `/closeout` (runs all rows).
 
@@ -80,12 +80,12 @@ Optional `**Evidence:** <path>` names the private evidence home of a scope in a 
 **Writer in practice:** `scripts/finish-table.py` (`init` with the standard rows per
 phase, `add` with the revision bump) — never typed by hand.
 
-3.1.1 **`**Approved:**`** — the human checkpoint on the table (Alex, 2026-09-29). `init`
-writes `pending`; `finish-table.py approve --by <name>` writes `rev <N> — <who>, <date>`,
-run only on the user's explicit yes after they have read the rows in plain English; `add`
-resets it to `pending`, because a changed table is a new promise. The gate blocks
-(`table-approval`) while the line names anything but the current revision. A table with no
-`**Approved:**` line predates the checkpoint and is exempt — from both this and §6.4.
+3.1.1 **`**Approved:**`** — approved by standing policy (Alex, 2026-10-29, scope 10.5;
+the human checkpoint of 2026-09-29 is retired). `init` and `add` write `rev <N> — standing
+policy, <date>` for the revision they write; nobody is asked, and the gate never blocks on
+this line. An older `pending` or `rev <N> — <who>, <date>` line still parses. The line's
+presence marks a table under the current contract, which wants review outcomes accepted
+(§6.4); a table with no `**Approved:**` line predates that and is exempt from §6.4.
 
 3.2 **One row per check**, columns in this order:
 

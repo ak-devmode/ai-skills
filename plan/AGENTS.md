@@ -22,13 +22,7 @@ Known plans directories:
 Check scope subdirectories — named `<N>-<slug>/` (current convention) or
 `scope-<slug>/` (legacy) — for child plans generated from a scope.
 
-Progress file naming:
-
-- `39.2-foo-bar-PLAN.md` -> `39.2-foo-bar-PROGRESS.md`
-- `foo-bar-PLAN.md` -> `foo-bar-PROGRESS.md`
-- `PLAN.md` -> `PROGRESS.md`
-
-The progress file lives beside the plan file.
+Where progress is written is `SKILL.md` §2.3: a child plan writes a `## Plan {N}.{P}` section in the scope's `progress.md` (never a `<stem>-PROGRESS.md`); only a standalone plan has its own `<stem>-PROGRESS.md` beside the plan file.
 
 ## 3. First Run
 
@@ -62,7 +56,7 @@ Log Phase 0 in the progress file.
 3. If the next task is `HUMAN`, do not execute it. Log `WAITING_HUMAN`, tell the user what to do, and stop.
 4. If the next task is `AI`, execute it fully, log it, and continue until a checkpoint, human task, failure, or phase boundary.
 5. If the next task is `AI+HUMAN_REVIEW`, execute it, log it, then stop for user review.
-6. Stop at every `CHECKPOINT` until the user explicitly tells you to continue.
+6. At a `CHECKPOINT`, `SKILL.md` §6.5 and §11.8.4 decide whether the plan stops or continues; follow them, and never stop only to ask the user to look at the phase report.
 7. If a task fails, log `FAILED` with what happened and stop.
 
 ## 6. Progress Logging

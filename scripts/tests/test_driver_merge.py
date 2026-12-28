@@ -393,6 +393,22 @@ ROUTES = [
 ]
 
 
+class MergeLogTest(unittest.TestCase):  # 10.5-r1-12
+    def test_log_reads_back_and_a_failed_write_says_how_to_recover(self):
+        with tempfile.TemporaryDirectory() as t:
+            rec = {"slug": "o/r", "pr": 7, "sha": "f" * 40, "base": "develop", "flags": []}
+            dm.log_merge(t, "9.1", rec)
+            with open(os.path.join(t, "artifacts", "merges-9.1.jsonl")) as fh:
+                self.assertEqual(json.loads(fh.read())["pr"], 7)
+            blocked = os.path.join(t, "blocked")
+            open(blocked, "w").close()  # a file where the artifacts folder must go
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                dm.log_merge(blocked, "9.1", rec)
+            self.assertIn("MERGE-UNLOGGED o/r#7", err.getvalue())
+            self.assertIn("never re-merge", err.getvalue())
+
+
 class DriverMergeTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -647,6 +663,8 @@ class DriverMergeTest(unittest.TestCase):
         packets = [readj(os.path.join(outbox, f)) for f in files
                    if f.startswith("pk") and f.endswith(".json") and not f.endswith(".state.json")]
         events = [readj(os.path.join(outbox, f)) for f in files if f.startswith("evt-")]
+        log = os.path.join(scope, "artifacts", "merges-10.3.jsonl")  # scope 10.5: the phase report reads it
+        self.merge_log = [json.loads(l) for l in open(log)] if os.path.exists(log) else []
         return rc, out.getvalue(), calls, packets, events
 
     def test_first_err_redacts_before_clipping(self):  # 11.1-r3-01
@@ -694,6 +712,7 @@ class DriverMergeTest(unittest.TestCase):
                     self.assertEqual([e["kind"] for e in events], ["merged"], out)
                     self.assertIn("pr=7", events[0]["body"])
                     self.assertIn("sha=" + "f" * 40, events[0]["body"])
+                    self.assertEqual([(m["pr"], m["sha"]) for m in self.merge_log], [(7, "f" * 40)])
                     self.assertEqual(packets, [])
                     if want.get("event"):
                         self.assertIn(want["event"], events[0]["body"])
@@ -701,6 +720,7 @@ class DriverMergeTest(unittest.TestCase):
                     self.assertIn("refused" if want.get("no_gh") else
                                   "MERGED-ELSEWHERE" if "readback_head" in o else "NOT MERGED", out)
                     self.assertEqual(events, [])
+                    self.assertEqual(self.merge_log, [])
                     if not o.get("merge_rc") and not o.get("readback") and "readback_head" not in o:
                         self.assertEqual(merges, [], "a refused PR must never reach gh pr merge")
                     door = want.get("packet", "two-way") if "packet" in want else "two-way"

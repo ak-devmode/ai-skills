@@ -101,6 +101,7 @@ Exit:   0 eligible (check) / merged and event written (merge) · 1 refused / not
         2 usage · 4 merged, event not written
 """
 import argparse
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -111,6 +112,9 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import verify_lib as vl  # noqa: E402
+
 PACKET = os.path.join(HERE, "packet.py")
 VERDICT_GATE = os.path.join(HERE, "verdict-gate.py")
 REVIEW_PY = os.path.join(os.path.dirname(HERE), "review", "scripts", "review.py")
@@ -792,6 +796,18 @@ def supersede(repo, kind, head, label, pid):
               f"driver-merge: warning: {old} not marked stale ({first_err(err, src)})", file=sys.stdout if src == 0 else sys.stderr)
 
 
+def log_merge(scope, unit, rec):
+    """Append the merge to <scope>/artifacts/merges-<unit>.jsonl for phase-report.py (scope
+    10.5). The merge already landed: a failed write is a warning, never a refusal."""
+    path = os.path.join(scope, "artifacts", f"merges-{unit}.jsonl")
+    try:
+        vl.append_verified(path, [rec])  # written, then read back (ARCHITECTURE §3.9)
+    except (OSError, vl.ContractError) as e:
+        print(f"driver-merge: MERGE-UNLOGGED {rec['slug']}#{rec['pr']} {rec['sha']} — merged, but {path} "
+              f"did not read back ({str(e).splitlines()[0]}); add this line to it by hand, never re-merge: "
+              f"{json.dumps(rec)}", file=sys.stderr)
+
+
 def post_event(repo, body):
     rc, out, err = sh([sys.executable, PACKET, "event", "--kind", "merged", "--body", body, "--driver"],
                       cwd=repo, timeout=60)
@@ -1070,6 +1086,9 @@ def main(argv):
             flags += [f"branch updated to {facts['updated'][:12]}"] if facts["updated"] else []
             print(f"MERGED {facts['label']} {sha}" + (f" · {gh_flag}" if gh_flag else ""))
             body = f"repo={facts['slug']} pr={a.pr} base={facts['base']} sha={sha}" + "".join(f" · {f}" for f in flags)
+            log_merge(a.scope, a.unit, {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                                        "slug": facts["slug"], "pr": a.pr, "base": facts["base"], "sha": sha,
+                                        "flags": flags})
             return EXIT_OK if post_event(a.repo, body) else EXIT_NO_EVENT
         failed = [("merge", why)]
         print(f"  [FAIL] merge: {why}")

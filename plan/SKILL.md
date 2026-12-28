@@ -1,6 +1,6 @@
 ---
 name: plan
-version: 3.21.0
+version: 3.22.0
 effort: high
 description: |
   Execute tasks from a structured plan document step by step, logging progress and
@@ -174,9 +174,9 @@ The three fields this skill *acts* on:
   has pushed; someone else's `Draft` fails pre-flight (§5.3).
 - **`Type`** per task: `AI` (autonomous) · `HUMAN` (stop and wait) · `AI+HUMAN_REVIEW`
   (execute, then stop for review before marking complete).
-- **`Gate`** on each phase CHECKPOINT: A human · B concurrency · C review/merge ·
-  D deploy/verify · E irreversible · F compliance. Set by `/scope`, read here to decide
-  whether to suggest `/clear` (§11.8.4). A plan predating gate tagging is treated as B/C.
+- **`Gate`** on the phase-ending CHECKPOINT: A human · B concurrency · C review/merge ·
+  D deploy/verify · E irreversible · F compliance. Set by `/scope`; §11.8.4 decides from it
+  whether the plan stops or continues. No Gate field (a plan predating gate tagging) continues.
 
 ### 3.1 Stamp `Executed by` at phase start — write it, never ask for it
 
@@ -325,7 +325,7 @@ Loaded During Planning)` alongside the CLAUDE/ARCH/CROSS-REPO entries.
 
 5.6.2a **Self-heal: a scope with no `finish-conditions.md`.** Scopes created before the
 verification gate have no finish table, and without one `/verify` cannot run (§6.8).
-Draft one, and ask once:
+Draft one and write it — nobody is asked (§5.6.2b):
 
 1. From the scope's Plans table (or its index rows), sort the phases into **started**
    (Done, or with any task logged, including this one if it is resuming) and **not
@@ -340,20 +340,18 @@ Draft one, and ask once:
    `N.P=repo,…` means the phase commits to those repos (read from the plan's Input and
    Output paths); `N.P` alone means it commits nothing. Deliverable rows come from
    `scope.md`'s phase sections (`/scope` §5.10 says how to write them).
-3. **Halt once.** Show the drafted rows in plain English, the way `/scope` §5.10.1 does,
-   and ask the user to confirm or edit them. On their yes, write the table by running the
-   same command without `--dry-run`, then `finish-table.py approve --scope "$SCOPE_DIR"
-   --by "<name>"` — that one yes is both the confirmation and the §5.6.2b approval. Do
-   not ask again this session.
+3. **Write it — no question.** Run the same command without `--dry-run`. The table is
+   approved by standing policy as it is written (`verify-contracts.md` §3.1.1); the
+   phase report (§6.8 step 5) shows its rows after the fact.
 4. If every phase has started, write the table anyway with every phase under
    `--predates` and no `--phase` rows. That records that the scope predates the gate, and
    nothing more is asked of it.
 
-5.6.2b **An unapproved table stops the plan before its first task.** If
-`finish-conditions.md` has `**Approved:** pending` or names an older revision, show the
-rows the way `/scope` §5.10.1 does and ask; approve only on the user's yes. A table
-§5.6.2a just wrote was approved by that step's single question — never ask twice. A table with no
-`**Approved:**` line predates the checkpoint and does not stop anything.
+5.6.2b **The table never stops the plan.** There is no human approval of the finish
+table (Alex, 2026-10-29, scope 10.5): an older `**Approved:** pending` line, or one naming
+an older revision, is not a question. Never ask the user to approve rows.
+*Why:* Alex answered "1 yes" on every scope after he had already decided to move on, and
+almost never read the rows — a stamp that cost a turn per scope and per revision.
 
 5.7 **Branch detection** — Determine the working branch:
 - If the plan has a `**Branch:**` field: confirm with the user — "Plan specifies branch `<branch>`. Confirm this is correct before we proceed." Wait for confirmation before continuing.
@@ -473,7 +471,14 @@ seconds, and every test that needs Postgres or RabbitMQ.
 
 6.4 If the next task is type `AI+HUMAN_REVIEW`, execute it fully, log the result, then STOP and ask the human to review before continuing.
 
-6.5 When you hit a `🔲 CHECKPOINT`, stop and tell the user what to review. Do not proceed past a checkpoint without explicit human instruction.
+6.5 **A `🔲 CHECKPOINT` with tasks still after it** (an intra-phase checkpoint, `/scope`
+§5.9 inserts them in large phases) is a save point, not the end of the unit: refresh both
+Resume Contexts, publish (§8.5b), and go on to the next task. Position alone decides this;
+a Gate on it is ignored. A wait on a person inside a phase is a `HUMAN` task (§6.2), and a
+one-way step is a phase boundary (`/scope` Phase Boundaries). **The phase-ending CHECKPOINT** — the plan's last, with no
+task after it — closes the unit through §6.8 (review, verify, merge, phase report)
+and its Gate decides what follows (§11.8.4). The phase report is what the user reviews;
+never stop only to ask them to look at it (Alex, 2026-10-29, scope 10.5).
 
 6.6 If a task fails, log it as ❌ FAILED with a clear description of what went wrong. Then STOP — do not continue past a failed task without human input.
 
@@ -511,7 +516,7 @@ on a direct-to-main repo a branch diff is empty by construction.
    (`verify-contracts.md` §5.2.1).
    **Review outcomes.** On a SHIP with every ID dispositioned, run
    `review.py accept --scope <scope> --unit {N}.{P} --by "<owner> (standing policy)"`
-   yourself and go on to Verify. Under an approved finish table the gate blocks without it
+   yourself and go on to Verify. Under a finish table with an `**Approved:**` line the gate blocks without it
    (`verify-contracts.md` §6.4); a later round with findings reopens it. The unit's completion
    summary (§11.7) lists, in plain English, every rejection with its reason and every
    accepted nit — `accept` prints both.
@@ -522,7 +527,6 @@ on a direct-to-main repo a branch diff is empty by construction.
    *Why:* WellMed scope 171 (Alex, 2026-10-18) — the per-unit outcome checkpoint and its
    conditional go-ahead asked the user to say "continue" on every unit; the standing policy
    keeps them for the cases their judgment changes.
-   The table's own approval happens before work starts (§5.6.2b).
 2. **Verify** — the stub's `Task {P}.V`, or the CHECKPOINT on a pre-5.3 stub. Run
    `/verify {N}.{P}`, adding `--no-commits` when the stub has no Review task. If the scope has no table, §5.6.2a runs first. A unit listed under
    `**Predates gate:**` skips this step.
@@ -579,6 +583,17 @@ on a direct-to-main repo a branch diff is empty by construction.
      unreadable log refuses. Accepted gap for the testing phase (Alex 98): only logged
      `/concurrency` lanes are refused registration, so an unlogged helper, review or fix pane
      that runs `/plan` can register. Nobody turns on GitHub auto-merge.
+5. **Phase report — print it, then move on.** Once the unit is Done (and merged, if it
+   merges), run `~/Projects/ai-skills/scripts/phase-report.py --scope <scope folder> --unit
+   {N}.{P}`. It writes `artifacts/phase-report-{N}.{P}.md` and prints the same text: the
+   finish rows with results, review rounds and reviewers, verify runs, fix and outcome
+   counts, rejections and accepted nits, the unit's decisions, the judge's weak rows and the
+   merges. Show it to the user as printed — it is the unit's completion summary (§11.7) —
+   and go on to the next phase (§11.8.4). Never ask "continue?" or for an approval: the user
+   reads the report when they choose, and a row they want changed is amended through
+   `finish-table.py add --replace` (there is no row removal). Publish the report with the progress write (§8.5b).
+   *Why:* Alex, 2026-10-29 (scope 10.5) — a report he can go back to, in place of a
+   question he answered without reading.
 
 **Rules version.** Every review record stamps `rules_version`. A lineage started before
 the scope-10 cutover finishes under the rules it started with (`/review`'s lineage note,
@@ -992,7 +1007,9 @@ second, docs-only PR behind it for the closeout.
 > (#68), and the closeout then needed its own PR for the archive and ARCHITECTURE edits:
 > two merges and two CI runs for one finish.
 
-After archiving, ask the user:
+Ask only when the run stops here — the scope is complete (§11.8.5) or the Gate stops it
+(§11.8.4). When the run continues on its own to a sibling, do not ask: record the deferral
+durably as below, and go on. Then, at a stop, ask the user:
 
 > All tasks complete. Two closeout options:
 >   /closeout — local repo self-heal: tests, doc drift, pattern audit in this repo only
@@ -1010,10 +1027,9 @@ class. Record it in BOTH places:
 
 ### 11.7 Report to user
 
-One completion summary: plan number and title, where it now lives (archive path for a
-standalone plan; "stays in {scope-folder}, archives with the scope" for a child), how
-many TODOs went to `TO-DO.md`, the index status change, and — for a child — that the
-parent scope's progress.md was updated.
+The phase report (§6.8 step 5) is the summary. Add one line under it: where the plan now
+lives (archive path for a standalone plan; "stays in {scope-folder}, archives with the
+scope" for a child), how many TODOs went to `TO-DO.md`, and the index status change.
 
 ### 11.8 Sibling plan discovery
 
@@ -1026,24 +1042,32 @@ directory) for other plan files that haven't been executed yet:
 Also check the parent scope's `progress.md` Plans table if inside a scope
 folder (named `<N>-<slug>/`, or legacy `scope-<slug>/`).
 
-11.8.3 If pending sibling plans exist, present them to the user:
+11.8.3 If pending sibling plans exist, list them under the phase report — a list, not a
+question:
 
 ```
-📋 Sibling plans in {folder}:
+📋 Next in {folder}:
   → {N}.{P} {plan-name} — {status from index}
-  → {N}.{P} {plan-name} — {status from index}
-
-Continue to the next plan? (Y to proceed / N to stop here)
 ```
 
-11.8.4 If the user says yes, invoke `/plan` on the next pending sibling (by plan
-number order). **Whether to suggest `/clear` first is keyed off the gate type** of
-the CHECKPOINT just completed (the `**Gate**:` field in the plan's phase CHECKPOINT,
-set by /scope §5.9):
+11.8.4 **Continue on your own** to the next pending sibling (by plan number order),
+unless the gate of the CHECKPOINT just completed (its `**Gate**:` field, set by /scope
+§5.9) holds work that only the user or the world can do:
 
-- **A (human) / D (deploy-verify) / E (irreversible)** — there's a natural pause here
-  (you're waiting on a person, a deploy, or pausing before a one-way step), so this is
-  the right moment to reset. **Before suggesting `/clear`, run the `/ready-to-clear`
+- **B (concurrency) / C (review-sized) / F (already-cleared compliance)** or no Gate
+  field — invoke `/plan` on the next sibling now. Do not prompt to clear: compaction
+  handles context, and a forced reset only re-loads shared context.
+- **D (deploy-verify)** — continue once `/verify` recorded the deploy as observed (its
+  deploy row passed). Otherwise the deploy has not happened yet: emit a two-way packet
+  (§6.9) saying what is waiting, and stop.
+- **A (human) / E (irreversible)** — stop. The stop is a one-way packet (§6.9) naming what
+  the user must do or the one-way step waiting, never an inline yes/no.
+
+Never ask "continue to the next plan?" (Alex, 2026-10-29, scope 10.5).
+
+**At a stop (A, E, or D not yet observed) — whether to suggest `/clear`.** There's a natural
+pause here (you're waiting on a person, a deploy, or a one-way step), so this is the right
+moment to reset. **Before suggesting `/clear`, run the `/ready-to-clear`
   validation (mandatory — see that skill).** Spawn the fresh validator subagent with
   paths + claimed state only; on `NOT READY`, perform the listed fixes and re-validate
   (max 3 cycles, then surface failures to the user and do NOT suggest clearing). On
@@ -1054,10 +1078,6 @@ set by /scope §5.9):
   > Validated ready to clear — cold-resume: `/plan {next-plan-number}` → {first action}.
   > Phase boundary is a {human/deploy/irreversible} gate — natural place to reset.
   > Recommend running `/clear` then: `/plan {next-plan-number}`
-
-- **B (concurrency) / C (review-sized) / F (already-cleared compliance)** or no Gate
-  field — do **not** prompt to clear. Roll straight into the next plan. Compaction
-  handles context; a forced reset here just costs you re-loading shared context.
 
 Do not gate the `/clear` suggestion on "context feels heavy" — gate it on the boundary
 type. If context genuinely overflows mid-plan, compaction handles it transparently.

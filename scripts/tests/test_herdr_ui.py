@@ -455,9 +455,52 @@ class Identity(Base):
                                               copy_conversation=lambda *a: None, herdr=lambda *a: Fake()), contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaises(pd.Stop):
                     pd.cmd_go(args)
-            self.assertEqual(st["opened"], want, fails)
+            at = lambda o: o["ws"] if isinstance(o, dict) else o
+            self.assertEqual(at(st["opened"]), want, fails)
             if fails != "close":
-                self.assertEqual(saved[-1], want, fails)
+                self.assertEqual(at(saved[-1]), want, fails)
+
+    def test_a_new_plan_closes_the_old_space_where_it_is(self):
+        """The space of a failed try is on the old target. A plan for another target must not close the same id there."""
+        pd = load("port-driver.py")
+        me = {"sid": "s1", "pane": "p", "label": "d", "space": "Port", "tab": "1", "agent": "claude", "status": "idle", "ws": "source"}
+        saved = {"port": "s1", "ui": "tui", "dst": "a", "opened": "w2", "lanes": []}          # as go left it before 13.1
+        closed = []
+
+        class Fake:
+            def __init__(self, kind, machine):
+                self.kind, self.machine = kind, machine
+
+            def find(self, *a):
+                return dict(me), []
+
+            def close_space(self, ws):
+                closed.append((self.kind, self.machine, ws))
+
+            def open_driver(self, d, folder):
+                d["ws"] = "w2"
+                raise pd.Stop("no terminal")
+
+        class Host:
+            def __init__(self, name):
+                self.name = name
+
+            def op(self, what, **kw):
+                return {"op_host": {"host": self.name or "here", "home": "/h"}, "op_pids": {},
+                        "op_session": {"folder": "/h/x", "repos": [], "status": "idle", "mb": 1, "args": []},
+                        "op_trust": {"/h/x": {"exists": True, "trusted": True}}}[what]
+
+        def save(st):
+            saved.clear()
+            saved.update(json.loads(json.dumps(st)))
+        with unittest.mock.patch.multiple(pd, load=lambda p: json.loads(json.dumps(saved)), save=save, Host=Host, settle=lambda *a: None,
+                                          copy_conversation=lambda *a: None, herdr=lambda kind, m: Fake(kind or "tui", m)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            for target, kind in (("b", "tui"), ("c", "app"), ("c", "app")):
+                pd.cmd_plan(unittest.mock.Mock(from_=None, to=target, session="s1", ui=kind, without=[], with_=[], skip=[], repo=[]))
+                with self.assertRaises(pd.Stop):
+                    pd.cmd_go(unittest.mock.Mock(port="s1", wait=0))
+        self.assertEqual(closed, [("tui", "a", "w2"), ("tui", "b", "w2"), ("app", "c", "w2")])
 
 
 class BothMarks(Base):

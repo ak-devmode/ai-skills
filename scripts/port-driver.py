@@ -398,6 +398,13 @@ def load(port):
         raise Stop(f"no plan {port}: run `port-driver.py plan` first") from None
 
 
+def left_open(st):
+    """The space a failed try left open: {ws, ui, dst}, or None. It keeps its own program and machine, because a later plan may
+    have another target, where the same id is someone else's space. Before 13.1 only the id was saved, in the plan it belongs to."""
+    o = st.get("opened")
+    return {"ws": o, "ui": st["ui"], "dst": st["dst"]} if isinstance(o, str) else o
+
+
 def cmd_plan(a):
     src, dst = Host(a.from_), Host(None if a.from_ else a.to)
     sid = a.session or os.environ.get("CLAUDE_CODE_SESSION_ID")
@@ -464,7 +471,7 @@ def cmd_plan(a):
           "driver": me, "lanes": lanes, "repos": move, "maps": maps}
     try:
         old = load(port)
-        st["opened"] = old.get("opened")
+        st["opened"] = left_open(old)
         was = {m["sid"] for m in old["lanes"] if m.get("was_working")}
         for m in lanes:
             m["was_working"] = m["sid"] in was
@@ -643,8 +650,9 @@ def cmd_go(a):
 
     ui = herdr(st["ui"], st["dst"])
     d, panes = st["driver"], {}
-    if st.get("opened"):                 # half-open from a try that never reached READY; forgotten only once it is closed
-        ui.close_space(st["opened"])
+    old = left_open(st)
+    if old:                              # half-open from a try that never reached READY; forgotten only once it is closed
+        herdr(old["ui"], old["dst"]).close_space(old["ws"])
         st["opened"] = None
         save(st)
     d.pop("grids", None)
@@ -652,7 +660,7 @@ def cmd_go(a):
     try:
         panes[d["pane"]] = ui.open_driver(d, d["to"])
     finally:                             # it may have failed with the space already open
-        st["opened"] = d.get("ws")
+        st["opened"] = {"ws": d["ws"], "ui": st["ui"], "dst": st["dst"]} if d.get("ws") else None
         save(st)
     for m in st["lanes"]:
         panes[m["pane"]] = ui.open_lane(d, m, m["to"])

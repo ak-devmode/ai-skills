@@ -3,14 +3,19 @@
 # Usage: heavy-vm-setup.sh BUCKET REGION IDLE_MIN TOOL@VERSION...
 set -euo pipefail
 store=$1 region=$2 idle=$3; shift 3
-export DEBIAN_FRONTEND=noninteractive
+step() {  # NAME COMMAND...: quiet, but a failure names the step and shows the end of its output
+  "${@:2}" > ~/heavy-bin/"$1.log" 2>&1 || { echo "$1 failed (exit $?): $(tail -n 8 ~/heavy-bin/"$1.log")"; exit 1; }
+}
+apt() { sudo env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get -o DPkg::Lock::Timeout=120 -yq "$@"; }
+packages() { apt update && apt install docker.io docker-buildx build-essential libatomic1 jq ripgrep unzip postgresql-client; }
+mise() { curl -fsSL https://mise.run | sh; }
+
 sudo systemctl stop unattended-upgrades apt-daily.timer apt-daily-upgrade.timer 2>/dev/null || true
-sudo apt-get -o DPkg::Lock::Timeout=120 update -qq
-sudo apt-get -o DPkg::Lock::Timeout=120 install -yqq docker.io docker-buildx build-essential jq ripgrep unzip postgresql-client >/dev/null & apt=$!
-sudo snap install aws-cli --classic >/dev/null & snap=$!
-curl -fsSL https://mise.run | MISE_QUIET=1 sh >/dev/null 2>&1
-~/.local/bin/mise use -g -y -q "$@" & tools=$!
-wait $apt; wait $snap; wait $tools
+step packages packages & packages=$!
+step aws-cli sudo snap install aws-cli --classic & aws=$!
+step mise mise & mise=$!
+wait $packages; wait $aws; wait $mise
+step tools ~/.local/bin/mise use -g -y "$@"   # after the packages: node needs libatomic1 to start
 sudo usermod -aG docker "$USER"
 # first in the file: jobs run in a login shell without a terminal
 # shellcheck disable=SC2016  # the login shell expands it

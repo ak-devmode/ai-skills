@@ -177,17 +177,22 @@ def decision_refs(text, review):
     return {a or b for a, b in found}
 
 
-SPAN = r"(\d{1,4})(?:[–-](\d{1,4}))?(?![\d.–-])"
+SPAN = r"(\d{1,4})(?:[–-](\d{1,4}))?(?!\.?\d|[–-])"
 OWN_FIRST = re.compile(rf"(?:Alex,? |Answers? |Q){SPAN}|{SPAN}(?= \(Alex| answered)")
 OWN_LABEL = re.compile(rf"\(Alex,? {SPAN}[^)]*\)|\((?:decision )?(\d\d\d?)()\)|; {SPAN} \(Alex|\bD{SPAN} \(Alex")
+OWN_LIST = re.compile(rf"(?:\(Alex[^)]*\):|;) {SPAN}(?= [a-z])")  # `(Alex): 83 narrow …; 84 take …`
 
 
 def own_numbers(line):
     """The number(s) a Decisions Log entry was given, `63–65` as three: the one it opens with, else
-    each one labelled as an answer (`(Alex 97)`, `(83)`, `; 86 (Alex)`). Any other number is text."""
+    each one labelled as an answer (`(Alex 97)`, `(83)`, `; 86 (Alex)`), else the list after `(Alex):`. Any other number is text."""
     text = re.sub(r"^- (?:\(\d{4}-\d\d-\d\d\)|\d{4}-\d\d-\d\d)?[\s—*]*", "", line)
     first = OWN_FIRST.match(text)
-    spans = [[int(x) for x in m.groups() if x] for m in ([first] if first else OWN_LABEL.finditer(text))]
+    found = [first] if first else list(OWN_LABEL.finditer(text))
+    listed = [] if found else list(OWN_LIST.finditer(text))
+    if listed and listed[0].group().startswith("("):
+        found = listed
+    spans = [[int(x) for x in m.groups() if x] for m in found]
     return {str(n) for s in spans for n in range(s[0], s[-1] + 1)}
 
 

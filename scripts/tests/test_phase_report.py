@@ -171,10 +171,12 @@ class PhaseReport(unittest.TestCase):
     def test_a_cited_decision_is_matched_by_its_own_number(self):  # 13.0-r3-03
         own = ["- (2026-10-28) 1 answered (Alex): use a queue", "- (2026-12-20) Alex 1 A: use a queue",
                "- (2026-12-22) Q1 (Alex, 7.3): use a queue", "- 2026-11-30 — two reframes (Alex 1): use a queue",
-               "- (2026-10-29) finish table rev 4 (Alex, 1): use a queue", "- (2026-12-17) Answers 1–3: use a queue"]
+               "- (2026-10-29) finish table rev 4 (Alex, 1): use a queue", "- (2026-12-17) Answers 1–3: use a queue",
+               "- Alex 1. Use a queue", "- Merge stop answered (Alex): 7 narrow it; 1 use a queue",  # 13.0-r4-07
+               "- Cards too long (Alex, first card): 1 use a queue"]
         other = ["- (2026-10-28) 22 answered (Alex): unit 7.2 needs 1 worker", "- (2026-10-01) Alex 3 1: no",
                  "- 4 (Alex) keep 1 (one) queue", "- (2026-12-21) Finish table rev 1 (Alex): no",
-                 "- Live run: (1) approval needs write; (2) flush", "- (2026-12-17) Answers 5–12: 1 more"]
+                 "- Live run: (1) approval needs write; (2) flush", "- (2026-12-17) Answers 5–12: 1 more", "- Alex 2.9 done; 1 more"]
         for line in own:
             with self.subTest(line):
                 put(os.path.join(self.scope, "progress.md"), "# P\n\n## Decisions Log\n" + "\n".join(other + [line])

@@ -49,6 +49,12 @@ CONF = CONFIG.format(slots=1, memory=100, total=100, isolation="none") + AWS
 RESERVE = 260                                                          # minutes: four hours and the margin
 
 
+def alone(what):
+    """For what changes this process, its environment or a module: it may not run beside other tests."""
+    what.alone = True
+    return what
+
+
 class Setup(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
@@ -242,6 +248,7 @@ class Machine(Case):
             self.assertEqual((got, self.aws().get("desired", 0)), (code, 1 - code), err)
             self.assertEqual("monthly cap" in err, bool(code))
 
+    @alone
     def test_a_start_over_the_end_of_a_month_counts_in_both(self):
         rec = {"starts": [{"at": "2026-12-31T23:59:00+00:00", "minutes": 260}, {"at": "2026-12-30T00:00:00+00:00", "minutes": 100}]}
         for now, minutes in (("2027-01-02", 259), ("2026-12-31", 360), ("2027-02-01", 0)):
@@ -274,6 +281,7 @@ class Machine(Case):
         self.assertEqual(self.up()[0], 0)
         self.assertEqual([(s["open"], s["minutes"]) for s in self.hours()], [(False, 71), (True, RESERVE)])
 
+    @alone
     def test_a_late_launch_counts_in_the_month_it_ran_in(self):
         rec = {"starts": [{"approval": "a", "at": "2026-12-31T23:50:00+00:00", "ends": "2027-01-01T03:50:00+00:00", "minutes": RESERVE, "open": True}]}
         self.put(self.t + "/aws.json", json.dumps({"activities": [
@@ -283,6 +291,7 @@ class Machine(Case):
             vm.settle({"profile": "testing", "region": "nowhere-1"}, rec)
             self.assertEqual(vm.spent({}, rec), 60)
 
+    @alone
     def test_unknown_use_keeps_the_whole_reservation_and_a_start_that_never_was_costs_nothing(self):
         at = (vm.now() - datetime.timedelta(minutes=30)).isoformat()
         for activities, minutes in (([{"Description": "Launching a new EC2 instance: i-9", "StartTime": vm.now().isoformat()}], RESERVE), ([], 0)):
@@ -297,8 +306,11 @@ class Machine(Case):
 
     def watch(self, since=None):
         """One look by the machine's watcher, as if it was last busy at `since`."""
-        with mock.patch.dict(os.environ, {**self.env, "HEAVY_STATE": self.t + "/aws/state"}):
-            return vm.watch_once("heavy-runner-000-nowhere-1", "nowhere-1", 30, since or time.time())
+        code = "import sys, heavy_vm; print(heavy_vm.watch_once('heavy-runner-000-nowhere-1', 'nowhere-1', 30, float(sys.argv[1])))"
+        p = subprocess.run([sys.executable, "-c", code, str(since or time.time())], capture_output=True, text=True,
+                           env={**self.env, "HEAVY_STATE": self.t + "/aws/state", "PYTHONPATH": os.path.dirname(VM)})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return float(p.stdout)
 
     def busy(self):
         """Fill the box's one slot."""
@@ -428,11 +440,11 @@ class Machine(Case):
     def test_a_waiting_or_running_job_keeps_it_on(self):
         self.put(self.t + "/aws/state/jobs/00000001/job.json", json.dumps({"id": "00000001", "seq": 1, "state": "running"}))
         self.put(self.t + "/aws.json", json.dumps({"desired": 1}))
-        with mock.patch.dict(os.environ, {**self.env, "HEAVY_STATE": self.t + "/aws/state"}):
-            vm.watch_once("s", "nowhere-1", 30, time.time() - 9999)
+        self.watch(time.time() - 9999)
         self.assertEqual(self.aws()["desired"], 1)
 
 
+@alone
 class Gate(unittest.TestCase):
     def setUp(self):
         p = mock.patch.dict(os.environ)
@@ -467,7 +479,12 @@ class Gate(unittest.TestCase):
 
 
 def load_tests(loader, tests, _):
-    return side_by_side(tests)
+    first, rest = unittest.TestSuite(), unittest.TestSuite()
+    for case in tests:
+        for t in case:
+            by_itself = getattr(t, "alone", False) or getattr(getattr(t, t._testMethodName), "alone", False)
+            (first if by_itself else rest).addTest(t)
+    return unittest.TestSuite([first, side_by_side(rest)])
 
 
 if __name__ == "__main__":

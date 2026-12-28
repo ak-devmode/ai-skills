@@ -22,6 +22,7 @@ Machines, limits and each repo's variable names come from a private config ($HEA
 Usage:
   heavy.py [--db VERSION] [--mq] [--bring PATH]... [--history] [--timeout MIN] [--here] -- COMMAND...
   heavy.py status | result ID [--json] | cancel ID
+  heavy.py vm up | status | down      the AWS machine, if the config has one: jobs go there while the queue is full
 
   --db 16       a throwaway Postgres 16 for this run, in the variables the repo's tests read
   --mq          a throwaway RabbitMQ, likewise
@@ -69,6 +70,7 @@ CONFIG = os.environ.get("HEAVY_CONFIG") or os.path.expanduser("~/Projects/dev-wo
 QUEUE_FAILED = 75
 POLL = 0.3
 FINAL = ("done", "failed", "stopped", "lost")
+ASK_AFTER = int(os.environ.get("HEAVY_ASK_AFTER", 600))     # seconds in the queue before a person is asked; tests shorten it
 HOLDS_SLOT = ("starting", "running")
 INSTALLED = re.compile(r"(^|/)(node_modules|\.?venv|site-packages)/")   # packages may be called "credential…": not settings
 DB_VARS, MQ_VARS = ["TEST_PG_DSN"], ["TEST_RABBITMQ_URL"]      # every repo; the config adds more per repo
@@ -774,6 +776,11 @@ def op_hello():
         return {"root": root()}
 
 
+def op_ready():
+    """An AWS machine: whether its tools are in."""
+    return os.path.exists(at("ready"))
+
+
 def op_repo(name):
     path = at("repos", name + ".git")
     with locked():
@@ -893,6 +900,14 @@ def raw_brought(jid):
 class Host(snapshot_lib.Host):
     main = os.path.abspath(__file__)
 
+    def __init__(self, name, label=None, ssh_file=None):
+        super().__init__(name)
+        self.label, self.ssh_file = label or name, ssh_file
+
+    def argv(self, cmd):
+        first, *rest = super().argv(cmd)
+        return [first, *(("-F", self.ssh_file) if self.ssh_file else ()), *rest]
+
     def raw(self, fn, **kw):
         """Start fn over there with its stdout as a stream."""
         p = subprocess.Popen(self.argv("python3 -"), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -940,7 +955,7 @@ def runners(conf):
 
 
 def name_of(host):
-    return host.name or this_host()
+    return host.label or this_host()
 
 
 def again(do, what, seconds=90):
@@ -1108,6 +1123,10 @@ def bring_back(host, job, to):
     data = p.stdout.read()
     if p.wait():
         raise (Unreachable if p.returncode == 255 or p.returncode < 0 else Stop)(f"{name_of(host)} did not return the files of job {job['id']}")
+    put_back(job, data, to)
+
+
+def put_back(job, data, to):
     try:
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             names = tar.getnames()
@@ -1148,15 +1167,55 @@ def run_here(a):
         os.remove(mine)
 
 
-def reach(options, here):
-    """The first runner that answers. Only 'unreachable' moves on to the next; any other fault stops."""
+def aws_runner(conf):
+    """(Host, limits) of the AWS machine if it is on. Looked up only when needed: it takes seconds and an AWS login."""
+    if "aws" not in conf:
+        return None
+    import heavy_vm
+    try:
+        return heavy_vm.runner(heavy_vm.settings())
+    except Stop as exc:
+        say(f"the AWS machine: {exc}")
+        return None
+
+
+def offer(conf, why):
+    if "aws" in conf:
+        import heavy_vm
+        try:
+            say(f"{why}: {heavy_vm.offer(heavy_vm.settings())}")
+        except Stop as exc:
+            say(f"{why}. The AWS machine: {exc}")
+
+
+def free(host, limits):
+    return sum(j["state"] not in FINAL for j in host.op("op_list")) < limits["slots"]
+
+
+def reach(conf, here):
+    """The first runner that answers; the AWS machine, if it is on, when that one is full or silent.
+    Only 'unreachable' moves on to the next; any other fault stops."""
+    options = runners(conf)
     for host, limits in options[-1:] if here else options:
         try:
             host.op("op_hello")
-            return host, limits
+            queue = "aws" in conf and not here and (host.name or limits["isolation"] == "systemd")
+            away = None if not queue or free(host, limits) else aws_runner(conf)
+            return away if away and free(*away) else (host, limits)
         except (Unreachable, subprocess.TimeoutExpired):
-            say(f"{host.name} is unreachable, using this machine, one job at a time")
+            away = aws_runner(conf)
+            say(f"{host.name} is unreachable, using " + ("the AWS machine" if away else "this machine, one job at a time"))
+            if away:
+                return away
+            offer(conf, "for more room")
     raise Stop("no machine to run on")
+
+
+def nudge(conf, host, jid):
+    """After ten minutes in the queue: the one thing a person could do about it."""
+    with contextlib.suppress(Stop, OSError, subprocess.TimeoutExpired):
+        if host.op("op_job", jid=jid)["state"] == "waiting":
+            offer(conf, f"job {jid} has waited {ASK_AFTER // 60} minutes. To run it sooner, start more room, then `heavy.py cancel {jid}` and run it again")
 
 
 def repo_name(top):
@@ -1177,7 +1236,9 @@ def cmd_run(a, conf):
             raise Stop(f"--bring {b}: must be inside this folder")
     if a.bring:
         can_bring()
-    host, limits = reach(runners(conf), a.here)
+    host, limits = reach(conf, a.here)
+    if host.ssh_file:                                                  # it leaves every other host as it was
+        os.environ["GIT_SSH_COMMAND"] = f"{os.environ['GIT_SSH_COMMAND']} -F {shlex.quote(host.ssh_file)}"
     base, name = repo_name(top)
     left = left_behind(top)
     if left:
@@ -1198,6 +1259,10 @@ def cmd_run(a, conf):
     got = again(lambda: host.op("op_submit", spec=spec, token=token), "submitting the job")
     jid = got["id"]
     say(f"job {jid} on {name_of(host)}" + (", the same job was already there: following it" if got["how"] == "joined" else ""))
+    late = threading.Timer(ASK_AFTER, nudge, (conf, host, jid))
+    late.daemon = True
+    if not host.ssh_file:
+        late.start()
     try:
         follow(host, jid)
     except KeyboardInterrupt:
@@ -1211,7 +1276,7 @@ def cmd_run(a, conf):
 def find(conf, fn, jid):
     """(host, answer) from whichever machine knows this job."""
     dark = []
-    for host, _ in runners(conf):
+    for host, _ in (*runners(conf), *filter(None, map(aws_runner, [conf]))):
         try:
             host.op("op_hello")
             job = host.op(fn, jid=jid)
@@ -1220,11 +1285,13 @@ def find(conf, fn, jid):
             continue
         if job:
             return host, job
-    raise Stop(f"no job {jid}" + (f" (not asked, unreachable: {', '.join(dark)})" if dark else ""))
+    return None, (f"no job {jid}" + (f" (not asked, unreachable: {', '.join(dark)})" if dark else ""))
 
 
 def cmd_result(a, conf):
     host, job = find(conf, "op_job", a.id)
+    if not host:
+        return from_store(a, conf, job)
     if a.json:
         print(json.dumps({**job, "machine": name_of(host)}, indent=1))
         return 0
@@ -1234,15 +1301,45 @@ def cmd_result(a, conf):
     return report(host, job)
 
 
+def from_store(a, conf, why):
+    """The result of a job whose AWS machine is gone."""
+    if "aws" not in conf:
+        raise Stop(why)
+    import heavy_vm
+    with tempfile.TemporaryDirectory() as d:
+        job = heavy_vm.stored(heavy_vm.settings(), a.id, d)
+        if not job:
+            raise Stop(why)
+        if a.json:
+            print(json.dumps({**job, "machine": "aws"}, indent=1))
+            return 0
+        with open(os.path.join(d, "out"), "rb") as f:
+            shutil.copyfileobj(f, sys.stdout.buffer)
+        sys.stdout.buffer.flush()
+        if os.path.exists(os.path.join(d, "bring.tar")):
+            can_bring()
+            with open(os.path.join(d, "bring.tar"), "rb") as f:
+                put_back(job, f.read(), ".")
+        return report(Host(None, "aws"), job)
+
+
 def cmd_cancel(a, conf):
     host, job = find(conf, "op_cancel", a.id)
+    if not host:
+        raise Stop(job)
     print(f"{a.id} on {name_of(host)}: {job['state']}{': ' + job['reason'] if job['reason'] else ''}")
     return 0 if job["state"] in FINAL else 1
 
 
 def cmd_status(conf):
     seen = set()
-    for host, limits in runners(conf):
+    if "aws" in conf:
+        import heavy_vm
+        try:
+            heavy_vm.status(heavy_vm.settings())
+        except Stop as exc:
+            print(f"aws: {exc}")
+    for host, limits in (*runners(conf), *filter(None, map(aws_runner, [conf]))):
         if name_of(host) in seen:
             continue
         seen.add(name_of(host))
@@ -1272,6 +1369,9 @@ def main(argv):
     if argv[:1] in (["_super"], ["_exec"]):
         os.environ["HEAVY_STATE"] = argv[1]
         return {"_super": supervise, "_exec": execute}[argv[0]](argv[2])
+    if argv[:1] == ["vm"]:
+        import heavy_vm
+        return heavy_vm.main(argv[1:])
     ap = argparse.ArgumentParser(prog="heavy.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     if argv[:1] in (["status"], ["result"], ["cancel"]):
         ap.add_argument("what")

@@ -1,23 +1,29 @@
-"""heavy_vm.py: nothing in AWS without the private config and a person's yes. AWS is a stand-in on PATH."""
+"""heavy_vm.py: nothing in AWS without the private config and a person's yes, and nothing that AWS will not end.
 
+Approach: AWS is fake_aws.py on PATH, one JSON file with real conditional writes and a fault to force at any call; the
+machine is _heavy.py's stand-in ssh. Each AWS row of the design's failure table is forced here or was in the live run.
+"""
+
+import datetime
 import json
 import os
 import pty
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
-import _helpers
+from _heavy import CONFIG, HERE, Case, side_by_side
+from _helpers import load, script
 
-VM = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(_helpers.__file__))), "heavy_vm.py")
-CONF = """[runner.box]
-slots = 1
-memory_mb = 100
-total_mb = 100
-isolation = "none"
-
+vm = load("heavy_vm.py")
+gate = load("heavy-vm-gate.py")
+VM = script("heavy_vm.py")
+AWS = """
 [aws]
 profile = "testing"
 region = "nowhere-1"
@@ -27,19 +33,20 @@ nat = "nat-test"
 range = "10.9.0.0/27"
 zone = "z1"
 disk_gb = 10
-usd_per_100_hours = 53
-cap_usd_month = 50
+usd_per_100_hours = 60
+cap_usd_month = 6
 max_hours = 4
 idle_min = 30
+slots = 1
+memory_mb = 1000
+total_mb = 1000
+cores = 1
+isolation = "none"
+tools = ["go@1"]
 ssh_keys = ["ssh-ed25519 AAAAkey someone@example.com"]
 """
-FAKE = """#!/usr/bin/env python3
-import json, os, sys
-with open(os.environ["AWS_CALLS"], "a") as f: f.write(json.dumps(sys.argv[1:]) + "\\n")
-if sys.argv[1] == "sts": print(json.dumps({"Account": "000000000000", "Arn": "arn:aws:iam::000000000000:user/tester"}))
-if sys.argv[2] == "describe-vpcs": print(json.dumps(["Shared"]))
-if sys.argv[2] == "list-roles": print(json.dumps({"Roles": [{"RoleName": "AWSServiceRoleForAutoScaling"}]}))
-"""
+CONF = CONFIG.format(slots=1, memory=100, total=100, isolation="none") + AWS
+RESERVE = 260                                                          # minutes: four hours and the margin
 
 
 class Setup(unittest.TestCase):
@@ -48,11 +55,9 @@ class Setup(unittest.TestCase):
         self.addCleanup(t.cleanup)
         self.t = t.name
         os.mkdir(self.t + "/bin")
-        with open(self.t + "/bin/aws", "w") as f:
-            f.write(FAKE)
-        os.chmod(self.t + "/bin/aws", 0o755)
+        os.symlink(HERE + "/fake_aws.py", self.t + "/bin/aws")
         self.config(CONF)
-        self.env = {**os.environ, "PATH": f"{self.t}/bin:{os.environ['PATH']}", "HEAVY_CONFIG": self.t + "/heavy.toml", "AWS_CALLS": self.t + "/calls"}
+        self.env = {**os.environ, "PATH": f"{self.t}/bin:{os.environ['PATH']}", "HEAVY_CONFIG": self.t + "/heavy.toml", "AWS_FAKE": self.t}
 
     def config(self, text):
         with open(self.t + "/heavy.toml", "w") as f:
@@ -93,7 +98,7 @@ class Setup(unittest.TestCase):
         self.assertIn("no [aws]", out)
 
     def test_a_bad_setting_is_refused(self):
-        for bad in (("cap_usd_month = 50", "cap_usd_month = 0"), ("cap_usd_month = 50\n", ""), ('machine = "m1.test"', 'machine = ""'),
+        for bad in (("cap_usd_month = 6", "cap_usd_month = 0"), ("cap_usd_month = 6\n", ""), ('machine = "m1.test"', 'machine = ""'),
                     ('network = "vpc-test"\n', ''), ('zone = "z1"\n', ''), ('nat = "nat-test"\n', '')):
             self.config(CONF.replace(*bad))
             self.assertEqual((self.in_terminal("yes")[0], self.calls()), (1, []), bad)
@@ -107,7 +112,7 @@ class Setup(unittest.TestCase):
     def test_yes_deploys_to_the_configured_account(self):
         code, out = self.in_terminal("yes")
         self.assertEqual(code, 0, out)
-        self.assertIn("000000000000", out)
+        self.assertIn("Account 000 ", out)
         call = self.calls()[-1]
         self.assertEqual(call[:2], ["cloudformation", "deploy"])
         self.assertEqual(call[call.index("--profile") + 1], "testing")
@@ -127,6 +132,239 @@ class Setup(unittest.TestCase):
         self.assertEqual(sorted(out, key=lambda r: int(r[0])), [("10", "deny", "10.0.0.0/8"), ("100", "allow", "0.0.0.0/0")])
         self.assertIn("SecurityGroupIngress: []", text)
         self.assertIn("AssociatePublicIpAddress: false", text)
+
+
+class Machine(Case):
+    slots = 1
+
+    def setUp(self):
+        super().setUp()
+        os.symlink(HERE + "/fake_aws.py", self.t + "/bin/aws")
+        os.makedirs(self.t + "/aws/home")
+        self.put(self.t + "/heavy.toml", self.text(self.t + "/heavy.toml") + AWS)
+        self.env.update(AWS_FAKE=self.t, HOME=self.t + "/home")
+        self.yes = 0
+
+    def aws(self, **change):
+        """What the stand-in AWS holds, after changing it."""
+        path = self.t + "/aws.json"
+        now = json.loads(self.text(path)) if os.path.exists(path) else {}
+        if change:
+            now.update(change)
+            self.put(path, json.dumps(now))
+        return now
+
+    def hours(self):
+        return json.loads(self.aws()["store"]["hours.json"][0])["starts"]
+
+    def up(self, **env):
+        self.yes += 1
+        return self.run_("vm", "up", **{"HEAVY_YES": f"yes{self.yes}", **env})
+
+    def ended(self):
+        """The arranged end that AWS holds."""
+        return self.aws().get("scheduled", {}).get("heavy-end")
+
+    # ---------- starting
+
+    def test_up_arranges_the_end_first_and_makes_the_machine_ready(self):
+        code, out, err = self.up()
+        self.assertEqual(code, 0, err)
+        self.assertIn("$2.60 of $6", out)
+        did = [c for c in self.aws()["calls"] if c in ("put-object", "put-scheduled-update-group-action", "describe-scheduled-actions", "set-desired-capacity")]
+        self.assertEqual(did, ["put-object", "put-scheduled-update-group-action", "describe-scheduled-actions", "set-desired-capacity"])
+        s, = self.hours()
+        self.assertEqual((s["open"], s["minutes"], s["approval"], s["ends"]), (True, RESERVE, "yes1", self.ended()[0].replace("Z", "+00:00")))
+        self.assertIn("heavy-runner-000-nowhere-1 nowhere-1 30 go@1", self.text(self.t + "/aws/setup"))
+        self.assertIn("aws: on, at most until", self.run_("vm", "status")[1])
+
+    def test_no_yes_or_a_used_one_starts_nothing(self):
+        code, _, err = self.run_("vm", "up")
+        self.assertEqual((code, "no yes from a person" in err), (1, True), err)
+        self.assertEqual(self.up()[0], 0)
+        self.assertEqual(self.run_("vm", "down", "--now")[0], 0)
+        code, _, err = self.up(HEAVY_YES="yes1")
+        self.assertEqual((code, "already used" in err, self.aws()["desired"]), (1, True, 0), err)
+
+    def test_a_crash_at_any_step_leaves_no_machine_without_an_end(self):
+        for n in range(1, 40):
+            for f in ("aws.json", "aws/state"):
+                shutil.rmtree(f"{self.t}/{f}", ignore_errors=True) if f == "aws/state" else self.put(f"{self.t}/{f}", "{}")
+            code, _, err = self.up(AWS_KILL=str(n))
+            if self.aws().get("desired"):
+                self.assertTrue(self.ended(), f"after call {n}")
+                self.assertTrue(self.hours()[-1]["open"], f"after call {n}")
+            if code == 0:
+                break
+            self.assertEqual(code, -9, err)
+        self.assertGreater(n, 8)
+        self.assertEqual(code, 0, err)
+
+    def test_an_end_that_aws_refuses_or_does_not_hold_starts_nothing(self):
+        for fault in ("put-scheduled-update-group-action fail", "put-scheduled-update-group-action lie", "describe-scheduled-actions fail"):
+            self.put(self.t + "/aws.json", json.dumps({"fault": fault}))
+            code, _, _ = self.up()
+            self.assertEqual((code, self.aws().get("desired", 0)), (1, 0), fault)
+
+    def test_a_machine_that_cannot_be_prepared_is_ended(self):
+        self.put(self.t + "/aws/broken", "")
+        code, _, err = self.up()
+        self.assertEqual((code, self.aws()["desired"]), (1, 0))
+        self.assertIn("no tools today", err)
+
+    def test_two_starts_at_once_one_wins(self):
+        both = [self.start("vm", "up", HEAVY_YES=f"y{n}", AWS_MEET="put-object") for n in (1, 2)]
+        ends = [p.communicate(timeout=60) for p in both]
+        self.assertEqual(sorted(p.returncode for p in both), [0, 1], ends)
+        self.assertIn("another session changed the hours record", ends[0][1] + ends[1][1])
+        self.assertEqual(len(self.hours()), 1)
+
+    def test_a_second_start_is_refused_while_one_is_on_or_starting(self):
+        self.assertEqual(self.up()[0], 0)
+        self.assertIn("already on", self.up()[2])
+        self.aws(desired=0, instances=[], activities=[])               # reserved a moment ago, no machine yet
+        self.assertIn("already on, or being started", self.up()[2])
+
+    def test_the_cap_counts_this_month_only(self):
+        month = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
+        old = {"approval": "a", "ends": "2020-01-01T04:00:00+00:00", "open": False}
+        full = 600 - RESERVE                                           # 6 dollars at 60 cents an hour are 600 minutes
+        for at, minutes, code in ((month, full + 1, 1), (month, full, 0), ("2020-01", 9999, 0)):
+            self.put(self.t + "/aws.json", json.dumps({"store": {"hours.json": [json.dumps({"starts": [{**old, "at": at + "-01T00:00:00+00:00", "minutes": minutes}]}), "1"]}}))
+            got, _, err = self.up()
+            self.assertEqual((got, self.aws().get("desired", 0)), (code, 1 - code), err)
+            self.assertEqual("monthly cap" in err, bool(code))
+
+    def test_an_unreadable_record_starts_nothing(self):
+        for text in ("not json", "{}", '{"starts": [{"at": "2020"}]}'):
+            self.put(self.t + "/aws.json", json.dumps({"store": {"hours.json": [text, "1"]}}))
+            code, _, err = self.up()
+            self.assertEqual((code, self.aws().get("desired", 0), "cannot read the hours record" in err), (1, 0, True), err)
+        self.put(self.t + "/aws.json", json.dumps({"fault": "get-object fail"}))
+        self.assertIn("cannot read the hours record", self.up()[2])
+
+    def test_an_expired_login_says_which(self):
+        self.put(self.t + "/aws.json", json.dumps({"fault": "get-caller-identity expired"}))
+        self.assertIn("the AWS login for profile testing does not work", self.up()[2])
+
+    # ---------- the hours
+
+    def test_a_reservation_becomes_the_minutes_really_used(self):
+        self.assertEqual(self.up()[0], 0)
+        launch, = self.aws()["activities"]
+        begun = vm.when(launch["StartTime"])
+        gone = {"Description": f"Terminating EC2 instance: {launch['Description'].split()[-1]}", "StartTime": launch["StartTime"], "EndTime": (begun + datetime.timedelta(minutes=70)).isoformat()}
+        self.aws(desired=0, instances=[], activities=[gone, launch])
+        self.assertIn("off. $0.71 of $6", self.run_("vm", "status")[1])
+        self.assertEqual(self.up()[0], 0)
+        self.assertEqual([(s["open"], s["minutes"]) for s in self.hours()], [(False, 71), (True, RESERVE)])
+
+    def test_unknown_use_keeps_the_whole_reservation_and_a_start_that_never_was_costs_nothing(self):
+        at = (vm.now() - datetime.timedelta(minutes=30)).isoformat()
+        for activities, minutes in (([{"Description": "Launching a new EC2 instance: i-9", "StartTime": vm.now().isoformat()}], RESERVE), ([], 0)):
+            rec = {"starts": [{"approval": "a", "at": at, "ends": at, "minutes": RESERVE, "open": True}]}
+            self.put(self.t + "/aws.json", json.dumps({"activities": activities}))
+            with mock.patch.dict(os.environ, self.env):
+                conf = {"profile": "testing", "region": "nowhere-1"}
+                self.assertIsNone(vm.settle(conf, rec))
+            self.assertEqual((rec["starts"][0]["minutes"], rec["starts"][0]["open"]), (minutes, False))
+
+    # ---------- jobs on it
+
+    def busy(self):
+        """Fill the box's one slot."""
+        p = self.start("--", self.WAIT + "echo box")
+        self.running(0)
+        return p
+
+    def test_jobs_go_there_only_while_the_queue_is_full_and_down_waits_for_them(self):
+        self.assertEqual(self.up()[0], 0)
+        self.assertIn("on box", self.run_("--", "true")[2])
+        first = self.start("--", self.WAIT + "echo box")
+        self.running(1)
+        second = self.start("--", self.WAIT + "cat a")
+        self.until(lambda: [j for j in self.records(self.t + "/aws/state") if j["state"] == "running"])
+        code, _, err = self.run_("vm", "down")
+        self.assertEqual((code, self.aws()["desired"]), (1, 1), err)
+        self.go()
+        out, err = second.communicate(timeout=60)
+        self.assertEqual((second.returncode, out), (0, "one\n"), err)
+        self.assertIn("on aws", err)
+        first.communicate(timeout=60)
+        code, out, err = self.run_("vm", "down")
+        self.assertEqual((code, self.aws()["desired"], self.hours()[0]["open"]), (0, 0, False), err)
+
+    def test_an_unreachable_box_uses_it_and_without_it_says_what_to_ask(self):
+        self.put(self.box + "/down", "")
+        code, _, err = self.run_("--", "true")
+        self.assertEqual(code, 0, err)
+        self.assertIn("ask your person whether to start the AWS machine ($0.00 of $6 this month)", err)
+        self.assertEqual(self.aws().get("desired", 0), 0)
+        self.assertEqual(self.up()[0], 0)
+        self.assertIn("box is unreachable, using the AWS machine", self.run_("--", "true")[2])
+
+    def test_ten_minutes_of_waiting_says_what_to_ask(self):
+        first = self.busy()
+        second = self.start("--", "true", HEAVY_ASK_AFTER="1")
+        err = second.stderr.readline()
+        while "minutes. To run it sooner" not in err:
+            self.assertTrue(err)
+            err = second.stderr.readline()
+        self.assertIn("$0.00 of $6 this month", err)
+        self.go()
+        first.communicate(timeout=60), second.communicate(timeout=60)
+        self.assertEqual(self.aws().get("desired", 0), 0)
+
+    def test_results_outlive_the_machine_and_idle_ends_it(self):
+        self.put(self.box + "/down", "")
+        self.assertEqual(self.up()[0], 0)
+        code, _, err = self.run_("--bring", "made", "--", "echo hello; echo x > made; exit 3")
+        self.assertEqual(code, 3, err)
+        os.remove(self.repo + "/made")
+        with mock.patch.dict(os.environ, {**self.env, "HEAVY_STATE": self.t + "/aws/state"}):
+            since = vm.watch_once("heavy-runner-000-nowhere-1", "nowhere-1", 30, time.time())
+            self.assertEqual(self.aws()["desired"], 1, "it was busy a moment ago")
+            job, = self.records(self.t + "/aws/state")
+            self.put(f"{self.t}/aws/state/jobs/{job['id']}/job.json", json.dumps({**job, "ended": time.time() - 1900}))
+            vm.watch_once("heavy-runner-000-nowhere-1", "nowhere-1", 30, since - 1900)
+        self.assertEqual(self.aws()["desired"], 0)
+        shutil.rmtree(self.t + "/aws")
+        self.aws(instances=[])
+        code, out, err = self.run_("result", job["id"])
+        self.assertEqual((code, out, self.text(self.repo + "/made")), (3, "hello\n", "x\n"), err)
+        self.assertEqual(json.loads(self.run_("result", job["id"], "--json")[1])["machine"], "aws")
+        self.assertEqual(self.run_("result", "00000000")[0], 75)
+
+    def test_a_waiting_or_running_job_keeps_it_on(self):
+        self.put(self.t + "/aws/state/jobs/00000001/job.json", json.dumps({"id": "00000001", "seq": 1, "state": "running"}))
+        self.put(self.t + "/aws.json", json.dumps({"desired": 1}))
+        with mock.patch.dict(os.environ, {**self.env, "HEAVY_STATE": self.t + "/aws/state"}):
+            vm.watch_once("s", "nowhere-1", 30, time.time() - 9999)
+        self.assertEqual(self.aws()["desired"], 1)
+
+
+class Gate(unittest.TestCase):
+    def ask(self, cmd, **more):
+        return gate.decide({"tool_input": {"command": cmd, "timeout": 5}, "permission_mode": "auto", **more})
+
+    def test_a_start_is_put_to_the_person_with_a_new_yes_each_time(self):
+        for cmd in ("heavy.py vm up", "cd /x && python3 ~/Projects/ai-skills/scripts/heavy.py  vm up", "scripts/heavy_vm.py up"):
+            a, b = self.ask(cmd), self.ask(cmd)
+            self.assertEqual((a["permissionDecision"], a["updatedInput"]["timeout"]), ("ask", 5))
+            self.assertRegex(a["updatedInput"]["command"], "^export HEAVY_YES=[0-9a-f]{16}; " + re.escape(cmd))
+            self.assertNotEqual(a, b)
+
+    def test_lanes_and_subagents_are_refused(self):
+        for more in ({"permission_mode": "bypassPermissions"}, {"permission_mode": "dontAsk"}, {"agent_id": "a"}):
+            self.assertEqual(self.ask("heavy.py vm up", **more)["permissionDecision"], "deny")
+
+    def test_other_commands_pass(self):
+        for cmd in ("heavy.py vm status", "heavy.py -- 'heavy.py vm up'", "echo 'heavy.py vm up'", "heavy.py vm down", "cat <<E\nheavy.py vm up\nE"):
+            self.assertIsNone(self.ask(cmd), cmd)
+
+
+def load_tests(loader, tests, _):
+    return side_by_side(tests)
 
 
 if __name__ == "__main__":

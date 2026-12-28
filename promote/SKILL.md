@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.7.2
+version: 0.7.3
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -164,7 +164,10 @@ only from a line a person types, so never send `/ship` into a pane yourself (`pa
       `result: …`: `merge` → retry §3.2's call with `--repo <dir>`; `review` → as `next: review`,
       then retry; `alex`, `gave-up` or `timeout` → STOP, quoting the line.
 - [ ] **After the merge**, free the pane (`~/Projects/ai-skills/scripts/herdr-slot.py free <id>`), then remove `<tmp>` if you made
-      it, without `--force`: a refusal means unpushed work, so tell Alex. A merge ends the watch.
+      it. `worktree remove` refuses only a dirty tree, not unpushed commits, so check both first:
+      `git -C <tmp> status --porcelain` and `git -C <tmp> log --oneline origin/<headRefName>..HEAD` must
+      print nothing; anything they print is work /ship did not push, so tell Alex and keep `<tmp>`.
+      Then `git -C <primary> worktree remove <tmp>`. A merge ends the watch.
 
 3.3 Launch the run in a visible pane. **`--to staging`** runs as below. **`--to main`** is one run
 for the whole ladder, and it is Alex's to start (Alex 72): once §3.2 is clear, open the helper

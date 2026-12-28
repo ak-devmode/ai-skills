@@ -7,6 +7,7 @@
 **Revision:** 5
 **Approved:** rev 5 — Alex, 2026-12-20 (73: uv pytest, promote/SKILL.md lint, D65 deploy-proof wording, wider engine suite)
 **Scope:** /Users/alexknecht/Projects/ai-skills/plans/11-ship-skill-engine/scope.md
+**Evidence:** wellmed/kalpa-docs/verify-evidence/ai-skills/11-ship-skill-engine
 
 One row per check. `check` is a shell command or the literal `judge`. A literal `|` in a
 cell is `\|`. Every row is required; `unreachable_ok` is the only exemption, and it needs

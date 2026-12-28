@@ -30,10 +30,10 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ai-skills/plans/11-ship-skill-engine/scope.md
-**Last action:** CEO review done (2026-12-19) — scope amended, 11.4 added
-**Next action:** supervise lanes 11.1 + 11.4 on homelab2026 (lane-signal watcher); then review panes, fetch-back, 11.1 task 1.6 dry runs
-**Open blockers:** None
-**Key files changed:** None yet
+**Last action:** (2026-12-27) 11.2 live: /promote ran Kalpa staging and main (179, infra #694/#700); per-level locks (#51), stay-awake + prereq diagnostic (#52) merged; promote-train retired on this branch (#59). Review rounds r5–r9 recorded 30 findings: docs ones fixed or rejected here, the code ones in lanes 11.2-engine, 11.2-merge (ai-skills, MBA) and 11.2-infra (wellmed-infrastructure, homelab2026)
+**Next action:** collect the three lanes, dispose every r5–r9 finding (`review.py dispose`), re-review the fix ranges, `accept`; then /verify 11.2 and 11.4; then 11.3 (retire `_reusable-promote.yml`, its 13 caller stubs, refactor-pause and the draft-promote CI skip; nightly-backmerge respects the /promote lock)
+**Open blockers:** none from Alex beyond the PR merges (#59, dev-workbench #10)
+**Key files changed:** scripts/ship.py, scripts/ship_lib.py, scripts/app_lib.py, scripts/driver-merge.py, scripts/ship-handoff.py, promote/SKILL.md; kalpa-docs/ship.toml, pmg-docs/ship.toml; wellmed-infrastructure operations/production-deploy.sh, .github/workflows/_reusable-ci*.yml
 
 ---
 
@@ -86,6 +86,11 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 - (2026-12-22) After the live run, Alex: drive to the goal, ask only on prod/org/end-state. Three lanes: 11.2-fix2 (da20afb..56a0083): hotfix down-pick — a hotfix the heal would drop is cherry-picked down in its own PR and the heal re-runs, STOP only on conflict (driver call under rule 5: removes the main babysit cause); a conflicting -m 1 pick retried as the PR's own commits; driver-merge transport retries; SSM refusal stops; opt-in workflow-only proof. 11.2-chain (1efc9e8..626f585): red source PR -> built-in /ship; Alex types `/ship <n>` once per red PR because the built-in only starts from typed input; steward file from ship.toml. 11.2-infra (wellmed-infrastructure #694): go test cap 12m; step 7.5 SYNC key and log say deferred. wellmed-infrastructure added to the 11.2 finish table (driver-merge verdict gate).
 - (2026-12-22) /promote merges to ai-skills main now: the skill must be on main to register, and the 247 session already drives the engine. Clean live runs: scope 179 (fe #554 #555, fe only), then scope 250 to staging (backbone #1156 #1161, satu-sehat #124, catalog #309) once backbone #1163 (the 247 session's 244 heal) merges and the 247 run finishes.
+
+- (2026-12-23–26) Live runs, all DONE: 179 to staging (run 20261223-200304-0a4f, zero stops; about 1 h lost to the MBA idle-sleeping) and to main (20261224-121010-77e1; fe #554 #555 were already on main through Fajri's hand promote #568/#570, so heal only; Alex: Fajri's repo, his hand promotes are fine); finance #124 to staging (20261225-121628-f9cb, 247 session); wellmed-infrastructure #694 #700 to main (20261226-155159-64ac, 30 min, the first infra run, Alex's TTY yes); 247 across tiers (247 session); one PMG run, done by Alex elsewhere, clean.
+- (2026-12-23) Alex: per-level locks — "if one scope is finishing up a merge to main why would another on the same repo not be able to merge in to dev?" Lane 11.2-locks: one lock per (repo, level), held only while writing it; a busy level queues (`wait` line, ship.toml `lock_wait_minutes`, default 180) instead of STOP. ai-skills #51.
+- (2026-12-24) ai-skills #52: run/resume hold `caffeinate -is -w <pid>` on macOS (subprocess timeouts use a clock that stops in sleep); a partial landing whose files an unlisted develop PR touched first names that PR ("needs #123 … add its scope"; satu-sehat #124 needed scope 246); the prerequisite lookup no longer passes a pathspec to `git log --first-parent`, which hid PR merges TREESAME to their feature side. The 247 session fixed false partial landings from shared lockfile lines and files the target lacks (4531d75).
+- (2026-12-26) Task 2.4 cleanup: promote-train retired; /scope makes /promote YES for a deployable scope and drops the /ship-always-N/A rule; /concurrency §8 and README name /promote; global CLAUDE.md lines (dev-workbench #10); the waterfall memory points at /promote. 250 and 246 are being trialled by Alex in another pane.
 
 ---
 

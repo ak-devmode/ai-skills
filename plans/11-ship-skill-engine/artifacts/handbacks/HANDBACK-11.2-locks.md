@@ -32,5 +32,5 @@
 - **Pull ai-skills on every machine before two runs overlap.** An older engine does not see the level locks, and
   this one honours only the older engine's whole-repo lock.
 - Anything outside this repo that reads `refs/ship/lock` must also read `refs/ship/locks/*`. Other repos were not checked.
-- SIGKILL still leaves locks on the remote until `resume` adopts them, `unlock --force` frees them, or they expire.
+- SIGKILL still leaves locks on the remote until `resume` adopts them, or `unlock --force` frees them (an expired lock is still held).
 - `test_packet` `test_slow_drip_server…` failed once when the suite ran beside codex; it passed alone and in later runs.

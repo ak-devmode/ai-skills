@@ -71,9 +71,10 @@ class Fixture(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         return p
 
-    def verify(self, judge=None, items=None):
+    def verify(self, judge=None, items=None, extra=()):
         """run → (judged) → finalize; returns run_id."""
-        p = run("verify-run.py", "run", "--table", self.table, "--log", self.log, "--owner", "5.1", env=self.env)
+        p = run("verify-run.py", "run", "--table", self.table, "--log", self.log, "--owner", "5.1", *extra,
+                env=self.env)
         rid = p.stdout.split("run_id: ")[1].split()[0]
         if items is not None:
             path = os.path.join(self.tmp.name, "j.json")
@@ -683,18 +684,22 @@ class TestLaneUnitReviews(Fixture):
         with open(os.path.join(self.scope, "artifacts", f"review-{unit}.jsonl"), "a") as fh:
             fh.writelines(json.dumps({"schema": "verify/1", "ts": "t", **r}) + "\n" for r in recs)
 
-    def review(self, unit, base, head, n=1, reviewer="codex gpt-test"):
+    def review(self, unit, base, head, n=1, reviewer="codex gpt-test", ts="t"):
         self.log_for(unit, {"record": "review", "review_id": f"{unit}-r{n}", "reviewer": reviewer,
                             "range": {"svc": f"{base}..{head}"}, "shas": {"base": base, "head": head},
-                            "passes": "p", "findings": 0, "verdict": "SHIP"})
+                            "passes": "p", "findings": 0, "verdict": "SHIP", "ts": ts})
 
     def finding(self, unit, severity="should-fix"):
         self.log_for(unit, {"record": "finding", "review_id": f"{unit}-r1", "finding_id": f"{unit}-r1-01",
                             "reviewer": "codex gpt-test", "range": {"svc": f"{self.b}..{self.h}"},
                             "file": "a", "line": 1, "severity": severity})
 
+    def checked(self):  # a phase run as lanes names its head (§6.6)
+        head = git(self.svc, "rev-parse", "HEAD")
+        self.verify("codex gpt-test", [self.v("ok", "pass")], ("--range", f"svc={self.b}..{head}"))
+
     def blocks(self):
-        self.verify("codex gpt-test", [self.v("ok", "pass")])
+        self.checked()
         code, doc = self.gate_json("--blocking")
         self.assertEqual(code, 1 if doc["blocks"] else 0, doc)
         return [b["id"] for b in doc["blocks"]]
@@ -745,10 +750,30 @@ class TestLaneUnitReviews(Fixture):
         self.assertEqual(self.blocks(), [])
 
     def test_a_lanes_fallback_reviewer_is_marked(self):
-        self.review("5.1-lab", self.b, self.h, reviewer="claude-lean sonnet")
-        self.verify("codex gpt-test", [self.v("ok", "pass")])
+        self.review("5.1-lab", self.b, self.h, reviewer="claude-lean sonnet", ts="2026-12-28T02:00:00Z")
+        # a codex review elsewhere clears it only when it is later AND covers it (§5.3)
+        self.review("5.1", self.b, self.h, ts="2026-12-28T01:00:00Z")
+        self.review("5.1", self.h, self.h, n=2, ts="2026-12-28T03:00:00Z")
+        self.checked()
         code, doc = self.gate_json("--blocking")
         self.assertEqual((code, doc["marker"]), (0, "⚠ judge: review claude-lean sonnet"), doc)
+        self.review("5.1", self.b, self.h, n=3, ts="2026-12-28T04:00:00Z")
+        code, doc = self.gate_json("--blocking")
+        self.assertEqual((code, doc["marker"]), (0, ""), doc)
+
+    def test_a_lane_reviewed_repo_runs_only_at_a_named_head(self):
+        # review adhoc-01: an older phase review pinned the run to code from before the lane's fix
+        self.review("5.1", self.b, self.h)
+        git(self.svc, "commit", "-q", "--allow-empty", "-m", "lane fix")
+        fix = git(self.svc, "rev-parse", "HEAD")
+        self.review("5.1-lab", self.h, fix)
+        args = ("run", "--table", self.table, "--log", self.log, "--owner", "5.1")
+        p = run("verify-run.py", *args, env=self.env)
+        self.assertEqual(p.returncode, 3, p.stdout)
+        self.assertIn("--range svc=", p.stderr)
+        self.assertFalse(os.path.exists(self.log))
+        self.assertEqual(run("verify-run.py", *args, "--range", f"svc={self.b}..{fix}", env=self.env).returncode, 0)
+        self.assertEqual(json.loads(open(self.log).readline())["ran_at"], fix)
 
     def test_a_lanes_rejection_is_audited(self):
         self.set_table([row("ok", "true"), row("p1-rejections-justified", "judge", rung="2")])

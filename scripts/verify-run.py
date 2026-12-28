@@ -411,6 +411,15 @@ def cmd_run(a):
         repo, _, rng = spec.partition("=")
         if repo and ".." in rng:
             explicit[repo] = rng.split("..", 1)
+    named = {vl.canonical_key(repo, a.projects) for repo, (_, h) in explicit.items() if h}
+    unnamed = sorted({r["repo"] for r in rows if not r["is_judge"] and vl.canonical_key(r["repo"], a.projects)
+                      in vl.lane_reviewed(scope, r["owner"].split("/")[0], a.projects) - named})
+    if unnamed:
+        print(vl.message("ERROR", "a repo reviewed in lanes has no named head", "--range for each, ending at the "
+                         "head that holds every lane", ", ".join(unnamed), a.table, "tooling",
+                         "add " + " ".join(f"--range {r}=<base>..<head>" for r in unnamed),
+                         f"{vl.CONTRACT} §6.6"), file=sys.stderr)
+        return vl.EXIT_EVAL
     ctx = {}
 
     def context(row):

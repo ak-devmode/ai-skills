@@ -204,12 +204,13 @@ def accepted(review_log):
     return last == "accepted"
 
 
-def fallback_markers(review_log, projects, scope=None, checkout=None, cwd=None):
+def fallback_markers(review_log, projects, scope=None, checkout=None, cwd=None, others=()):
     """`review <reviewer>` for each fallback review no later codex review covers (review/SKILL.md
     §3). Covered = same repo, codex base an ancestor of the fallback's base, fallback head an
     ancestor of codex head (review 5.2-r2-01). Records without resolved `shas` cannot prove
     coverage, so they keep the marker; logs predating `review` records use the latest
-    finding's reviewer."""
+    finding's reviewer. `others` are the unit's other logs (§6.6): a codex review there covers
+    too, later by its `ts` — file order says nothing across logs."""
     recs = vl.read_jsonl(review_log)
     reviews = [r for r in recs if r.get("record") == "review"]
     if not reviews:
@@ -225,11 +226,13 @@ def fallback_markers(review_log, projects, scope=None, checkout=None, cwd=None):
                 and git_ok(path, "merge-base", "--is-ancestor", cs["base"], fs["base"])
                 and git_ok(path, "merge-base", "--is-ancestor", fs["head"], cs["head"]))
 
+    elsewhere = [r for p in others for r in vl.read_jsonl(p) if r.get("record") == "review"]
     out = []
     for i, f in enumerate(reviews):
         if str(f.get("reviewer", "")).startswith("codex "):
             continue
-        if not any(str(c.get("reviewer", "")).startswith("codex ") and covers(c, f) for c in reviews[i + 1:]):
+        if not any(str(c.get("reviewer", "")).startswith("codex ") and covers(c, f) for c in
+                   [*reviews[i + 1:], *(r for r in elsewhere if str(r.get("ts") or "") > str(f.get("ts") or "~"))]):
             out.append(f"review {f.get('reviewer', 'unrecorded')}")
     return out
 
@@ -651,7 +654,8 @@ def evaluate(scope, unit, projects, checkout=None, cwd=None):
         nits = accepted_nits(log_)
         if nits:
             report.append(f"{name} accepted as process nits ({len(nits)}): {', '.join(nits)}")
-        for line in fallback_markers(log_, projects, scope, checkout, cwd):
+        for line in fallback_markers(log_, projects, scope, checkout, cwd,
+                                     [x for x in (review, *lanes) if x != log_]):
             judges.add(line)
     # which checkout answered "is it in what ships": a pass read from a lane's branch is not a
     # pass of what merged, so the report names every checkout read (review adhoc-04)

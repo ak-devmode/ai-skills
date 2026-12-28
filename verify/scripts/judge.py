@@ -145,6 +145,10 @@ def cmd_prepare(a):
             want, source = ran[repo], "this run's rows"
         elif repo in overrides:
             want, source = None, None  # the operator's range decides
+        elif vl.canonical_key(repo, a.projects) in vl.lane_reviewed(a.scope, a.unit, a.projects):
+            return err(f"{repo} was reviewed in lanes and no head is named", "--range ending at the head that "
+                       "holds every lane (verify-contracts.md §6.6)", "no --range, and no row ran there", p["log"],
+                       f"judge.py prepare ... --range {repo}=<base>..<head>")
         else:
             want, source = reviewed.get(vl.canonical_key(repo, a.projects), (None, None))
         if want:

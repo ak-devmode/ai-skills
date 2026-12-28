@@ -196,8 +196,10 @@ with no `--owner` spans units, so heads and ledger bases are resolved per row's 
 - the checkout has moved → the row runs in a detached worktree at the head, shared by the
   run's rows pinned there and removed after the run (a removal git refuses is a `[WARN]`
   naming the path); `sha` is the head and `dirty` is read before each row like anywhere else;
-- no review record names the repo → the row runs in place, and `pin` says it is unpinned. A lane's
-  log (§6.6) never pins: its head holds that lane only, so a phase run as lanes passes `--range`;
+- no review record names the repo → the row runs in place, and `pin` says it is unpinned;
+- a lane's review (§6.6) names the repo and no `--range` does → nothing runs (exit 3): a lane's head
+  holds that lane only, and the phase's own review may predate it. `judge.py prepare` refuses a
+  judge-only repo the same way;
 - a head is named but the clone lacks it (the runner never fetches), or the worktree cannot
   be made → the row is not run: `inconclusive`, never evidence from other code.
 
@@ -508,7 +510,9 @@ the commits they cover, as it does the phase's own (§5.2.1), and holds the phas
 log owes: dispositions (§6.3), fixes re-reviewed (§5.2.1, by a later review *in the same log* —
 two logs' round numbers are not comparable), acceptance (§6.4, reported as
 `review-acceptance:<phase>-<lane>`), judge marker (§5.3). `/verify` audits lane rejections and
-accepted nits with the phase's own.
+accepted nits with the phase's own. A judge marker clears across the unit's logs, a later review being
+the one with the later `ts`. `driver-merge.py` is not part of this: it wants a review in the log of the
+`--unit` it is given, and refuses without one.
 
 ---
 

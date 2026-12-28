@@ -622,6 +622,13 @@ def lane_logs(scope, unit):
             if f.startswith(f"review-{unit}-") and f.endswith(".jsonl")]
 
 
+def lane_reviewed(scope, unit, projects=None):
+    """{repo key} a lane of the unit reviewed. No one log's head is the phase's there — a lane's
+    holds that lane only, the phase's own may predate it — so `--range` must name it (§6.6)."""
+    return {canonical_key(key, projects) for log in lane_logs(scope, unit) for r in read_jsonl(log)
+            if r.get("record") == "review" for key in (r.get("range") or {})}
+
+
 def unit_heads(scope, unit, projects=None):
     """{repo key: (sha, source)} — per repo, the head the unit was reviewed at: the range end of
     the latest `review` record naming it in `artifacts/review-<unit>.jsonl` (file order; later

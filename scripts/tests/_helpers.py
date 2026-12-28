@@ -22,7 +22,7 @@ REPO = os.path.dirname(SCRIPTS)
 # calls packet.py in-process would then POST its fixtures to Alex's real queue (it did,
 # 2026-10-28: five test cards). Scrub both at import; a test that wants a queue or a pane
 # sets its own (dispatch_env, a stub server URL).
-for _k in [k for k in os.environ if k == "DECISION_QUEUE_URL" or k.startswith("HERDR_") or k == "PACKET_OUTBOX"]:
+for _k in [k for k in os.environ if k == "DECISION_QUEUE_URL" or k.startswith(("HERDR_", "HC_")) or k == "PACKET_OUTBOX"]:
     del os.environ[_k]
 
 # Nor the user's lock directory: verify_lib.locked keeps its files there for good.

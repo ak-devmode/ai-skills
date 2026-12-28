@@ -183,7 +183,7 @@ Annotated map of each skill's `SKILL.md`, references and templates, plus `script
 Skills run inside Claude Code's session and inherit its environment. No SSM,
 no API keys managed at this layer. The scripts read optional
 overrides, declared in `.env.example` (so `resolve-identifiers.py` can resolve
-them): `WORKBENCH_ACCOUNTS` (dev-workbench's accounts map, read by `placement.py`;
+them): `HEAVY_CONFIG` (dev-workbench's `heavy.toml`, read by `heavy.py`; missing = run here), `WORKBENCH_ACCOUNTS` (dev-workbench's accounts map, read by `placement.py`;
 default `~/Projects/dev-workbench/config/accounts/accounts.tsv`), `AI_SKILLS_REVIEW_MODE` (`full` restores the codex gate + full Claude fallback
 for `/review` and `/verify`; unset means `lean`; set it in `~/.claude/settings.json` →
 `env`), `VERIFY_PROJECTS` (root for finish-table `repo` cells, default

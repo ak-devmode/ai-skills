@@ -1,6 +1,6 @@
 ---
 name: herdr
-version: 0.6.0
+version: 0.6.1
 description: |
   Alex's herdr WORKFLOW layer — the single source of truth for how we drive
   herdr (terminal workspace manager for AI agents) for agent work: naming, the
@@ -343,8 +343,9 @@ curl both endpoint styles before touching account settings.
 - **Machine capacity is the real pane cap for build-heavy lanes.** 13 Opus lanes
   all running Go lint and test baselines at once drove the 10-core MacBook Air to
   load ~100 (RAM fine, CPU saturated) and made it sluggish for Alex (2026-09-29).
-  For CPU-bound lanes (Go/Node builds, DB suites), dispatch **≤ ~6 at once** on the
-  MBA and queue the rest, or stagger the starts. If a herd is already out, renice the
+  Lanes send builds and suites through `heavy` (`/plan` §6.3.1), which queues them off the
+  MBA. For CPU-bound work that has to stay here, dispatch **≤ ~6 at once** and queue the
+  rest, or stagger the starts. If a herd is already out, renice the
   worker trees instead of killing them, because their later builds inherit the
   priority. Walk the descendants of every `claude --dangerously-skip-permissions` pid
   and `setpriority(+10)`. Do it in Python: a zsh loop over an unsplit pid list spins.

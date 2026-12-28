@@ -208,3 +208,32 @@ Resumed/restarted phases append a SECOND block:
 - §3 config reader `config()` in scripts/heavy.py ← scripts/ship_lib.py `toml_loads`, scripts/placement.py `ACCOUNTS` (env override, dev-workbench default)
 - §2 ai-skills doc: plan, concurrency, review, herdr SKILL.md; scripts/README.md; docs/agent/key-files.md; CLAUDE.md; .env.example
 - §11 `docker build` runs in Docker's own process group, outside a job's memory limit; networks and volumes a job creates are not removed
+- §2 dev-workbench config: config/heavy/heavy.toml · ai-skills doc: plans/12-heavy-work-queue/artifacts/{database-trial,slot-test}.md
+- §9 wellmed-backbone `TestSetPatientPhotos_AuditsEveryWriteCall` orders audit rows by a ULID that is random within a millisecond; owner: WellMed
+- §2 ai-skills test: scripts/tests/_heavy.py, fake_ssh.py, test_heavy.py, test_heavy_services.py · code: scripts/heavy.py (review round 1)
+- §9 `port-driver.py` moves repos with submodules or Git LFS without their contents and does not say so; owner: ai-skills
+
+### 2026-12-27
+- §2 code: ai-skills scripts/heavy.py, scripts/README.md; test: scripts/tests/{_heavy,test_heavy,test_heavy_services}.py (`19e8f87`)
+- §2 doc: artifacts/homelab-capacity.md (unplanned)
+- §2 code: ai-skills scripts/heavy.py; test: scripts/tests/{test_heavy,test_heavy_services}.py (`30acd45`, `baa3591`)
+- §2 config: dev-workbench config/heavy/heavy.toml (`b22fd3e`)
+- §2 doc: artifacts/slot-test.md §4
+- §2 code: wellmed-fe package.json (unplanned; PR #592, merged)
+- §11: until lanes update from `develop` (wellmed-fe PR #592), `lint:fail-loud` needs about 19 GB on homelab and can end every pane there again.
+- homelab's `herdr-server.service` restart loop (since 26 December 16:36) fixed on 27 December; no file changed.
+
+---
+
+## Phase 3: AWS on demand (started 2026-12-27T03:22:39Z)
+
+- base: 12.3 ai-skills 5e7f651882e02905770b9c35f03696959954bff7
+- base: 12.3 dev-workbench 8d72d00c42fd72f62ae477b9981d0059f72a82e0
+
+### 2026-12-27
+- §2 code: ai-skills scripts/heavy_vm.py; config: scripts/heavy-vm.yaml; test: scripts/tests/test_heavy_vm.py (`221c9fa`)
+- (2026-12-28, 12.3) ai-skills code: scripts/heavy-vm.yaml, scripts/heavy_vm.py; test: scripts/tests/test_heavy_vm.py (`c97a5fd`); dev-workbench config: config/heavy/heavy.toml (`a6c5931`); same files again in `6b93100`, `c0fbdd0` and `03c6963`; config/heavy/heavy-kalpa.toml (`db59640`)
+- §7 (2026-12-28, 12.3): once the stack exists, add its subnet and network rules to pmg-docs infrastructure/pbmc-vpc-system-map.md
+- §2 config: dev-workbench config/heavy/heavy.toml (`edead9d`)
+- §6: CLAUDE.md, scope.md, artifacts/design.md, 12.4 plan
+- §11: Repo Graph check read "diverged" for unrelated uncommitted files only.

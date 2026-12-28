@@ -7,10 +7,10 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 <!-- plans-index:begin -->
 | # | Status | Folder | Description | Created by |
 |---|---|---|---|---|
-| 12 | 🔄 In progress (2026-12-25) — 12.1 done, 12.2 next | `12-heavy-work-queue/` | Adds one command, `heavy`, that runs any big test or build on homelab2026 with the caller's exact files and returns its output and exit code, so the MBA stops slowing down when several agents work at once. Each run gets its own throwaway Postgres and RabbitMQ. When Alex asks, or homelab is full or unreachable, an AWS machine starts after a yes, deletes itself when idle, and stays under a monthly cap kept in private config. `/verify` then runs its checks through the same queue. It starts by fixing the `verdict-gate.py` memory growth that once starved homelab. | Alex |
+| 12 | 🔄 In progress (2026-12-25) — 12.1 done, 12.2 merged and in use | `12-heavy-work-queue/` | Adds one command, `heavy`, that runs any big test or build on homelab2026 with the caller's exact files and returns its output and exit code, so the MBA stops slowing down when several agents work at once. Each run gets its own throwaway Postgres and RabbitMQ. When Alex asks, or homelab is full or unreachable, an AWS machine starts after a yes, deletes itself when idle, and stays under a monthly cap kept in private config. `/verify` then runs its checks through the same queue. It starts by fixing the `verdict-gate.py` memory growth that once starved homelab. | Alex |
 | 12.1 | ✅ Done (2026-12-25) — growth already fixed by #34/#35; evidence and regression test added | `12-heavy-work-queue/` | Phase 1 — verdict-gate.py stops eating memory: cause, bound and a regression test. | Alex |
-| 12.2 | 🔄 In progress (2026-12-26) | `12-heavy-work-queue/` | Phase 2 — heavy on homelab: queue, limits, reattach, own database per run, MBA fallback; sessions told to use it, then measured. | Alex |
-| 12.3 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 3 — AWS on demand: ask first, delete when idle, monthly cap, settings in private config. | Alex |
+| 12.2 | 🔄 In progress (2026-12-26) — merged and in use since 2026-12-27; measure about 2026-12-31, then /verify | `12-heavy-work-queue/` | Phase 2 — heavy on homelab: queue, limits, reattach, own database per run, MBA fallback; sessions told to use it, then measured. | Alex |
+| 12.3 | 🔄 In progress (2026-12-27) — setup written, waiting for Alex to run it | `12-heavy-work-queue/` | Phase 3 — AWS on demand: ask first, delete when idle, monthly cap, settings in private config. | Alex |
 | 12.4 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 4 — /verify through the queue, always on a clean copy of the reviewed commit. | Alex |
 <!-- plans-index:end -->
 
@@ -28,10 +28,10 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
-**Last action:** 12.2 Tasks 2.1 to 2.4 and 2.6 done (2026-12-26)
-**Next action:** 12.2 Task 2.5 (slot count) and Task 2.R (review round 1), both running
-**Open blockers:** none
-**Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (branch `feature/12-heavy-work-queue`)
+**Last action:** 12.2 Tasks 2.1 to 2.6 and 2.R done; `heavy` merged and in use since 2026-12-27
+**Next action:** 12.3 Task 3.1: Alex runs `bash ~/cc/heavy-aws-setup.sh` again, now for the right account; then 3.2. After 12.3 comes 12.4, then 12.2's measuring (Task 2.7) and 2.V
+**Open blockers:** 12.3 Task 3.1 (Alex)
+**Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
 ---
 
@@ -45,6 +45,11 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-26) Alex: land 12.1, start 12.2 (flips it to Ready to execute).
 - (2026-12-26) Containers get their label and limit from a per-job Docker socket, not design.md §4's `docker` wrapper: testcontainers bypasses a wrapper, and one mechanism covers both.
 - (2026-12-25) Alex: 12.1 runs reduced. #34/#35 (2026-11-28/29) had already bounded the gate, which the scope missed; what is left is the evidence and the regression test.
+- (2026-12-27) Alex: run the remaining phases now. Measuring `heavy` (12.2 Task 2.7) comes at the end, to validate the effort; it blocks nothing.
+- (2026-12-28) Alex: the AWS machine goes in the other account, in its normal network. The first setup went to the wrong one (Claude's proposal). The private config names it.
+- (2026-12-28) Alex: the machine gets a subnet of its own there, behind the network's existing NAT gateway; no inbound access.
+- (2026-12-28) Alex: low-risk work where errors are fine, so no unnecessary redundancy in the AWS part. One subnet, one zone, one rule keeping it off the other servers. Replaces design.md §7's second "go to zero" 15 minutes after the first: only the one at maximum age and the daily one stay.
+- (2026-12-28) Alex: the first account's setup stays, simplified the same way and dormant, to offer to Hamzah when needed.
 
 ---
 
@@ -91,6 +96,8 @@ separator before the first row (`/promote` refuses a block missing a ladder leve
 | Repo | PR | Unit | Title | develop | staging | main |
 |---|---|---|---|---|---|---|
 | ai-skills | #58 | 12.1 | test: [verdict-gate] memory and time ceilings on a large scope | - | - | - |
+| ai-skills | #60 | 12.2 | feature: [scope 12.2] heavy: big tests and builds run on homelab through one queue | - | - | - |
+| dev-workbench | #12 | 12.2 | feature: heavy: homelab's slots and limits | - | - | - |
 <!-- ship:prblock:end -->
 
 ---
@@ -160,10 +167,13 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 ## Plan 12.2: heavy on homelab, MBA as fallback
 
 ### Resume Context (Plan 12.2)
-**Last action:** Tasks 2.1 to 2.4 and 2.6 done (2026-12-26)
-**Next action:** Task 2.5 (artifacts/slot-test.md), then Task 2.R's findings; Task 2.7 needs the code merged
+**Last action:** Tasks 2.1 to 2.6 and 2.R done; both branches merged 2026-12-27 (ai-skills #60, dev-workbench #12)
+**Next action:** Task 2.7 about 2026-12-31 (what still ran on the Mac, waits, failures, how often used), then 2.V (`/verify 12.2`, no run used yet).
+  Jobs sent through `heavy`: homelab `~/.cache/heavy/log.jsonl` (skip the trial jobs from before the merge: `at` earlier than 2026-12-27T03:00Z). Work still run on the Mac: Bash calls in `~/.claude/projects/*/*.jsonl` since
+  2026-12-27. Compare with scope.md §1.2. Before 2.V, check that lanes a1, a2, a4 and a6 of wellmed-fe on homelab have the one-worker lint
 **Open blockers:** none
-**Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`)
+**Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`); both clean and merged,
+  kept for fixes the measuring turns up
 
 ### Session: 2026-12-26
 
@@ -197,6 +207,77 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - `scripts/lane-brief.py` only copies files, so the lane text went into `/concurrency`'s brief.
 - `pnpm` 10 installed on homelab (`mise use -g pnpm@10`).
 
+#### Task 2.5: Choose the slot count ✅ DONE
+- **Files modified:** artifacts/slot-test.md; dev-workbench config/heavy/heavy.toml (`97ccdfb`: 7,000 MB per job, 11,000 together)
+- Three slots. Four finished the same four suites in 234 s instead of 246 s. Home Assistant's slowest answer: 0.012 s
+  with three, 0.276 s (once) with four.
+- **Issue, in wellmed-backbone, not changed here:** `TestSetPatientPhotos_AuditsEveryWriteCall` failed once in three runs. It sorts
+  audit rows by ID, and `GenerateUlid` uses new random bits per call, so two rows of one millisecond sort at random.
+  `--db` turns disk syncs off, so rows land closer together and this may show more often than in CI.
+
+#### Task 2.R: Review, round 1 (codex)
+- dev-workbench: SHIP, no findings (artifacts/review-12.2-r1.md). ai-skills: 15 findings, 5 blocking (artifacts/review-12.2-r2.md).
+- **Files modified:** scripts/heavy.py, scripts/tests/{_heavy,fake_ssh,test_heavy,test_heavy_services}.py, plan and concurrency SKILL.md,
+  scripts/README.md (`43e986f` two jobs starting at once; `5667299` the findings). Each regression test fails on the old code.
+- Repos with submodules or Git LFS are refused by `heavy` (today only kalpa-sales). `port-driver.py` is unchanged: it has the same gap.
+- Rejected: fresh folders for every run. scope.md reuses idle folders; leftover `.env`-like files are now deleted before each run.
+
+#### Task 2.R: Review, round 2 (codex) ⏸️ WAITING_HUMAN
+- 4 findings, 1 blocking (artifacts/review-12.2-r3.md), all gaps in round 1's fixes; `[CASCADE]` on scripts/heavy.py, so patching stopped.
+- 12.2-r3-01: when the start time of a process cannot be read, its number is still trusted. 02: leftover `.env` files inside a fully
+  ignored folder survive. 03: a `GOWORK` variable still points Go at the caller's files. 04: one README line on exit 75.
+- **Proposed reframe for 01:** no process stops a job by its number. The job's own process holds a file lock while it lives, watches for
+  cancel and timeout, and ends its own group. Deletes `born()`, the `born` file and all signalling by saved number. 02 to 04 are
+  one-line corrections and need no new design.
+
+### Session: 2026-12-27
+
+#### Task 2.R: Reframe built ✅ DONE
+- Alex, 2026-12-27: redesign. **Files modified:** scripts/heavy.py, scripts/README.md, scripts/tests/{_heavy,test_heavy,test_heavy_services}.py
+  (`19e8f87`). Without systemd a job's first process holds a lock and ends its own group; `--here` servers are owned by a lock too.
+- 12.2-r3-02 differs from the reviewer's text: files in `node_modules`, `venv` and `site-packages` stay, or packages named
+  `credential-…` would vanish between runs.
+- 36 tests pass on the Mac; 49 on homelab. Four of the five new or extended tests fail on the old code; the fifth (cancel and timeout without a
+  supervisor) passes on both, and guards the new way of stopping.
+
+#### Task 2.R: Review, round 3 (codex) ⏸️ WAITING_HUMAN
+- 2 findings, 1 blocking (artifacts/review-12.2-r4.md); round 3 of 3, so the loop stops here. No code changed since `19e8f87`.
+- 12.2-r4-01 (blocking): on the Mac, if a job's first process is force-killed from outside, its children go on without a slot. This is the
+  weak spot named to Alex before the redesign was chosen. 12.2-r4-02: `.env` files inside `node_modules` or `venv` stay between runs.
+- **Proposed:** reject both with those reasons and accept.
+- Full suite on homelab through `heavy` at `19e8f87`: 975 tests, 1 failure (`test_slow_drip_server…`, also at base).
+
+#### Unplanned: Why homelab ran out of memory on 26 December
+- Asked by Alex. **Files modified:** artifacts/homelab-capacity.md. One front-end lint (about 19 GB, calculated) plus this plan's own trial
+  build (up to 4.8 GB). Slots and limits unchanged.
+
+#### Task 2.R: Alex's answers, 2026-12-27
+- Review round 3: both findings rejected as accepted limits; outcomes accepted by Alex.
+- Each `heavy` job gets 4 of homelab's 12 cores: yes. In progress (new `cores` setting in heavy.toml).
+- Lint limit: yes, and a PR to `develop`. Alex approved 2 workers; the PR uses 1, because 2 hit the 7,000 MB limit when re-run.
+
+#### Task 2.R: Four cores per job, and its review ✅ DONE
+- **Files modified:** ai-skills scripts/heavy.py, scripts/tests/{test_heavy,test_heavy_services}.py (`30acd45`, `baa3591`); dev-workbench
+  config/heavy/heavy.toml (`b22fd3e`, `cores = 4`); artifacts/slot-test.md §4.
+- Tests at `30acd45`: 50 pass on homelab, 36 on the Mac. `baa3591` changes comments only.
+- Reviews 12.2-r5 (dev-workbench) and 12.2-r6 (ai-skills): SHIP. One finding, 12.2-r6-01: jobs can share processors when slots times cores
+  exceed the machine's. Harmless, so the text was corrected, not the queue.
+- `/verify 12.2` waits for Task 2.7: its `heavy-week-1` row needs days of use, and `/verify` stops after two runs.
+
+#### Unplanned: wellmed-fe lint in one worker
+- **Files modified:** wellmed-fe package.json (branch `fix/lint-one-worker`, PR #592 to `develop`, merged 2026-12-27 with `--admin`, on Alex's word). CI calls eslint itself, with
+  `--concurrency auto`, and is not affected.
+
+#### Unplanned: herdr on homelab restarted under its service
+- Approved by Alex. `herdr server stop` timed out after 15 s; restarting the service then worked. 38 agents before and after, none was working.
+
+#### Task 2.7: Use it and measure 🔄 STARTED 2026-12-27
+- Merged on Alex's word: dev-workbench PR #12 (`8d72d00`), ai-skills PR #60 (`1ff07d8`). Pulled on the Mac and homelab; one job from each
+  ran from the merged copies with the default settings.
+- Sessions already open keep the skill text they loaded; new ones get the rule. Lanes get the lint fix when they update from `develop`.
+- On Alex's word, homelab's wellmed-fe checkout and lanes a3 and a5 updated from `develop` (a5: local merge commit `e92c6549`, not pushed).
+  Lanes a1, a2, a4 and a6 have uncommitted work and still have the old lint.
+
 ### Task Detail
 - **2.1** `heavy.py` reads `$HEAVY_CONFIG`, else dev-workbench's `config/heavy/heavy.toml`, with `ship_lib`'s TOML reader. No file: the
   command runs in place, no queue.
@@ -208,3 +289,53 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
   `--db` and `--mq` start theirs the same way.
 - Private Go modules: the versions the module graph names are copied into the runner's download cache; `GOPRIVATE` and
   `GOVCS=…:off` then make a missing one fail without a public lookup.
+
+---
+
+## Plan 12.3: AWS on demand
+
+### Resume Context (Plan 12.3)
+**Last action:** Task 3.1's setup moved to the account and network Alex named (2026-12-28); not run there yet
+**Next action:** Alex runs `bash ~/cc/heavy-aws-setup.sh` and `bash ~/cc/heavy-aws-setup-kalpa.sh` (simplifies the first account's dormant setup; blocks nothing); then Task 3.2 (Alex said yes to starting its machine, in the right account only)
+**Open blockers:** Task 3.1 (Alex); starting a machine needs Alex's yes each time
+**Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-aws (code) · ~/Projects/dev-workbench.worktrees/heavy-aws (settings), both on
+  `feature/12-heavy-aws`
+
+### Session: 2026-12-27
+
+#### Phase 0: Pre-flight ✅ DONE
+- Repo Graph: both repos read "diverged" only for uncommitted files outside this plan (scope 11's review notes; one line in dev-workbench's
+  settings.json). Nothing in them touches 12.3. Status set to Ready to execute on Alex's word.
+
+#### Task 3.1: One-time setup ⏸️ WAITING_HUMAN
+- **Files modified:** ai-skills scripts/heavy-vm.yaml, scripts/heavy_vm.py (`setup`), scripts/tests/test_heavy_vm.py (`221c9fa`); dev-workbench
+  config/heavy/heavy.toml `[aws]` (`edead9d`); `~/cc/heavy-aws-setup.sh`.
+- One CloudFormation stack. It has its own network, since the account has no default one. Its machine role is narrower than AWS's standard
+  one, which can read every stored parameter in the account.
+- Checked: AWS's template validation, cfn-lint, 5 tests with a stand-in AWS, and that Alex's login may do each step. Nothing was created.
+- Account, machine and cap are proposals in the private config; Alex accepts them by running the script.
+
+### Session: 2026-12-28
+
+#### Task 3.1: One-time setup, moved to another account ⏸️ WAITING_HUMAN
+- **Files modified:** ai-skills scripts/heavy-vm.yaml, scripts/heavy_vm.py, scripts/tests/test_heavy_vm.py (`c97a5fd`); dev-workbench
+  config/heavy/heavy.toml (`a6c5931`); `~/cc/heavy-aws-setup.sh`; a removal script in `~/cc/`.
+- Alex ran the first setup on 2026-12-27; it completed without errors, but in the wrong account. No machine ever started there and its
+  bucket is empty. Its stack is to be removed.
+- The network is now an existing one, named in the private config, and production servers share it. The machine's firewall rules allow
+  nothing in, and out to public addresses only, so a test cannot reach those servers' private addresses.
+- Checked: AWS's template validation in the new account, cfn-lint, 6 tests, and that Alex's login may do each step.
+
+#### Task 3.1: A subnet of its own ⏸️ WAITING_HUMAN
+- **Files modified:** the same four files (ai-skills `6b93100`, dev-workbench `03c6963`). Replaces the entry above's public subnets and firewall list.
+- One closed-off subnet in the shared network: no public address, nothing in, out only through the existing NAT gateway. The subnet's own
+  network rules refuse every private address both ways. One zone only: if AWS has no machine free there, the start fails.
+- Known cost: test traffic leaves from the same public address as the real servers, and AWS charges for data through the gateway.
+- Checked: AWS's template validation, cfn-lint, 6 tests. Not run yet.
+
+- Then trimmed to one deny rule instead of six (`c0fbdd0`), at Alex's word; checked the same way.
+- The first account's stack is not removed after all. Its settings are a second file, `heavy-kalpa.toml` (`db59640`), that `heavy` never reads;
+  `~/cc/heavy-aws-setup-kalpa.sh` applies them. Hamzah's use of it needs their public key and a check of their AWS login.
+
+### Task Detail
+- **3.2** uses the configured machine type, not a small one: the group has one launch setting, and changing it would need Alex twice.

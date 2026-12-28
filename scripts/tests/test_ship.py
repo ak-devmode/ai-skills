@@ -918,6 +918,39 @@ class Heals(Fixture):
         self.assertLess(steps.index(f"staging svc #{heals['staging']['number']} deploy ok"),
                         steps.index(f"develop svc #{heals['develop']['number']} ci ok"), steps)
 
+    def test_heal_landed_inside_another_pr_is_proven_by_the_outer_merge(self):  # consultation #443 in #448
+        self.tearDown()
+        self.setUp_cd()
+        self.hotfix("svc", "main", "a.txt", "line 25\n", "line 25 hot\n")
+        bare, red = self.gh.remotes["org/svc"], [True]
+
+        def checks():
+            p = [v for v in self.gh.prs.values() if v["state"] == "OPEN" and v["baseRefName"] == "develop"]
+            return [{"name": "test", "state": "FAILURE" if p and red[0] else "SUCCESS", "run_id": "1"}]
+        self.gh.checks_of["org/svc"] = checks
+        self.assertNotEqual(self.run_to("main", "s1"), 0)  # the develop heal is red
+        run = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+        heal = next(p for p in self.gh.prs.values() if p["baseRefName"] == "develop" and p["state"] == "OPEN")
+        # someone's own PR carries the heal's branch plus a fix, while develop moves on both sides of it
+        git(bare, "branch", "own", "develop")
+        inner = bare_merge(bare, "own", heal["headRefName"], "carry the heal")
+        fix = git(bare, "commit-tree", f"{inner}^{{tree}}", "-p", inner, "-m", "the fix")
+        git(bare, "update-ref", "refs/heads/own", fix)
+        self.hotfix("svc", "develop", "a.txt", "line 3\n", "line 3 before\n")
+        outer = bare_merge(bare, "develop", "own", "Merge pull request #900 from own")
+        self.hotfix("svc", "develop", "a.txt", "line 3 before\n", "line 3 after\n")
+        heal.update(state="MERGED", mergeCommit=inner, headRefOid=git(bare, "rev-parse", heal["headRefName"]))
+        red[0], asked = False, []
+
+        def cd_run(slug, branch, sha, workflow):  # a push run exists for a pushed tip only
+            asked.append((branch, sha))
+            line = git(bare, "rev-list", "--first-parent", branch).split()
+            return "success" if sha in line else None
+        self.gh.cd_run = cd_run
+        self.assertEqual(self.ship("resume", run), 0, self.out)
+        self.assertEqual({s for b, s in asked if b == "develop"}, {outer})
+        self.assertIn(f"develop svc #{heal['number']} deploy ok", self.steps())
+
     def setUp_cd(self):
         Fixture.setUp(self)
         self.repo("svc", {"a.txt": "".join(f"line {i}\n" for i in range(30)),

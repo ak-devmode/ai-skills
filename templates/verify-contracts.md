@@ -193,9 +193,9 @@ end of the latest `review` record naming that repo in `artifacts/review-<unit>.j
 with no `--owner` spans units, so heads and ledger bases are resolved per row's unit. Then:
 - the row runs in a detached worktree at the head, never in the checkout (scope 12.4: a checkout
   at the head once ran with its uncommitted edits, so a row could pass on code nobody committed).
-  The worktree is shared by the run's rows at that head until one of them changes its files; the next row
-  gets a new one (queued rows, §4.3b, have one that no row runs
-  in) and removed after the run (a removal git refuses is a `[WARN]` naming the path); `sha` is the head and `dirty` is read before each row;
+  Each row gets its own, so no row sees what another left, ignored files included; it is removed as the
+  row ends (a removal git refuses is a `[WARN]` naming the path). `sha` is the head and `dirty` is read
+  before the row;
 - a class A row runs in place when the checkout is at the head and has no uncommitted change: it
   checks a product env and may need ignored files such as logins. Otherwise it gets the worktree too;
 - no review record names the repo → the same, at the checkout's HEAD, and `pin` says it is unpinned;
@@ -220,14 +220,14 @@ link back into its later source (`.bin`, workspace packages, editable installs).
 that needs them: the nearest directory from the row's `cwd` up to the worktree root whose
 lockfile the head tracks and whose checkout has that dep dir installed — every dep kind found
 there, node and Python side by side — with the row's env (`NODE_ENV` and the like decide what
-installs); once per directory, kind and env per run. `pnpm-lock.yaml` → `pnpm install --frozen-lockfile --prefer-offline`, `package-lock.json` /
+installs), for each such row. `pnpm-lock.yaml` → `pnpm install --frozen-lockfile --prefer-offline`, `package-lock.json` /
 `npm-shrinkwrap.json` → `npm ci --prefer-offline`, `uv.lock` → `uv sync --frozen`. pnpm and uv
 clone from their store (wellmed-fe: 6 s, ~0 MB of new disk); npm ci copies, removed with the
 worktree. A failed install, or a lockfile with no installer here (`yarn.lock`, `bun.lock`,
-`poetry.lock`), leaves the rows under it unrun: `inconclusive`, with the reason. `pin.installed`
-lists what ran here (a queued row's installs are in its job's output). Go needs nothing: its module and build caches are global.
+`poetry.lock`), leaves the row unrun: `inconclusive`, with the reason. `pin.installed`
+lists what ran here (a queued row's installs are in its job's log). Go needs nothing: its module and build caches are global.
 
-A pinned worktree is gone after the run: a row whose evidence is a file it writes must write it
+A pinned worktree is gone after its row: a row whose evidence is a file it writes must write it
 outside the repo, and needs `VERIFY_HERE=1` if it is long: a queued row brings back its output only (§4.3b).
 Every failed row's §10 `next` line is this run's own invocation — its table,
 log, `--owner` filter and `--range`s — with the row's repo's range ending at its pin, so a retry
@@ -240,7 +240,8 @@ a command or env naming what only this machine has (`~/`, `$HOME`, `/Users/`, `/
 `127.0.0.1`, `aws`, `ssh`, `gh`, `herdr`, `playwright`, `e2e`: browsers are installed per version) stays; so does a row with `VERIFY_HERE=1` in its `env`,
 for a need the command does not show, or a file it leaves as evidence. No heavy config on this machine: every row runs here.
 - `machine` names where a row ran (`null`, like `ran_at`, if it never started), `job` the queue's id
-  for it (`null` here). The commit the job ran must be the row's head, or the row is `inconclusive`.
+  for it (`null` here). The job prints a line of the run's own right before the check: without it the check never
+  started, whatever stopped the job, and with it the evidence is what follows. The commit the job ran must be the row's head, or the row is `inconclusive`.
 - The job first removes what an earlier job left in the runner's own folder, ignored files too (Alex 2026-12-28).
 - The deps §4.3a would install are installed inside the job; its limit is the row's `timeout` plus
   900 s when there are any, rounded up to a minute. Time in the queue does not count.

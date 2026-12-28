@@ -361,13 +361,19 @@ class TestPin(RunnerTest):
         self.assertIn("B=" + self.reviewed, recs["b"]["output_tail"])
         self.assertEqual((recs["a"]["env"]["VERIFY_UNIT"], recs["b"]["env"]["VERIFY_UNIT"]), ("5.1", "5.2"))
 
-    def test_a_row_never_sees_what_an_earlier_row_changed(self):
-        p = self.go([row("write", "echo changed > f.txt; touch new"), row("after", "cat f.txt; ls; pwd"), row("same", "pwd")], self.reviewed)
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.assertEqual(self.pending("after")["output_tail"].split()[:2], ["x", "f.txt"])
-        self.assertIs(self.pending("after")["dirty"], False)
-        self.assertEqual(self.pending("same")["cwd"], self.pending("after")["cwd"], "unchanged: shared")
-        self.assertEqual(self.worktrees(), 1)
+    def test_a_row_never_sees_what_an_earlier_row_left(self):
+        with open(os.path.join(self.svc, ".gitignore"), "w") as fh:
+            fh.write("dist/\n")
+        git(self.svc, "add", "-A"), git(self.svc, "commit", "-qm", "ignore")
+        head = git(self.svc, "rev-parse", "HEAD")
+        for name, change in (("a tracked file", "echo changed > f.txt"), ("a new file", "touch new"), ("an ignored file", "mkdir dist"),
+                             ("the index", 'echo not an index > "$(git rev-parse --git-dir)/index"'), ("the commit", "git checkout -q HEAD~1")):
+            with self.subTest(name):
+                p = self.go([row("change", change), row("after", "cat f.txt; ls; git rev-parse HEAD")], head)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertEqual(self.pending("after")["output_tail"].split(), ["x", "f.txt", "later.txt", head])
+                self.assertIs(self.pending("after")["dirty"], False)
+                self.assertEqual(self.worktrees(), 1)
 
     def test_retry_line_reruns_the_runner_at_the_pin(self):
         # the run's worktree is gone by the time anyone reads the failure: the next line re-runs
@@ -425,12 +431,6 @@ class TestPin(RunnerTest):
         argv = shlex.split([ln for ln in p.stdout.splitlines() if "next" in ln][0].split("·", 1)[1])
         self.assertEqual(argv[argv.index("--owner") + 1], "5.2")
 
-    def test_a_row_that_breaks_or_moves_its_checkout_leaves_the_next_a_new_one(self):
-        for change in ('echo not an index > "$(git rev-parse --git-dir)/index"', "git checkout -q HEAD~1"):
-            with self.subTest(change=change):
-                p = self.go([row("change", change), row("a", "git rev-parse HEAD")], None)
-                self.assertEqual((self.pending("a")["output_tail"], self.pending("a")["dirty"]), (self.later, False), p.stdout + p.stderr)
-
     def test_provisioning_error_blocks_the_row_not_the_run(self):
         # an OSError making the worktree is a blocked row, never an aborted run (review r2-05)
         mod = load("verify-run.py")
@@ -461,7 +461,7 @@ class TestPin(RunnerTest):
 
     def test_deps_installed_fresh_at_the_pin(self):
         # Alex 2026-12-21: a pinned worktree installs its own deps from the pin's lockfile, only
-        # for the directory a row runs under, once per run — never borrowed from the checkout,
+        # for the directory the row runs under — never borrowed from the checkout,
         # which may hold another lockfile's packages or link back into later source (r1-02, r2-01/03)
         bin_dir = os.path.join(self.env.tmp.name, "bin")
         os.makedirs(bin_dir)
@@ -486,11 +486,11 @@ class TestPin(RunnerTest):
         read = "cat node_modules/installed-at"
         # (name, rows, review head, FAKE_RC, extra setup, {check: (result, text in tail or reason)}, installs)
         cases = [
-            ("installed at the pin, once", [row("a", read), row("b", read)], reviewed, "0", None,
-             {"a": ("pass", reviewed), "b": ("pass", reviewed)}, 1),
+            ("installed at the pin, for each row", [row("a", read + "; echo spoilt > node_modules/installed-at"), row("b", read)], reviewed, "0", None,
+             {"a": ("pass", reviewed), "b": ("pass", reviewed)}, 2),
             ("installed with the row's env", [row("a", "cat node_modules/env", env="NODE_ENV=test")], reviewed,
              "0", None, {"a": ("pass", "test")}, 1),
-            ("env alternates: reinstalled each time", [row("a", "cat node_modules/env", env="NODE_ENV=test"),
+            ("each row its own env", [row("a", "cat node_modules/env", env="NODE_ENV=test"),
                                                         row("b", "cat node_modules/env", env="NODE_ENV=production"),
                                                         row("c", "cat node_modules/env", env="NODE_ENV=test")],
              reviewed, "0", None, {"a": ("pass", "test"), "b": ("pass", "production"), "c": ("pass", "test")}, 3),
@@ -613,8 +613,9 @@ class TestQueue(_heavy.Case):
                          [("fail", 1), ("verified-unreachable", 3), ("fail", 75), ("inconclusive", 127)], self.said)
 
     def test_a_queue_failure_is_inconclusive(self):
-        p = subprocess.Popen(self.argv([row("cut", "sleep 60", timeout="300")]), env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        self.until(lambda: any(j["state"] == "running" for j in self.records()))
+        p = subprocess.Popen(self.argv([row("cut", f"touch {self.t}/began; sleep 60", timeout="300")]), env=self.env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.until(lambda: os.path.exists(self.t + "/began"))
         self.run_("cancel", self.records()[0]["id"])
         p.communicate(timeout=60)
         with open(self.t + "/heavy.toml", "w") as fh:
@@ -642,16 +643,24 @@ class TestQueue(_heavy.Case):
             self.assertIn(why, last["a"]["reason"])
 
     def test_deps_install_inside_the_job(self):
-        self.put(self.t + "/bin/pnpm", f"#!/bin/sh\npwd >> {self.t}/calls\nmkdir -p node_modules; echo here > node_modules/x\nexit ${{CI_FLAG:-0}}\n")
+        self.put(self.t + "/bin/pnpm", f"#!/bin/sh\npwd >> {self.t}/calls\nmkdir -p node_modules; echo here > node_modules/x\n[ x$CI_FLAG != xslow ] || exec sleep 60\nexit ${{CI_FLAG:-0}}\n")
         os.chmod(self.t + "/bin/pnpm", 0o755)
         self.put(self.svc + "/pnpm-lock.yaml", "lock\n"), self.put(self.svc + "/.gitignore", "node_modules/\n")
         git(self.svc, "add", "-A"), git(self.svc, "commit", "-qm", "lock")
         os.makedirs(self.svc + "/node_modules")
-        for flag, want in (("0", ("pass", "here")), ("1", ("inconclusive", "the install failed"))):
+        for flag, want in (("0", ("pass", "here")), ("1", ("inconclusive", ""))):
             with self.subTest(exit=flag):
                 r = self.go_([row("deps", "cat ../node_modules/x", timeout="300")], CI_FLAG=flag)["deps"]
                 self.assertEqual((r["result"], want[1] in r["output_tail"]), (want[0], True), r)
                 self.assertEqual((r["rung_reached"], bool(r["machine"]), bool(r["ran_at"])), (4, True, True) if flag == "0" else (0, False, False), r)
+        os.remove(self.t + "/calls")
+        p = subprocess.Popen(self.argv([row("slow", "true", timeout="300")]), env={**self.env, "CI_FLAG": "slow"},
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.until(lambda: os.path.exists(self.t + "/calls"))
+        self.run_("cancel", self.records()[-1]["id"])
+        p.communicate(timeout=60)
+        r = {r["check_id"]: r for r in self.v.records()}["slow"]
+        self.assertEqual((r["result"], r["rung_reached"], r["machine"], r["ran_at"]), ("inconclusive", 0, None, None), r)
         self.assertTrue(all(x.startswith(os.path.realpath(self.box)) for x in self.text(self.t + "/calls").split()))
 
 

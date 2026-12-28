@@ -191,35 +191,26 @@ def at_head(pin):
 
 
 class Pins:
-    """Where each repo's rows run (§4.3a): one detached worktree at the unit's head (the checkout's
-    HEAD, marked unpinned, when no head is known), shared by the run's rows there and removed by
+    """Where each row runs (§4.3a): a detached worktree of its own at the unit's head (the checkout's
+    HEAD, marked unpinned, when no head is known), so no row sees what another left, removed by
     close(). Only a class A row runs in place, and only in a checkout at that head with no
     uncommitted change: it checks a product env and may need ignored files such as logins. A head
     that cannot be checked out blocks the row rather than run it on other code. Deps are installed
-    in the worktree only for a directory a row runs under, once per run."""
+    in the worktree only for the directory the row runs under."""
 
     def __init__(self):
-        self.made, self.trees, self.installed = {}, [], {}
+        self.trees = []
 
-    def resolve(self, repo_path, want, source, in_place=False, away=False):
-        """(path to run in, pin record, block reason or None). Queued rows (`away`) share a worktree
-        that no row runs in, so what they send is the commit and nothing a row here left behind."""
+    def resolve(self, repo_path, want, source, in_place=False):
+        """(path to run in, pin record, block reason or None)."""
         now_sha = git(repo_path, "rev-parse", "HEAD")[1]
         head = git(repo_path, "rev-parse", "--verify", "-q", f"{want or 'HEAD'}^{{commit}}")[1]
         if in_place and head and head == now_sha and git(repo_path, "status", "--porcelain") == (0, ""):
             source = f"{source} (checkout already at it)" if want else UNPINNED
             return repo_path, {"sha": want and head, "source": source}, None
         if not want:
-            path, pin, block = self.resolve(repo_path, now_sha, "HEAD", away=away) if now_sha else (repo_path, {}, None)
+            path, pin, block = self.resolve(repo_path, now_sha, "HEAD") if now_sha else (repo_path, {}, None)
             return path, {**pin, "sha": None, "source": UNPINNED}, block
-        key = (repo_path, want, away)
-        path, pin, _ = self.made.get(key) or (None, {}, None)
-        if not pin or pin.get("repo_path") and (git(path, "rev-parse", "HEAD"), git(path, "status", "--porcelain")) != ((0, pin["sha"]), (0, "")):
-            # the first row there, or an earlier row changed its files or commit: a new worktree
-            self.made[key] = self._resolve(repo_path, want, source)
-        return self.made[key]
-
-    def _resolve(self, repo_path, want, source):
         try:
             return self._provision(repo_path, want, source)
         except OSError as exc:
@@ -266,20 +257,11 @@ class Pins:
                 return d, found, None
             d = os.path.dirname(d)
 
-    def deps(self, pin, wt, cwd, env, overlay):
-        """Install what `needs` names, with the row's env. Returns a block reason, or None. Once per
-        directory, kind and env."""
+    def deps(self, pin, wt, cwd, env):
+        """Install what `needs` names, with the row's env. Returns a block reason, or None."""
         d, found, block = self.needs(pin, wt, cwd)
-        rel = os.path.relpath(d, wt)
-        want = tuple(sorted(overlay.items()))
-        for dep, cmd in found.items():
-            # one physical dir per kind: remember the env it now holds, and reinstall
-            # whenever a row wants another — a cache per env would reuse a dir a later
-            # install overwrote (review r4-01)
-            key = (wt, rel, dep)
-            if self.installed.get(key, (None,))[0] != want:
-                self.installed[key] = (want, self._install(cmd, d, rel, pin, env))
-            block = block or self.installed[key][1]
+        for cmd in found.values():
+            block = block or self._install(cmd, d, os.path.relpath(d, wt), pin, env)
         return block
 
     def _install(self, cmd, d, rel, pin, env):
@@ -296,7 +278,8 @@ class Pins:
         return None
 
     def close(self):
-        for repo_path, wt in self.trees:
+        while self.trees:
+            repo_path, wt = self.trees.pop()
             rc, err = git(repo_path, "worktree", "remove", "--force", wt)
             if rc != 0:
                 print(f"[WARN] pinned worktree {wt} of {repo_path} was not removed ({err[:200]}) — "
@@ -317,21 +300,18 @@ def queued(row):
             and not THIS_MACHINE.search(text) and os.path.exists(heavy.CONFIG) and not os.environ.get("HEAVY_JOB"))
 
 
-NOT_READY = ("verify: the folder is not clean", "verify: the install failed")
-
-
 def through_queue(row, cwd, install, head):
     """Run a row with heavy.py: the fields of its record. The job's own record decides, not the exit
     code: a queue failure is never the row's result. The runner reuses a folder of its own per repo, and an
     earlier job's ignored files (dist/, node_modules/) are still in it, so the job removes them first."""
-    prep = f"""git -C "$(git rev-parse --show-toplevel)" clean -ffdxq || {{ echo '{NOT_READY[0]}'; exit 126; }}\n"""
-    prep += "".join(f"(cd {shlex.quote(d)} && {shlex.join(cmd)}) || {{ echo '{NOT_READY[1]}'; exit 126; }}\n"
-                   for d, cmd in install)
+    prep = """git -C "$(git rev-parse --show-toplevel)" clean -ffdxq || exit 126\n"""
+    prep += "".join(f"(cd {shlex.quote(d)} && {shlex.join(cmd)}) || exit 126\n" for d, cmd in install)
+    begun = f"verify: the check starts ({secrets.token_hex(4)})"        # printed last before it: no line, no check
     limit = row["timeout"] + (INSTALL_TIMEOUT if install else 0)
     argv = [sys.executable, os.path.abspath(heavy.__file__)]
     with tempfile.TemporaryFile() as captured:
         p = subprocess.Popen([*argv, "--history", "--timeout", str(-(-limit // 60)), "--", "env",
-                              *(f"{k}={v}" for k, v in row["env"].items()), "bash", "-o", "pipefail", "-c", prep + row["check"]],
+                              *(f"{k}={v}" for k, v in row["env"].items()), "bash", "-o", "pipefail", "-c", f"{prep}echo {shlex.quote(begun)}\n{row['check']}"],
                              cwd=cwd, stdout=captured, stderr=subprocess.PIPE, text=True)
         said = []
         for line in p.stderr:                                          # heavy's own lines: the command's are in stdout
@@ -346,14 +326,14 @@ def through_queue(row, cwd, install, head):
         job = json.loads(got.stdout) if got and got.returncode == 0 else {}
     except ValueError:
         job = {}
-    ran = bool(job.get("started"))
+    before, ran, after = out.partition(begun + "\n")
     rec = {"machine": job.get("machine") if ran else None, "ran_at": job.get("snap") if ran else None, "job": jid,
-           "duration_s": round(job.get("run_s") or 0, 3), "output": out}
-    if job.get("code") == 126 and out.rstrip().endswith(NOT_READY):    # the row's command never started
-        return {**rec, "machine": None, "ran_at": None, "code": None, "result": "inconclusive",
-                "reason": f"not executable: {out.rstrip().splitlines()[-1]}"}
-    if ran and job["snap"] != head:
-        return {**rec, "code": None, "result": "inconclusive", "reason": f"the queue ran {job['snap'][:10]}, not {head[:10]}"}
+           "duration_s": round(job.get("run_s") or 0, 3), "output": after if ran else before}
+    if job.get("state") == "done" and not ran:
+        return {**rec, "code": None, "result": "inconclusive",
+                "reason": "not executable: the folder or its deps could not be prepared (the output says why)"}
+    if ran and job.get("snap") != head:
+        return {**rec, "code": None, "result": "inconclusive", "reason": f"the queue ran {job.get('snap')}, not {head}"}
     if job.get("state") == "done":
         result, reason = result_for(job["code"])
         return {**rec, "code": job["code"], "result": result, "reason": reason}
@@ -381,7 +361,7 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
     away = not row["is_judge"] and queued(row)
     install = []
     if pins and not row["is_judge"] and os.path.isdir(repo_path):
-        run_path, pin, blocked = pins.resolve(repo_path, *head, in_place=row["class"] == "A", away=away)
+        run_path, pin, blocked = pins.resolve(repo_path, *head, in_place=row["class"] == "A")
     else:
         run_path = repo_path
     cwd = os.path.normpath(os.path.join(run_path, row["dir"]))
@@ -394,7 +374,7 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
             d, found, blocked = pins.needs(pin, run_path, cwd)
             install = [(os.path.relpath(d, cwd), cmd) for cmd in found.values()]
         else:
-            blocked = pins.deps(pin, run_path, cwd, dict(os.environ, **row["env"]), row["env"])
+            blocked = pins.deps(pin, run_path, cwd, dict(os.environ, **row["env"]))
     if pin:
         rec["pin"] = {k: (list(v) if isinstance(v, list) else v) for k, v in pin.items() if k != "repo_path"}
     rc, sha = git(run_path, "rev-parse", "HEAD") if os.path.isdir(run_path) else (1, "")
@@ -543,6 +523,7 @@ def cmd_run(a):
         for r in rows:
             bases, head = context(r)
             recs.append(execute(r, a.projects, run_id, unit, table["revision"], bases, scope, pins, head))
+            pins.close()  # as each row ends: a table's worktrees and their deps never pile up
     finally:
         pins.close()
     if home:

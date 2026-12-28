@@ -232,7 +232,7 @@ Resumed/restarted phases append a SECOND block:
 
 ### 2026-12-27
 - §2 code: ai-skills scripts/heavy_vm.py; config: scripts/heavy-vm.yaml; test: scripts/tests/test_heavy_vm.py (`221c9fa`)
-- (2026-12-28, 12.3) ai-skills code: scripts/heavy-vm.yaml, scripts/heavy_vm.py; test: scripts/tests/test_heavy_vm.py (`c97a5fd`); dev-workbench config: config/heavy/heavy.toml (`a6c5931`); same files again in `6b93100`, `c0fbdd0` and `03c6963`
+- (2026-12-28, 12.3) ai-skills code: scripts/heavy-vm.yaml, scripts/heavy_vm.py; test: scripts/tests/test_heavy_vm.py (`c97a5fd`); dev-workbench config: config/heavy/heavy.toml (`a6c5931`); same files again in `6b93100`, `c0fbdd0` and `03c6963`; config/heavy/heavy-kalpa.toml (`db59640`)
 - §7 (2026-12-28, 12.3): once the stack exists, add its subnet and network rules to pmg-docs infrastructure/pbmc-vpc-system-map.md
 - §2 config: dev-workbench config/heavy/heavy.toml (`edead9d`)
 - §6: CLAUDE.md, scope.md, artifacts/design.md, 12.4 plan

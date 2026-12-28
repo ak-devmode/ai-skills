@@ -49,6 +49,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-28) Alex: the AWS machine goes in the other account, in its normal network. The first setup went to the wrong one (Claude's proposal). The private config names it.
 - (2026-12-28) Alex: the machine gets a subnet of its own there, behind the network's existing NAT gateway; no inbound access.
 - (2026-12-28) Alex: low-risk work where errors are fine, so no unnecessary redundancy in the AWS part. One subnet, one zone, one rule keeping it off the other servers. Replaces design.md §7's second "go to zero" 15 minutes after the first: only the one at maximum age and the daily one stay.
+- (2026-12-28) Alex: the first account's setup stays, simplified the same way and dormant, to offer to Hamzah when needed.
 
 ---
 
@@ -295,7 +296,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.3)
 **Last action:** Task 3.1's setup moved to the account and network Alex named (2026-12-28); not run there yet
-**Next action:** Alex runs `bash ~/cc/heavy-aws-setup.sh` and the removal script for the first account's stack; then Task 3.2 (Alex said yes to starting its machine, in the right account only)
+**Next action:** Alex runs `bash ~/cc/heavy-aws-setup.sh` and `bash ~/cc/heavy-aws-setup-kalpa.sh` (simplifies the first account's dormant setup; blocks nothing); then Task 3.2 (Alex said yes to starting its machine, in the right account only)
 **Open blockers:** Task 3.1 (Alex); starting a machine needs Alex's yes each time
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-aws (code) · ~/Projects/dev-workbench.worktrees/heavy-aws (settings), both on
   `feature/12-heavy-aws`
@@ -333,6 +334,8 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 - Checked: AWS's template validation, cfn-lint, 6 tests. Not run yet.
 
 - Then trimmed to one deny rule instead of six (`c0fbdd0`), at Alex's word; checked the same way.
+- The first account's stack is not removed after all. Its settings are a second file, `heavy-kalpa.toml` (`db59640`), that `heavy` never reads;
+  `~/cc/heavy-aws-setup-kalpa.sh` applies them. Hamzah's use of it needs their public key and a check of their AWS login.
 
 ### Task Detail
 - **3.2** uses the configured machine type, not a small one: the group has one launch setting, and changing it would need Alex twice.

@@ -13,7 +13,7 @@ after the fact and amends one through `finish-table.py add --replace` (verify-co
 
   phase-report.py --scope DIR --unit N.P [--plan FILE [--phase N]] [--projects DIR] [--no-write]
 
-`--phase N` is the end of an earlier `## Phase N` of a plan file with several (/plan §6.5): review
+`--phase N` is the end of an earlier `## Phase N` of a plan file with several (/plan §6.8): review
 and verify run once, at the file's end, so that report says they are still to come and is saved
 under its own name, phase-report-<unit>-p<N>.md. `--plan` is the unit's plan file, whatever its
 name; `--phase` needs it, and without it only a `<unit>-…PLAN.md` is found for the "Next" line.
@@ -177,6 +177,20 @@ def decision_refs(text, review):
     return {a or b for a, b in found}
 
 
+SPAN = r"(\d{1,4})(?:[–-](\d{1,4}))?(?![\d.–-])"
+OWN_FIRST = re.compile(rf"(?:Alex,? |Answers? |Q){SPAN}|{SPAN}(?= \(Alex| answered)")
+OWN_LABEL = re.compile(rf"\(Alex,? {SPAN}[^)]*\)|\((?:decision )?(\d\d\d?)()\)|; {SPAN} \(Alex|\bD{SPAN} \(Alex")
+
+
+def own_numbers(line):
+    """The number(s) a Decisions Log entry was given, `63–65` as three: the one it opens with, else
+    each one labelled as an answer (`(Alex 97)`, `(83)`, `; 86 (Alex)`). Any other number is text."""
+    text = re.sub(r"^- (?:\(\d{4}-\d\d-\d\d\)|\d{4}-\d\d-\d\d)?[\s—*]*", "", line)
+    first = OWN_FIRST.match(text)
+    spans = [[int(x) for x in m.groups() if x] for m in ([first] if first else OWN_LABEL.finditer(text))]
+    return {str(n) for s in spans for n in range(s[0], s[-1] + 1)}
+
+
 def decisions_section(scope, unit, logs):
     out = ["### 3.2 Decisions", ""]
     path = vl.progress_file(scope)
@@ -192,9 +206,8 @@ def decisions_section(scope, unit, logs):
     # a standalone plan's progress file is the unit's own section
     refs = decision_refs(sec.group(0) if sec else ("" if path.endswith("progress.md") else text), review)
     pat = re.compile(rf"(?<![\d.]){re.escape(unit)}(?![\d])")
-    num = re.compile(rf"(?<![\d.-])({'|'.join(sorted(refs))})(?![\d.-])") if refs else None
     hits = [l for l in m.group(1).splitlines()
-            if l.startswith("- ") and (pat.search(l) or (num and num.search(l)))]
+            if l.startswith("- ") and (pat.search(l) or refs & own_numbers(l))]
     return out + ([f"- {cell(l[2:])}" for l in hits] or [f"None mention {unit}."])
 
 
@@ -292,7 +305,7 @@ def earlier_phase(plan, n):
 
 def next_line(scope, unit, plan=None):
     """The next plan of this scope not marked Done, and the gate this phase ends at if it waits
-    for a person, a deploy or a one-way step (/plan §11.8.4)."""
+    for a person, a deploy or a one-way step (/plan §6.8 step 5)."""
     rows, own, plans = index_rows(scope), plan, []
     for name in os.listdir(scope):
         m = re.match(r"(\d+)\.(\d+)-.*PLAN\.md$", name)

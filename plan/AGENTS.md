@@ -94,10 +94,10 @@ If the worktree is dirty before you start, preserve unrelated user changes and m
 
 When every task is `DONE` or `SKIPPED`:
 
-1. Extract deferred TODOs from skipped tasks, issue notes, `TODO`, and `FIXME` mentions.
-2. Append those items to the project `TO-DO.md`.
-3. Only once its last checkpoint's Gate is settled, with the steps `SKILL.md` §6.8 step 5 runs again, mark the plan done with `~/Projects/ai-skills/scripts/plans-index.py status "$PLANS_DIR/PLANS-INDEX.md" --num {N.P} --status "✅ Done ($(date +%F))"` — never by editing the index file.
-4. If this is a child plan, update the parent scope progress, never before item 3 (`SKILL.md` §6.8 step 7), and leave the plan in the scope folder.
+1. Only once its last checkpoint's Gate is settled, with the steps `SKILL.md` §6.8 step 5 runs again, mark the plan done with `~/Projects/ai-skills/scripts/plans-index.py status "$PLANS_DIR/PLANS-INDEX.md" --num {N.P} --status "✅ Done ($(date +%F))"` — never by editing the index file.
+2. Extract deferred TODOs from skipped tasks, issue notes, `TODO`, and `FIXME` mentions.
+3. Append those items to the project `TO-DO.md`.
+4. If this is a child plan, update the parent scope progress, never before item 1 (`SKILL.md` §6.8 step 7), and leave the plan in the scope folder.
 5. If this is a standalone plan, archive the plan folder under `{plans_dir}/archive/{plan-stem}/`.
 6. Report the completion summary and pending sibling plans, if any.
 

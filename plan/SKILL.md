@@ -442,7 +442,7 @@ Loaded During Planning) with the files read in §5.9, and log the script's
 
 ## 6. Execution Rules
 
-6.1 On each invocation, read the plan file and the **resolved progress file** (per §2.3 — scope `progress.md` for child plans, `<plan-stem>-PROGRESS.md` for standalone). Find the first task that does NOT have a corresponding entry in the progress file (or has a ❌ FAILED entry that should be retried).
+6.1 On each invocation, read the plan file and the **resolved progress file** (per §2.3 — scope `progress.md` for child plans, `<plan-stem>-PROGRESS.md` for standalone). Find the first task that does NOT have a corresponding entry in the progress file (or has a ❌ FAILED entry that should be retried). If the plan's row is `⏸ Waiting … gate`, resume at §6.8 step 5, "When the go comes", instead.
 
 For child plans, "the progress file" specifically means the `## Plan {N}.{P}: ...` subsection of the scope `progress.md`. Do not write progress entries to the legacy `<plan-stem>-PROGRESS.md` file even if it exists — migrate per §2.3.1 instead.
 
@@ -605,7 +605,7 @@ explicitly: on a direct-to-main repo a branch diff is empty by construction.
    |---|---|---|
    | none, B, C, F | no | - |
    | A human | yes: one-way packet naming what the user must do | they did it |
-   | D deploy/verify | no, but only if `/verify` recorded its deploy row as passed. Otherwise yes, also where Verify does not run (an earlier phase end, a unit under `**Predates gate:**`, `--skip-verify`) or no row covers the deploy: two-way packet saying what is waiting or what failed | that row passed; without such a row, the user or a check run after the deploy says it works |
+   | D deploy/verify | no, but only if `/verify` recorded its deploy row as passed. Otherwise yes, also where Verify does not run (an earlier phase end, a unit under `**Predates gate:**`, `--skip-verify`) or no row covers the deploy: two-way packet saying what is waiting or what failed | the latest verdict has that row passed; without such a row, the user or a check run after the deploy says it works |
    | E irreversible | yes: one-way packet naming the step | the user said yes |
 
    **While it waits**, write: the packet (§6.9, never an inline yes/no); the clock,
@@ -616,15 +616,18 @@ explicitly: on a direct-to-main repo a branch diff is empty by construction.
    *Why before Done:* Done stops the phase's clock, so a wait opened after it is never counted
    as waiting (review 13.0-r1-09).
 
-   **When it settles**, close the packet and resume the clock (§6.9 step 5), then the first line that fits:
-   - **Commits were added:** again from step 1; at an earlier phase end, from step 4.
-   - **Last checkpoint, and the Gate is D, or a row failed for want of what the Gate asked for:** again
-     from step 2, also with no new commit. Done reads the last recorded verdict and the report prints it, so
+   **When the go comes** (the user did it, said yes, or the deploy is out), close the packet and resume the
+   clock (§6.9 step 5), then the first line that fits:
+   - **Commits were added**, other than bookkeeping (plan files, the evidence home): again from step 1; at
+     an earlier phase end, from step 4.
+   - **Last checkpoint, and a deploy row covers Gate D, or a row failed for want of what the Gate asked for:**
+     again from step 2, also with no new commit. Done reads the last recorded verdict and the report prints it, so
      both must be newer than the deploy. The user's answer is the yes `/verify` §3.9 asks for.
    - **Otherwise:** step 6; at an earlier phase end, step 7.
 
-   Back at this step, A is not asked again, E is asked again only if commits were added (the yes was for
-   other code), and D is read from the new verdict. An answer that is not a go settles nothing: act on it,
+   Back at this step, A is not asked again. E, and D without a deploy row, are asked again only if such
+   commits were added (the answer was for other code). D with a deploy row is read from the new verdict: passed
+   settles it, anything else keeps it waiting. An answer that is not a go settles nothing: act on it,
    and the Gate keeps waiting.
 6. **Mark Done only through the verdict gate**, once the Gate is settled:
    `plans-index.py status <index> --num {N}.{P} --status "✅ Done ({date}) — …"`.

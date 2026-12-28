@@ -60,8 +60,17 @@ class CheckpointRule(unittest.TestCase):
     def test_a_settled_deploy_gate_is_verified_again_without_a_new_commit(self):  # 13.0-r3-01
         sec = self.ending()
         self.assertNotIn("steps 1–4 are not repeated unless commits were added", sec)
-        self.assertIn("the Gate is D, or a row failed for want of what the Gate asked for: again from step 2, "
+        self.assertIn("a deploy row covers Gate D, or a row failed for want of what the Gate asked for: again from step 2, "
                       "also with no new commit", sec)
+
+    def test_a_waiting_gate_has_one_way_on(self):  # 13.0-r4-01, r4-02, r4-03, r4-05, r4-06
+        sec = self.ending()
+        self.assertIn("When the go comes (the user did it, said yes, or the deploy is out)", sec)
+        self.assertIn("Commits were added , other than bookkeeping (plan files, the evidence home): again", sec)
+        self.assertIn("E, and D without a deploy row, are asked again only if such commits were added", sec)
+        self.assertIn('resume at §6.8 step 5, "When the go comes"', flat("plan/SKILL.md"))
+        guide = flat("plan/AGENTS.md")
+        self.assertLess(guide.index("mark the plan done with"), guide.index("Extract deferred TODOs"))
 
     def test_nothing_marks_the_parent_done_while_the_gate_waits(self):  # 13.0-r3-02
         text, sec = flat("plan/SKILL.md"), self.ending()

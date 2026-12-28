@@ -4,8 +4,8 @@
 # Finish conditions — 11-ship-skill-engine
 
 **Schema version:** verify/1
-**Revision:** 5
-**Approved:** rev 5 — Alex, 2026-12-20 (73: uv pytest, promote/SKILL.md lint, D65 deploy-proof wording, wider engine suite)
+**Revision:** 6
+**Approved:** rev 6 — Alex, 2026-12-28 (took the recommendations: the 11.2 backbone names row dropped, since 11.2 wrote no backbone code and the lint fix was infra #691; promote-train-gone skips the generated plans/PLANS-INDEX.md, which quotes this scope's description)
 **Scope:** /Users/alexknecht/Projects/ai-skills/plans/11-ship-skill-engine/scope.md
 **Evidence:** wellmed/kalpa-docs/verify-evidence/ai-skills/11-ship-skill-engine
 
@@ -20,7 +20,6 @@ Alex's reason.
 | p1-no-overbuild | No abstraction phase 11.1 did not need | 11.1 | B | judge | ai-skills | . | - | - | 2 | no | judge reason |
 | p1-rejections-justified | Every /review rejection recorded for 11.1 is right | 11.1 | B | judge | ai-skills | . | - | - | 2 | no | judge reason |
 | p2-names-resolve-ai-skills | Every identifier phase 11.2 references in ai-skills is declared | 11.2 | B | `python3 ~/Projects/ai-skills/scripts/resolve-identifiers.py --repo . --range $VERIFY_BASE..HEAD` | ai-skills | . | - | - | 4 | no | runner record |
-| p2-names-resolve-wellmed-backbone | Every identifier phase 11.2 references in wellmed-backbone is declared | 11.2 | B | `python3 ~/Projects/ai-skills/scripts/resolve-identifiers.py --repo . --range $VERIFY_BASE..HEAD` | wellmed/wellmed-backbone | . | - | - | 4 | no | runner record |
 | p2-names-resolve-dev-workbench | Every identifier phase 11.2 references in dev-workbench is declared | 11.2 | B | `python3 ~/Projects/ai-skills/scripts/resolve-identifiers.py --repo . --range $VERIFY_BASE..HEAD` | dev-workbench | . | - | - | 4 | no | runner record |
 | p2-names-resolve-wellmed-infrastructure | Every identifier phase 11.2 references in wellmed-infrastructure is declared | 11.2 | B | `python3 ~/Projects/ai-skills/scripts/resolve-identifiers.py --repo . --range $VERIFY_BASE..HEAD` | wellmed/wellmed-infrastructure | . | - | - | 4 | no | runner record |
 | p2-scope-deliverables | The scope's phase 11.2 deliverables landed as specified | 11.2 | B | judge | ai-skills | . | - | - | 2 | no | judge reason |
@@ -37,7 +36,7 @@ Alex's reason.
 | ship-skill-lint | /promote SKILL.md passes the repo skill linter | 11.1 | B | `python3 scripts/lint-skill.py promote/SKILL.md` | ai-skills | . | - | - | 4 | no | lint output |
 | init-configs-approved | ship init produced kalpa-docs/ship.toml and pmg-docs/ship.toml matching the live repos, and Alex approved them plus a real dry-run plan | 11.1 | B | judge | ai-skills | . | - | - | 2 | no | progress.md entry + both ship.toml files |
 | first-live-run | a deployable backbone change shipped develop -> staging -> main by /ship; the serving colour on staging and prod runs the merge commit and passes health; heals merged with hotfix containment checked; no riders | 11.2 | A | judge | ai-skills | . | - | - | 2 | no | run journal + PR block cells |
-| promote-train-gone | promote-train.py retired once /ship is proven | 11.2 | B | `! git grep -n promote-train -- . ':!plans/archive' ':!plans/11-ship-skill-engine'` | ai-skills | . | - | - | 4 | no | empty grep |
+| promote-train-gone | promote-train.py retired once /ship is proven | 11.2 | B | `! git grep -n promote-train -- . ':!plans/archive' ':!plans/11-ship-skill-engine' ':!plans/PLANS-INDEX.md'` | ai-skills | . | - | - | 4 | no | empty grep |
 | ship-not-na | /scope no longer marks /ship always N/A | 11.2 | B | `! grep -n 'N/A always' scope/templates/skill-checklist.md` | ai-skills | . | - | - | 4 | no | empty grep |
 | promote-workflow-gone | fleet promote workflow, refactor-pause and draft-promote skip rule deleted | 11.3 | B | `! git grep -nE -e _reusable-promote -e REFACTOR_PAUSE origin/develop` | wellmed/wellmed-infrastructure | . | - | - | 4 | no | empty grep |
 | no-standing-promote-prs | no develop->staging or staging->main standing PR re-opens after a develop push, in any wellmed repo | 11.3 | A | judge | wellmed/wellmed-infrastructure | . | - | - | 2 | no | gh pr list per repo after a push |

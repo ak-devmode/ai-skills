@@ -393,7 +393,7 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.4)
 **Last action:** Task 4.1 done on `feature/12-heavy-verify` (2026-12-28)
-**Next action:** Alex's answer on finding 12.4-r2-01, then 4.V; 4.2 waits for 22.2's local run
+**Next action:** Alex's answer on finding 12.4-r2-01, then 4.V
 **Open blockers:** 12.4-r2-01 (cascade stop): a failed install in the queue is recorded as if the check itself had started; the result is `inconclusive` either way
 **Key files changed:** scripts/verify-run.py, templates/verify-contracts.md, verify/SKILL.md
 
@@ -412,13 +412,26 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 #### Task 4.R: Review 🟡 IN PROGRESS
 - Round 1: 8 findings, 7 fixed. Open: 12.4-r1-01. Its fix (the job empties its folder first) was in a call that auto mode denied, so it waits for Alex.
 
-#### Task 4.2: Compare with local 🟡 IN PROGRESS
+#### Task 4.2: Compare with local ✅ DONE (table below)
 - 211.9, 22.2 and 226.2, each here and through the queue. So far on homelab: 22.2's browser tests fail for a missing browser version (such rows now stay here); 211.9's backbone suite fails in two eticket tests.
 
 - Alex, 2026-12-28: yes to the job emptying its own folder first (12.4-r1-01, `a78b954`). Its test fails without it. The other seven: `54085c1`.
 - Round 2: SHIP, one should-fix (12.4-r2-01), on a line that a round 1 fix changed, so it stops for Alex.
 - 4.2 so far: 226.2 and 213.2 were refused (class A rows, scratch log), so 153.2 stands in: same verdicts, lint 113 s here and 15 s on homelab.
   211.9: same, except the backbone suite: over its 900 s here, 363 s on homelab, where two eticket tests fail; they fail here too, same output, run alone at that commit.
+
+| Unit, check | Here (Mac, load 30 to 50) | Through the queue (homelab2026) | |
+|---|---|---|---|
+| 211.9 consultation | pass, 108 s | pass, 32 s | same |
+| 211.9 radiology | pass, 77 s | pass, 8 s | same |
+| 211.9 backbone | inconclusive, over its 900 s | fail, 363 s: two eticket tests | explained: both fail here too, run alone |
+| 22.2 migration | pass, 300 s | pass, 73 s | same |
+| 22.2 spine | pass, 159 s | pass, 27 s | same |
+| 22.2 suites | pass, 351 s | pass, 230 s | same |
+| 22.2 web | fail, 90 s: one unit test over its 5 s limit | fail, 54 s: no such browser version | same verdict, different causes; browser rows now stay here |
+| 153.2 lint | pass, 113 s | pass, 15 s | same |
+
+Quick rows ran here both times, with the same verdicts. 211.9 and 22.2 ran on `68b0135`, before the review fixes; 153.2 on `a78b954`.
 
 ### Task Detail
 - **4.1** "Rows" means rows with a time limit over the default 120 s. A quick check gains nothing from a slot and could wait behind long jobs.

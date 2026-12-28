@@ -69,6 +69,10 @@ JUDGE_PY = os.path.join(os.path.dirname(SKILL), "verify", "scripts", "judge.py")
 DOMAIN = os.path.join(SKILL, "rules", "domain.md")
 LENSES = os.path.join(SKILL, "rules", "lenses.md")
 ENGINE = os.path.expanduser("~/.claude/skills/gstack/review/checklist.md")
+# gstack removed checklist.md upstream (c47ec279d, 2026-12-23, "/review is one short page"); its
+# generic rubric now lives in that page's "## Step 3: Review it" section, which the engine pass reads.
+ENGINE_PAGE = os.path.expanduser("~/.claude/skills/gstack/review/SKILL.md")
+ENGINE_STEP = "## Step 3: Review it"
 DOCS = f"{vl.CONTRACT} §6 · review/SKILL.md"
 SEVERITIES = ("blocking", "should-fix", "note")
 # SKILL.md §5.1 convergence: past this many rounds of one review lineage, only blocking findings
@@ -166,6 +170,22 @@ def resolve_range(repo, rng):
 
 # ---------- prepare ----------------------------------------------------------------
 
+def engine_rules():
+    """(path, label, rubric text) for the engine pass, or None when gstack ships neither form:
+    the old checklist.md whole, else the short page's Step 3 section verbatim."""
+    if os.path.exists(ENGINE):
+        with open(ENGINE, encoding="utf-8") as fh:
+            return ENGINE, "the generic review checklist", fh.read().strip()
+    if os.path.exists(ENGINE_PAGE):
+        with open(ENGINE_PAGE, encoding="utf-8") as fh:
+            page = fh.read()
+        m = re.search(r"^" + re.escape(ENGINE_STEP) + r"\n.*?(?=^## |\Z)", page, re.S | re.M)
+        if m:
+            return ENGINE_PAGE, f"its `{ENGINE_STEP[3:]}` section only — gstack's generic review rubric", \
+                m.group(0).strip()
+    return None
+
+
 def domain_sections(numbers):
     """The `### <n> …` sections of domain.md for each number, in order, verbatim."""
     with open(DOMAIN, encoding="utf-8") as fh:
@@ -225,12 +245,11 @@ def prepare_lean(a, n, proj, out_dir):
     passes, sections = [], []
     if a.kalpa_only:
         passes.append("engine SKIPPED (--kalpa-only)")
-    elif os.path.exists(ENGINE):
-        with open(ENGINE, encoding="utf-8") as fh:
-            sections.append("## Rules — the generic review checklist (category `engine`)\n\n" + fh.read().strip())
+    elif engine_rules():
+        sections.append("## Rules — gstack's generic review rubric (category `engine`)\n\n" + engine_rules()[2])
         passes.append("engine ✓ (inlined)")
     else:
-        passes.append("engine SKIPPED (gstack checklist not installed)")
+        passes.append("engine SKIPPED (gstack review rubric not installed)")
     if a.engine_only:
         passes.append("domain SKIPPED (--engine-only)")
     elif proj == "generic":
@@ -429,13 +448,15 @@ def cmd_prepare(a):
     rules, passes = [], []
     if a.kalpa_only:
         passes.append("engine SKIPPED (--kalpa-only)")
-    elif os.path.exists(ENGINE):
-        rules.append(f"- `{ENGINE}` — the generic review checklist")
+    elif engine_rules():
+        path, label, _ = engine_rules()
+        rules.append(f"- `{path}` — {label}")
         passes.append("engine ✓")
     else:
-        passes.append("engine SKIPPED (gstack checklist not installed)")
-        print(vl.message("WARN", "gstack's review checklist is missing — engine checks skipped",
-                         f"a file at {ENGINE}", "none", "review.py prepare", "environment",
+        passes.append("engine SKIPPED (gstack review rubric not installed)")
+        print(vl.message("WARN", "gstack's review rubric is missing — engine checks skipped",
+                         f"{ENGINE} or a `{ENGINE_STEP}` section in {ENGINE_PAGE}", "none", "review.py prepare",
+                         "environment",
                          "cd ~/Projects/ai-skills && ./setup.sh (installs gstack)", DOCS), file=sys.stderr)
     if a.engine_only:
         passes.append("domain SKIPPED (--engine-only)")

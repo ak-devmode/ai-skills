@@ -44,7 +44,8 @@ and the Claude pass is what runs when codex can't.
 
 **Reuse, don't reimplement.** The rules live in files both executors read —
 `review/rules/domain.md` (Kalpa/PMG groups) and `review/rules/lenses.md` (every repo) —
-plus gstack's `review/checklist.md`. The deterministic steps are `review/scripts/review.py`
+plus gstack's generic rubric (the `## Step 3: Review it` section of its `review/SKILL.md`;
+`review/checklist.md` until gstack removed it on 2026-12-23). The deterministic steps are `review/scripts/review.py`
 and `scripts/codex-exec.py`. This file is the procedure; it never restates a rule.
 
 ---
@@ -144,8 +145,9 @@ repo) and `review/rules/lenses.md`. That path is the gstack repo root symlink, s
 regardless of which skill owns the bare `/review` name — do not reach for
 `~/.claude/skills/review/SKILL.md`, which is this skill.
 
-**Its assets are all under `~/.claude/skills/gstack/review/`** — `checklist.md`,
-`greptile-triage.md`, `design-checklist.md`, `specialists/*.md`. If a path in that engine
+**Its assets are all under `~/.claude/skills/gstack/review/`** — `sections/*.md`,
+`greptile-triage.md`, `specialists/*.md` (`checklist.md` is gone upstream since 2026-12-23; `review.py`
+reads the page's Step 3 rubric instead). If a path in that engine
 404s, resolve it there before concluding anything is stale.
 
 > **Why that warning is here.** gstack's `review/SKILL.md` is inconsistent with itself: 8

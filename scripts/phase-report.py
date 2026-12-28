@@ -161,7 +161,7 @@ def rejections_section(logs):
     return ["### 3.1 Review findings rejected or accepted as nits", ""] + (out or ["None."])
 
 
-DECISION_REF = re.compile(r"\bAlex,? (\d{2,4})\b|\b(\d{2,4}) \(Alex\)")
+DECISION_REF = re.compile(r"\bAlex,? (\d{1,4})\b|\b(\d{1,4}) \(Alex\)")
 
 
 def decision_refs(text, review):
@@ -290,7 +290,11 @@ def render(scope, unit, projects):
     gate = read_gate(scope, unit, projects)
     verify, path, problem = verify_text(scope, unit, projects)
     logs = review_logs(scope, unit)
-    merges, merge_problem = records(os.path.join(scope, "artifacts", f"merges-{unit}.jsonl"), "merge log")
+    try:  # where driver-merge.py's log_merge writes it
+        merges, merge_problem = records(os.path.join(vl.evidence_dir(scope, projects), f"merges-{unit}.jsonl"),
+                                        "merge log")
+    except vl.ContractError as e:
+        merges, merge_problem = None, f"Merge log not read: {cell(str(e).splitlines()[0])}"
     rows = rows_section(scope, unit)
     lines = [f"# Phase report — {unit}", "", outcome(unit, gate, logs, merges), "", "**Not covered:**", "",
              *gaps(gate, logs, verify, problem, rows, merge_problem), "", next_line(scope, unit), "",

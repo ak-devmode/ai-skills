@@ -408,6 +408,35 @@ class MergeLogTest(unittest.TestCase):  # 10.5-r1-12
             self.assertIn("MERGE-UNLOGGED o/r#7", err.getvalue())
             self.assertIn("never re-merge", err.getvalue())
 
+    def test_another_repos_merge_never_lands_in_a_public_folder(self):  # 13.0-r1-14
+        public = sorted(dm.vl.PUBLIC_REMOTES)[0]
+        rec = {"slug": "o/r", "pr": 7, "sha": "f" * 40, "base": "develop", "flags": []}
+        for name, origin, home, slug, where in (
+                ("no home declared", public, None, "o/r", None),
+                ("origin unreadable", None, None, "o/r", None),
+                ("home that is public itself", public, "pub/ev", "o/r", None),
+                ("private home", public, "priv/ev", "o/r", "priv/ev"),
+                ("the public repo's own merge", public, None, public, "pub/plans/9-x/artifacts"),
+                ("private scope", "o/docs", None, "o/r", "pub/plans/9-x/artifacts")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as t:
+                t = os.path.realpath(t)
+                for d, url in (("pub", origin), ("priv", "o/private")):
+                    subprocess.run(["git", "init", "-q", os.path.join(t, d)], check=True)
+                    if url:
+                        subprocess.run(["git", "-C", os.path.join(t, d), "remote", "add", "origin",
+                                        f"git@github.com:{url}.git"], check=True)
+                scope = os.path.join(t, "pub", "plans", "9-x")
+                os.makedirs(scope)
+                if home:
+                    with open(os.path.join(scope, "finish-conditions.md"), "w") as fh:
+                        fh.write(f"# F\n\n**Evidence:** {home}\n")
+                err = io.StringIO()
+                with mock.patch.object(dm.vl, "PROJECTS", t), contextlib.redirect_stderr(err):
+                    dm.log_merge(scope, "9.1", dict(rec, slug=slug))
+                found = [os.path.relpath(d, t) for d, _, fs in os.walk(t) if "merges-9.1.jsonl" in fs]
+                self.assertEqual(found, [where] if where else [], err.getvalue())
+                self.assertEqual("MERGE-UNLOGGED" in err.getvalue(), where is None)
+
 
 class DriverMergeTest(unittest.TestCase):
     def setUp(self):

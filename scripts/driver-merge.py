@@ -797,10 +797,20 @@ def supersede(repo, kind, head, label, pid):
 
 
 def log_merge(scope, unit, rec):
-    """Append the merge to <scope>/artifacts/merges-<unit>.jsonl for phase-report.py (scope
-    10.5). The merge already landed: a failed write is a warning, never a refusal."""
+    """Append the merge to merges-<unit>.jsonl beside the scope's other evidence, for phase-report.py
+    (scope 10.5). It names a repo, so a scope folder that is not private gets only merges of its own
+    repo; another repo's needs the scope's declared home (contract §7.4). The merge already landed: a
+    failed or refused write is a warning, never a refusal of the merge."""
     path = os.path.join(scope, "artifacts", f"merges-{unit}.jsonl")
     try:
+        path = vl.evidence_file(scope, f"merges-{unit}.jsonl")
+        top, own = vl.destination(path)
+        why = top and vl.not_private(top, own)
+        if why and own != rec["slug"].lower():
+            print(f"driver-merge: MERGE-UNLOGGED {rec['slug']}#{rec['pr']} {rec['sha']} — merged, but not written: "
+                  f"{path} is {why}, and the merge is another repo's. Declare the scope's private evidence home "
+                  "(verify-contracts.md §7.4); never add the line there by hand", file=sys.stderr)
+            return
         vl.append_verified(path, [rec])  # written, then read back (ARCHITECTURE §3.9)
     except (OSError, vl.ContractError) as e:
         print(f"driver-merge: MERGE-UNLOGGED {rec['slug']}#{rec['pr']} {rec['sha']} — merged, but {path} "

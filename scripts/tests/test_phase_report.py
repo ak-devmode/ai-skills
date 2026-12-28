@@ -12,7 +12,9 @@ import subprocess
 import tempfile
 import unittest
 
-from _helpers import run
+from _helpers import load, run
+
+PUBLIC = sorted(load("verify_lib.py").PUBLIC_REMOTES)[0]
 
 
 def put(path, text):
@@ -108,8 +110,22 @@ class PhaseReport(unittest.TestCase):
             self.assertEqual(fh.read(), p.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.art, "phase-report-9.1.md")))
 
+    def test_merges_are_read_from_the_private_home(self):  # 13.0-r1-14
+        home = self.private_home("git@github.com:someone/private.git")
+        put(os.path.join(home, "merges-9.1.jsonl"), jl({"slug": "team/svc", "pr": 7, "base": "develop", "sha": "f" * 40}))
+        p = run("phase-report.py", "--scope", self.scope, "--unit", "9.1", "--projects", self.projects)
+        self.assertIn("team/svc#7", p.stdout)
+
+    def test_single_digit_decisions_are_found(self):  # 13.0-r1-13
+        for cite in ("per Alex 1", "per 1 (Alex)"):
+            with self.subTest(cite):
+                put(os.path.join(self.scope, "progress.md"),
+                    f"# P\n\n## Decisions Log\n- 1 (Alex) use a queue\n- 11 (Alex) no\n- 2 (Alex) other\n\n## Plan 9.1: x\n- built {cite}\n")
+                sec = self.report().split("### 3.2 Decisions", 1)[1].split("###", 1)[0]
+                self.assertEqual([l for l in sec.splitlines() if l.startswith("- ")], ["- 1 (Alex) use a queue"])
+
     def test_public_home_is_refused_and_nothing_is_saved(self):
-        home = self.private_home("git@github.com:ak-devmode/ai-skills.git")
+        home = self.private_home(f"git@github.com:{PUBLIC}.git")
         p = run("phase-report.py", "--scope", self.scope, "--unit", "9.1", "--projects", self.projects)
         self.assertEqual(p.returncode, 3)
         self.assertIn("NOT saved", p.stderr)

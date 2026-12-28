@@ -19,6 +19,7 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `plans-folder.sh` | hand-run `mkdir`/`mv` sweep copied into two skills | /plan §2.5, /scope §5.6–5.7 |
 | `context-gather.sh` | Step-0 bash blocks copied into two skills — /prd's cat'ed both indexes whole | /scope Step 0, /prd Step 0 |
 | `stamp-executed-by.sh` | "derive the name, write the header" prose | /plan §3.1 |
+| `plan-ready.py` | "if it's Draft, stop" prose: a pushed plan run by its own author is ready | /plan §5.3 |
 | `repo-graph-check.py` | a four-way SHA/branch classification written as steps | /plan §5.6.1 |
 | `ledger-init.sh` | "copy the template, append a phase header" prose; `--repo` records the unit's base SHA for the gate | /plan §5.13 |
 | `dispatch-log.py` | hand-written JSONL lines | /concurrency §6, §7.1 |
@@ -187,6 +188,7 @@ by `test_entrypoint.py`'s compile check.
     plans-folder.sh <plans-dir> <folder-name> [--slug S] [--move FILE]... [--dry-run]
       exit: 0 ok · 1 a move refused (destination exists) or failed to land · 2 usage
     context-gather.sh [repo-dir]          always exit 0; `== section ==` blocks on stdout
+    plan-ready.py <plan-file> [--check]     # 0 may run · 1 may not, reason on stdout · 2 usage
     stamp-executed-by.sh <plan-file> [--repo DIR]
       exit: 0 stamped/unchanged · 1 write did not land · 2 usage · 3 no git user.name
     repo-graph-check.py <scope.md> [--projects DIR]

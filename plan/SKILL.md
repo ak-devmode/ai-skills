@@ -1,6 +1,6 @@
 ---
 name: plan
-version: 3.19.0
+version: 3.21.0
 effort: high
 description: |
   Execute tasks from a structured plan document step by step, logging progress and
@@ -170,7 +170,8 @@ second copy here.
 
 The three fields this skill *acts* on:
 
-- **`Status`** must read `Ready to execute`. `Draft` fails pre-flight (§5.3).
+- **`Status`** must read `Ready to execute`. `plan-ready.py` sets it for a plan its own author
+  has pushed; someone else's `Draft` fails pre-flight (§5.3).
 - **`Type`** per task: `AI` (autonomous) · `HUMAN` (stop and wait) · `AI+HUMAN_REVIEW`
   (execute, then stop for review before marking complete).
 - **`Gate`** on each phase CHECKPOINT: A human · B concurrency · C review/merge ·
@@ -228,7 +229,15 @@ Before executing any tasks, run Phase 0. If it already appears in PROGRESS.md as
 
 5.2 Verify all ADR and doc links in the **Related Docs** and plan header are resolvable paths. List any that are broken.
 
-5.3 Check that the plan's **Status** field is "Ready to execute". If it's "Draft", warn the user and stop.
+5.3 Check that the plan may run:
+
+```bash
+~/Projects/ai-skills/scripts/plan-ready.py "$PLAN_FILE"
+```
+
+Exit 0: go on, without asking for a go-ahead. A `Draft` that its own author pushed is ready, because
+the push was the go signal; the script sets the Status, and it is committed with the first progress
+write. Exit 1: give the user its one-line reason and stop. Someone else's `Draft` waits for its author.
 
 5.4 If any verification fails, log it as ❌ FAILED and stop. Do not execute tasks on a broken plan. Report clearly what needs fixing.
 

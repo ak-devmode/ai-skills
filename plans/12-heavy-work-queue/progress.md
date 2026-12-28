@@ -358,5 +358,11 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
   month's cost. A start needs a yes: typed in a terminal, or through the hook, which writes a one-use yes into the command Alex approves.
 - Not tried yet: the hook in a live session. It needs the merge.
 
+#### Task 3.5: Live run, first start ❌ FAILED (2026-12-28, to be retried)
+- The machine started, its setup failed, and it was removed: about two minutes, $0.03. Nothing left running.
+- Cause: node needs `libatomic1`, which came with packages still being installed at the same time. The message showed only the packages' output.
+- **Fix:** ai-skills scripts/heavy-vm-setup.sh (`5ab07d9`): tools after packages, the library named, and a failure names its step.
+- Checked: the whole script in a clean Ubuntu 24.04 container, exit 0, all tools at their versions (snap and systemd were stand-ins).
+
 ### Task Detail
 - **3.2** uses the configured machine type, not a small one: the group has one launch setting, and changing it would need Alex twice.

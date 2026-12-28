@@ -206,9 +206,11 @@ drift, which was the most common reason promotion runs stopped. The team can't b
   fix reaches production only through a normal promotion.
 - A stamp-back conflict goes to an agent; it does not undo the live fix.
 - **Limits:** one service, no database change. Anything larger goes through `/promote`.
-- **Footprints: land on the trunks, then hand over** (Alex, 2026-12-28). The skill does not deploy
-  to a footprint. The existing overnight job picks the release up; sooner than that is a by-hand
-  deploy by someone with the operator login. The footprint list is config in the private `ship.toml`.
+- **Footprints: land on the trunks, then footprint by hand** (Alex, 2026-12-28). A hotfix a
+  footprint customer needs goes to our trunks first, then a person with the operator login deploys
+  it to that footprint straight away. The skill prepares the exact by-hand step and never runs it.
+  A hotfix no footprint is waiting for rides the existing overnight job. The footprint list is
+  config in the private `ship.toml`.
 - Production still needs an explicit yes per run (Operating Contract 4).
 
 Open design points are in the plan, Task 5.1. Proposed finish conditions wait in

@@ -393,8 +393,8 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ### Resume Context (Plan 12.4)
 **Last action:** Task 4.1 done on `feature/12-heavy-verify` (2026-12-28)
-**Next action:** Alex's answer on finding 12.4-r1-01, then review round 2; Task 4.2's comparison is running
-**Open blockers:** 12.4-r1-01: a queued check can see ignored files that an earlier job left in the same folder on the runner
+**Next action:** Alex's answer on finding 12.4-r2-01, then 4.V; 4.2 waits for 22.2's local run
+**Open blockers:** 12.4-r2-01 (cascade stop): a failed install in the queue is recorded as if the check itself had started; the result is `inconclusive` either way
 **Key files changed:** scripts/verify-run.py, templates/verify-contracts.md, verify/SKILL.md
 
 ### Session: 2026-12-28
@@ -414,6 +414,11 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 #### Task 4.2: Compare with local 🟡 IN PROGRESS
 - 211.9, 22.2 and 226.2, each here and through the queue. So far on homelab: 22.2's browser tests fail for a missing browser version (such rows now stay here); 211.9's backbone suite fails in two eticket tests.
+
+- Alex, 2026-12-28: yes to the job emptying its own folder first (12.4-r1-01, `a78b954`). Its test fails without it. The other seven: `54085c1`.
+- Round 2: SHIP, one should-fix (12.4-r2-01), on a line that a round 1 fix changed, so it stops for Alex.
+- 4.2 so far: 226.2 and 213.2 were refused (class A rows, scratch log), so 153.2 stands in: same verdicts, lint 113 s here and 15 s on homelab.
+  211.9: same, except the backbone suite: over its 900 s here, 363 s on homelab, where two eticket tests fail; they fail here too, same output, run alone at that commit.
 
 ### Task Detail
 - **4.1** "Rows" means rows with a time limit over the default 120 s. A quick check gains nothing from a slot and could wait behind long jobs.

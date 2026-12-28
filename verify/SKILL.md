@@ -1,6 +1,6 @@
 ---
 name: verify
-version: 0.11.2
+version: 0.11.3
 description: |
   Independent verification of a unit of scoped work. A deterministic runner executes
   every finish-condition row the unit owns and records evidence; a judge from the

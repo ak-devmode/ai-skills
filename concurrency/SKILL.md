@@ -1,6 +1,6 @@
 ---
 name: concurrency
-version: 0.13.1
+version: 0.13.2
 description: |
   ONE responsibility: map what can run in parallel and what cannot, against a
   clear set of rules — re-derived from repo ground truth on every run, never
@@ -458,7 +458,8 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   So a fix round dispatches ONE lane per repo that loops by itself:
   1. fix the findings named in its brief (red-then-green each, as above), commit;
   2. spawn the review in the next grid slot (`herdr-pane.sh helper --name "<task> review"`, running `claude`
-     with `/review --scope … --unit … --range <its first fix>^..HEAD`), wait for `REVIEW-DONE`;
+     with `/review --scope … --unit <phase>-<lane> --range <its first fix>^..HEAD`; the verdict gate counts
+     a `<phase>-<lane>` log as the phase's own, verify-contracts.md §6.6), wait for `REVIEW-DONE`;
   3. SHIP → write the hand-back and signal `done`; findings → fix them and go to 2.
   Cap: 3 review rounds. At the cap it signals `done` with the open findings listed, and the driver
   decides. A one-way door still parks (§7.2.1). The driver is woken once per repo, not per finding.

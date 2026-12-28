@@ -610,6 +610,18 @@ def scope_bases(scope, unit):
     return out
 
 
+def lane_logs(scope, unit):
+    """The review logs of the unit's lanes, sorted: `artifacts/review-<unit>-<lane>.jsonl`. A phase
+    run as lanes (/concurrency) logs each lane's /review under its own unit, `246.4-lab` for phase
+    246.4 (verify-contracts.md §6.6). The dash is part of the match, so 246.40-x and 246.3-x are
+    never 246.4's; only a plan number has lanes."""
+    art = os.path.join(scope or "", "artifacts")
+    if not re.fullmatch(r"\d+(\.\d+)*", str(unit)) or not os.path.isdir(art):
+        return []
+    return [os.path.join(art, f) for f in sorted(os.listdir(art))
+            if f.startswith(f"review-{unit}-") and f.endswith(".jsonl")]
+
+
 def unit_heads(scope, unit, projects=None):
     """{repo key: (sha, source)} — per repo, the head the unit was reviewed at: the range end of
     the latest `review` record naming it in `artifacts/review-<unit>.jsonl` (file order; later

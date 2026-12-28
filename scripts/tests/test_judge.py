@@ -387,6 +387,21 @@ class TestJudge(unittest.TestCase):
         self.assertIn("⚠ verify advisory: 1 blocked — see artifacts/verify-9.1-report.md", p.stdout)
         self.assertNotIn("(review:svc", p.stdout)
 
+    def test_a_lanes_review_log_reaches_the_judge(self):
+        # WellMed 246.4: the phase's rejections and nits sit in its lanes' logs (§6.6)
+        self.ledger(self.base)
+        for unit in ("9.1-lab", "9.10-x"):
+            with open(os.path.join(self.scope, "artifacts", f"review-{unit}.jsonl"), "w") as fh:
+                for r in ({"record": "finding", "finding_id": f"{unit}-r1-01", "severity": "note", "file": "a.py",
+                           "line": 3, "text": "comment drift"},
+                          {"record": "disposition", "finding_id": f"{unit}-r1-01", "disposition": "accepted",
+                           "reason": "wording"}):
+                    fh.write(json.dumps(r) + "\n")
+        _, prompt = self.prepared()
+        self.assertIn("review-9.1-lab.jsonl`", prompt)
+        self.assertIn("`9.1-lab-r1-01` · note · a.py:3", prompt)
+        self.assertNotIn("9.10-x", prompt)
+
     def test_accepted_nits_are_spot_checked_inside_the_run(self):
         # Alex 2026-10-18 (verify-contracts §4.4.1): one judge line per accepted nit, in the same
         # run; only `misfiled` surfaces, as a finding of the run — no gate block, no new run

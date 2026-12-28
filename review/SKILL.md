@@ -1,6 +1,6 @@
 ---
 name: review
-version: 3.9.4
+version: 3.9.5
 description: |
   Pre-landing code review with codex as the gate: the opposing model family, headless
   and read-only, reviews an explicit revision range against gstack's review checklist,
@@ -70,7 +70,9 @@ WellMed's ADR checks · `~/Projects/wellmed/*` → all WellMed groups · `~/Proj
 
 1.3 **Scope and unit.** When the work belongs to a `/plan` unit, pass `--scope <scope
 folder> --unit <N.P>` to `record` so findings are logged to
-`artifacts/review-<unit>.jsonl` and tracked for dispositions. Ad-hoc reviews without a unit
+`artifacts/review-<unit>.jsonl` and tracked for dispositions. A lane of a phase
+passes `--unit <N.P>-<lane>`: the gate counts its log as the phase's own (`verify-contracts.md`
+§6.6). Ad-hoc reviews without a unit
 print the report and log nothing — say so.
 
 ```bash

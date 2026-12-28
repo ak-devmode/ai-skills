@@ -40,7 +40,8 @@ correct answer is enforced by `scripts/verify-run.py`, `scripts/verdict-gate.py`
 | §9 | adapter CLI | the product test-suite | `verify-run.py` (through finish-table commands), `/verify` |
 | §10 | every message | all of the above scripts | a teammate, or a model reading stderr |
 
-`<unit>` is the plan number (`5.1`) — one verdict log and one review log per plan.
+`<unit>` is the plan number (`5.1`) — one verdict log and one review log per plan, plus one review
+log per lane when the phase ran as lanes (§6.6).
 
 ---
 
@@ -195,7 +196,8 @@ with no `--owner` spans units, so heads and ledger bases are resolved per row's 
 - the checkout has moved → the row runs in a detached worktree at the head, shared by the
   run's rows pinned there and removed after the run (a removal git refuses is a `[WARN]`
   naming the path); `sha` is the head and `dirty` is read before each row like anywhere else;
-- no review record names the repo → the row runs in place, and `pin` says it is unpinned;
+- no review record names the repo → the row runs in place, and `pin` says it is unpinned. A lane's
+  log (§6.6) never pins: its head holds that lane only, so a phase run as lanes passes `--range`;
 - a head is named but the clone lacks it (the runner never fetches), or the worktree cannot
   be made → the row is not run: `inconclusive`, never evidence from other code.
 
@@ -395,7 +397,7 @@ mode it exits `0` with marker `⚠ verify not judged: <n> (<ids>)`. In blocking 
 runner row's result is unaffected (with no judge it stands), and any real block wins the
 verdict. `--all` lists them as `⚠ verify not judged <ids>`, never as failed. They need a
 `/verify` re-run and never count toward the blocking flip. The standard
-`rejections-justified` row is decided by the runner when the unit's review log has no
+`rejections-justified` row is decided by the runner when the unit's review logs (§6.6) have no
 standing `rejected` disposition: `pass`, rung 4, command `auto: …`. The judge never sees
 it.
 
@@ -497,6 +499,16 @@ An `accept` with the objective unmet, no simplification, or nothing named in `de
 recorded `rejected`. A `none` judge line is `not-judged`, never accepted. Neither record type
 counts toward coverage or reopens an acceptance. A taken reframe is recorded on its findings as
 `reframed` dispositions (§6.2).
+
+6.6 **Lane units.** A phase run as lanes (`/concurrency`) logs each lane's `/review` under
+`--unit <phase>-<lane>`: `artifacts/review-246.4-lab.jsonl` belongs to phase `246.4`. The match is
+`<phase>-`, dash included, so `246.40-x` and `246.3-x` never count for `246.4`
+(`verify_lib.lane_logs`, the one implementation). The gate credits a lane's reviews to the phase by
+the commits they cover, as it does the phase's own (§5.2.1), and holds the phase to what each lane
+log owes: dispositions (§6.3), fixes re-reviewed (§5.2.1, by a later review *in the same log* —
+two logs' round numbers are not comparable), acceptance (§6.4, reported as
+`review-acceptance:<phase>-<lane>`), judge marker (§5.3). `/verify` audits lane rejections and
+accepted nits with the phase's own.
 
 ---
 

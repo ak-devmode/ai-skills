@@ -18,6 +18,7 @@ Usage:  verdict-gate.py --scope DIR (--unit N.P | --all) [--advisory|--blocking]
                         [--skip-verify REASON] [--projects DIR] [--json]
         paths: DIR/finish-conditions.md · DIR/artifacts/verify-<unit>.jsonl (or in the
                table's declared `**Evidence:**` home, §7.4) · DIR/artifacts/review-<unit>.jsonl
+               and its lanes' review-<unit>-<lane>.jsonl (§6.6)
                (optional) · DIR/closeout-prep.md (bases)
 Output: one line per owned check, a §10 message per block, then `verdict: …` and, when
         set, `marker: …` (the text plans-index.py appends to the index status).
@@ -244,7 +245,21 @@ def known_shas(recs):
     return {s for r in recs for s in [*(r.get("shas") or {}).values(), r.get("sha")] if s}
 
 
-def review_presence_blocks(review_log, base, projects, scope=None, unit=None, checkout=None, cwd=None):
+def reviews_of(recs):
+    """The log's `review` records, plus one per review of a log from before they existed (§6.0),
+    which carries the range on each finding."""
+    reviews = [r for r in recs if r.get("record") == "review"]
+    for f in recs:
+        if f.get("record") == "finding" and not any(r.get("review_id") == f.get("review_id") for r in reviews):
+            for repo_, rng in (f.get("range") or {}).items():
+                fb, _, fh = rng.partition("..")
+                if fb and fh:
+                    reviews.append({"review_id": f.get("review_id"), "range": {repo_: rng},
+                                    "shas": {"base": fb, "head": fh}})
+    return reviews
+
+
+def review_presence_blocks(review_log, base, projects, scope=None, unit=None, checkout=None, cwd=None, lanes=()):
     """§5.2.1 — a unit with commits must have been reviewed (review 5.3-r1-03).
 
     For every repo whose ledger base has commits in base..HEAD, some `review` record must
@@ -256,21 +271,18 @@ def review_presence_blocks(review_log, base, projects, scope=None, unit=None, ch
     severity: nothing but a reason ties that commit to the finding (review adhoc-03) — until the
     finding's review lineage reaches the round cap without SHIP and an acceptance follows the disposition
     (`stopped`).
+    `lanes` are the unit's lane logs (§6.6): their reviews cover commits like the unit's own. The
+    fix checks read `review_log` alone — round numbers of two logs are not comparable — so the
+    caller runs each lane log through here too, with no base.
     A git call that fails is a block, never a zero (5.3-r2-02). landed_lib's state is reset by
     the caller at the evaluation boundary (evaluate), never here: that would drop the capped
     searches counted so far and run them again (review adhoc-r2-03)."""
     recs = vl.read_jsonl(review_log) if os.path.exists(review_log) else []
-    reviews = [r for r in recs if r.get("record") == "review"]
-    # Logs from before `review` records existed (§6.0) carry the range on each finding.
-    for f in recs:
-        if f.get("record") == "finding" and not any(r.get("review_id") == f.get("review_id") for r in reviews):
-            for repo_, rng in (f.get("range") or {}).items():
-                fb, _, fh = rng.partition("..")
-                if fb and fh:
-                    reviews.append({"review_id": f.get("review_id"), "range": {repo_: rng},
-                                    "shas": {"base": fb, "head": fh}})
+    reviews = reviews_of(recs)
+    lane_recs = [vl.read_jsonl(p) for p in lanes]
+    covering = reviews + [r for lr in lane_recs for r in reviews_of(lr)]
     blocks = []
-    known = known_shas(recs)
+    known = known_shas([*recs, *(r for lr in lane_recs for r in lr)])
 
     def canon(key):
         return vl.canonical_key(key, projects)
@@ -304,7 +316,7 @@ def review_presence_blocks(review_log, base, projects, scope=None, unit=None, ch
 
     for repo, b in sorted(base.items()):
         path = root(repo)
-        mine = [r for r in reviews if names(r, repo)]
+        mine = [r for r in covering if names(r, repo)]
         counted, covered = [], False
         # the unit's commits sit on HEAD while it is on its lane, on the trunk once merged (§5.2.2)
         for tip in ll.targets(path):
@@ -347,7 +359,7 @@ def review_presence_blocks(review_log, base, projects, scope=None, unit=None, ch
             blocks.append((f"review:{repo}", "commits in range were never reviewed",
                            f"a /review record covering {b[:10]}.. in {repo}, on HEAD or the trunk",
                            f"{'; '.join(counted)}, {len(mine)} review record(s) for {repo}, none covering it",
-                           f"{review_log} · {repo}", "code"))
+                           f"{review_log}{f' and {len(lanes)} lane log(s)' if lanes else ''} · {repo}", "code"))
     latest, at = {}, {}
     for i, r in enumerate(recs):
         if r.get("record") == "disposition":
@@ -499,7 +511,8 @@ def evaluate(scope, unit, projects, checkout=None, cwd=None):
     base = vl.scope_bases(scope, unit)
     vl.require_at_matches(projects, [*base, *(r["repo"] for r in owned)], checkout)
     review = os.path.join(scope, "artifacts", f"review-{unit}.jsonl")
-    known = known_shas([*recs, *(vl.read_jsonl(review) if os.path.exists(review) else [])])
+    lanes = vl.lane_logs(scope, unit)
+    known = known_shas([*recs, *(r for p in (review, *lanes) for r in vl.read_jsonl(p))])
     report, blocks, judges = [], [], set()
     if not owned:
         raise vl.ContractError(vl.message("ERROR", f"no finish-table rows owned by {unit}",
@@ -607,30 +620,38 @@ def evaluate(scope, unit, projects, checkout=None, cwd=None):
             continue
         report.append(f"pass   {cid}  {res['result']} · rung {res['rung_reached']}/{row['rung']} · "
                       f"{final.get('judge')}")
-    for bid, what, exp, found, where, cause in review_presence_blocks(review, base, projects, scope, unit,
-                                                                       checkout, cwd):
-        blocks.append((bid, what, exp, found, where, cause,
-                       f"/review --scope {scope} --unit {unit} on the unit's base..HEAD"))
-        report.append(f"BLOCK  {bid}  {what}")
-    if os.path.exists(review):
-        cov, n = coverage_blocks(review)
+    # a lane's log is credited to the unit, so what it owes is the unit's too (§6.6): every check
+    # the unit's own log gets, each log on its own
+    for log_ in (review, *lanes):
+        log_unit = os.path.basename(log_)[len("review-"):-len(".jsonl")]
+        own = log_ == review
+        for bid, what, exp, found, where, cause in review_presence_blocks(
+                log_, base if own else {}, projects, scope, unit, checkout, cwd, lanes if own else ()):
+            blocks.append((bid, what, exp, found, where, cause,
+                           f"/review --scope {scope} --unit {log_unit} on the unit's base..HEAD"))
+            report.append(f"BLOCK  {bid}  {what}")
+        if not os.path.exists(log_):
+            continue
+        cov, n = coverage_blocks(log_)
         for fid, what, exp, found, where, cause in cov:
             blocks.append((fid, what, exp, found, where, cause, "record the disposition through /review's log writer"))
             report.append(f"BLOCK  {fid}  {what}")
-        if appr is not None and n and not cov and not accepted(review):
+        name = "review" if own else f"review {log_unit}"
+        if appr is not None and n and not cov and not accepted(log_):
             # §6.4 — a table under the human checkpoint wants review outcomes recorded too: by the
             # session on a SHIP (standing policy), by the user's answer at a /review §5.1 stop
-            blocks.append(("review-acceptance", "review outcomes not accepted since the last "
+            bid = "review-acceptance" if own else f"review-acceptance:{log_unit}"
+            blocks.append((bid, "review outcomes not accepted since the last "
                            "finding or disposition", "an `acceptance` record after every finding and disposition",
-                           "none, or an older one", review, "code",
-                           f"on a SHIP: review.py accept --scope {scope} --unit {unit} --by \"<owner> (standing "
+                           "none, or an older one", log_, "code",
+                           f"on a SHIP: review.py accept --scope {scope} --unit {log_unit} --by \"<owner> (standing "
                            f"policy)\"; at a /review §5.1 stop, on the user's answer: --by <name>"))
-            report.append("BLOCK  review-acceptance  review outcomes not accepted")
-        report.append(f"review {n} finding(s), {n - len(cov)} dispositioned")
-        nits = accepted_nits(review)
+            report.append(f"BLOCK  {bid}  review outcomes not accepted")
+        report.append(f"{name} {n} finding(s), {n - len(cov)} dispositioned")
+        nits = accepted_nits(log_)
         if nits:
-            report.append(f"review accepted as process nits ({len(nits)}): {', '.join(nits)}")
-        for line in fallback_markers(review, projects, scope, checkout, cwd):
+            report.append(f"{name} accepted as process nits ({len(nits)}): {', '.join(nits)}")
+        for line in fallback_markers(log_, projects, scope, checkout, cwd):
             judges.add(line)
     # which checkout answered "is it in what ships": a pass read from a lane's branch is not a
     # pass of what merged, so the report names every checkout read (review adhoc-04)

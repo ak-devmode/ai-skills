@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 
@@ -69,6 +70,16 @@ def trees(path, leave=()):
 
 
 # ---------- machines -----------------------------------------------------------------------
+
+def host_name():
+    """This machine as the accounts map, the launchers and the dispatch log name it: `hostname -s`, in lower case."""
+    try:
+        p = subprocess.run(["hostname", "-s"], capture_output=True, text=True, timeout=5)
+        name = p.stdout.strip() if p.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        name = ""
+    return (name or socket.gethostname().split(".")[0]).lower()
+
 
 def sources(main):
     """{file name: source} of the calling script and this library, on disk or as sent by Host."""

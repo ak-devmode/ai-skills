@@ -15,6 +15,8 @@ it is reachable and whether the account's login there is live.
               passed since the last fetch) or older than --max-age is not evidence of
               headroom: it counts as unknown and says why. An unreachable machine, a
               dead login or an exhausted seat (0% left) is listed, never recommended.
+              So is another machine whose ai-skills clone is behind origin/main, or
+              cannot be checked (clone_refusal; a slot claimed there asks the same).
               Ties go to the account's home machine (accounts.tsv default=yes).
   check-base  box placement needs the lane's base commit on origin, because the box
               builds from its own clone (scope 3 CODEX-1). Exit 1 = refuse, with why.
@@ -33,10 +35,12 @@ import importlib.util
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from snapshot_lib import host_name  # noqa: E402
 
 MERGED = os.path.expanduser("~/.cache/herdr-usage/merged.json")
 ACCOUNTS = os.environ.get("WORKBENCH_ACCOUNTS") or os.path.expanduser(
@@ -58,8 +62,36 @@ def sh(cmd, timeout):
 
 
 def this_host():
-    rc, out, _ = sh(["hostname", "-s"], 5)        # same key the accounts map and launchers use
-    return (out.strip() if rc == 0 and out.strip() else socket.gethostname().split(".")[0]).lower()
+    return host_name()        # same key the accounts map and launchers use
+
+
+# Run in the other machine's shell. Origin is asked, not the clone's own origin/main, which is as old as its last fetch.
+# A commit the clone has never seen fails merge-base too, and that is behind.
+CLONE_CHECK = """cd ~/Projects/ai-skills 2>/dev/null && git rev-parse --git-dir >/dev/null 2>&1 || { echo no-clone; exit 0; }
+want=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' git ls-remote origin refs/heads/main 2>/dev/null | cut -f1)
+[ -n "$want" ] || { echo no-origin; exit 0; }
+if git merge-base --is-ancestor "$want" HEAD 2>/dev/null; then echo current; else echo behind; fi"""
+
+
+def clone_refusal(host, timeout=30):
+    """"" when a lane may be placed on `host`, else why not and the command that fixes it. Its lanes run that machine's own
+    ai-skills clone, so one that lacks a commit of origin/main runs old rules. Never pulls: a session may be using the clone.
+    This machine is not asked: its lanes run the clone the driver itself runs."""
+    if not host or host.split(".")[0].lower() == this_host():
+        return ""
+    if not NAME.match(host):
+        return f"{host!r} is not a machine's name"
+    rc, out, err = sh(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, CLONE_CHECK], timeout)
+    said = (out.split() or [""])[-1] if rc == 0 else ""
+    if said == "current":
+        return ""
+    if said == "behind":
+        return (f"{host}'s ai-skills clone is behind origin/main, so a lane there would run old rules. Fix: "
+                f"ssh {host} 'git -C ~/Projects/ai-skills pull --ff-only origin main'")
+    why, fix = {"no-clone": ("it has no clone at ~/Projects/ai-skills", "git clone https://github.com/ak-devmode/ai-skills ~/Projects/ai-skills"),
+                "no-origin": ("origin does not answer there", "git -C ~/Projects/ai-skills ls-remote origin refs/heads/main")}.get(
+        said, (f"ssh gave no answer (rc {rc}{': ' + err.strip()[:120] if err.strip() else ''})", "git -C ~/Projects/ai-skills status"))
+    return f"{host}'s ai-skills clone cannot be checked: {why}. Fix, starting with: ssh {host} '{fix}'"
 
 
 def read_accounts(path):
@@ -152,6 +184,7 @@ def recommend(a):
     now, local = int(time.time()), this_host()
     seats = list(SEATS) if a.seat == "all" else [a.seat]
     up = {h: reachable(h, local, a.timeout) for h in sorted({r["host"] for r in rows})}
+    old = {h: clone_refusal(h, a.timeout) if up[h][0] else "" for h in up}
     out = []
     for r in rows:
         for seat in seats:
@@ -172,9 +205,10 @@ def recommend(a):
             out.append({"machine": r["host"], "local": r["host"] == local, "account": r["key"],
                         "display": r["display"], "seat": seat, "home": r["default"],
                         "reachable": ok_up, "login": ok_login,
-                        "eligible": ok_up and ok_login, "headroom": left,
+                        "clone": ok_up and not old[r["host"]],
+                        "eligible": ok_up and ok_login and not old[r["host"]], "headroom": left,
                         "used_5h": u5, "used_7d": u7,
-                        "notes": notes + ([] if ok_up else [up_note]) + ([] if ok_login else [login_note])})
+                        "notes": notes + ([] if ok_up else [up_note]) + [old[r["host"]]] * bool(old[r["host"]]) + ([] if ok_login else [login_note])})
     # eligible first; an exhausted seat (0% left) last among them, below unknown headroom
     out.sort(key=lambda c: (not c["eligible"], c["headroom"] == 0, c["headroom"] is None,
                             -(c["headroom"] or 0), not c["home"], c["machine"], c["account"], c["seat"]))
@@ -198,7 +232,7 @@ def recommend(a):
         c = pick.get(seat)
         print(f"recommended {seat}: " + (f"{c['machine']} as {c['display']}"
               + ("" if c["headroom"] is not None else " (headroom unknown — see notes)")
-              if c else "none — no reachable machine with a live login and usage left"))
+              if c else "none — no reachable machine with a live login, a current ai-skills clone and usage left"))
     return 0
 
 

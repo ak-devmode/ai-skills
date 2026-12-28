@@ -554,7 +554,8 @@ its evidence. Its `finish-conditions.md` header then names a home, relative to t
   the run is already final: the same `finalize` again rewrites the run's summary lines from its
   records, with no second `final`, no rerun and nothing counted toward the run cap (§4.10).
 - **One writer at a time.** The verdict log, the summary and a lever `TO-DO.md` are each read and
-  written under `<file>.lock`, which is removed afterwards. No lock, no write.
+  written under one lock per real path, kept outside every repo (`~/.cache/verify/locks`,
+  `VERIFY_LOCK_DIR` overrides). No lock, no write.
 - **Writer:** `finish-table.py init --evidence PATH`. On an existing table add the one header line
   by hand: it changes no row, so the revision and approval stand. A unit already verified under
   `artifacts/` is then run again.

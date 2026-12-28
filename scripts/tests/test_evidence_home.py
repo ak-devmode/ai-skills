@@ -455,7 +455,7 @@ class TestConcurrentWriters(Base):
                 fh.write('{"run_id": "other"}\n')
         out, err = p.communicate(timeout=60)
         self.assertIn('{"run_id": "other"}', read(path), out + err)
-        self.assertFalse(os.path.exists(path + ".lock"))
+        self.assertFalse(os.path.exists(path + ".lock"))  # the lock is not in the repo
         return p.returncode, err
 
     def pending(self):

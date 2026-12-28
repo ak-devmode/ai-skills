@@ -9,6 +9,7 @@ Every rule here is from templates/verify-contracts.md; section numbers are cited
 import contextlib
 import fcntl
 import glob
+import hashlib
 import json
 import os
 import re
@@ -320,30 +321,22 @@ def refuse_public_scratch(scope, path):
 
 @contextlib.contextmanager
 def locked(path):
-    """Hold the exclusive lock of `path` across a read-merge-write. The lock is `<real path>.lock`,
-    one per destination however it is spelled, removed on release so no repo keeps it. A holder
-    unlinks the file, so a waiter that wakes on the unlinked one takes the lock again. A lock that
-    cannot be taken raises: nothing is written without it. Not re-entrant."""
-    lock = os.path.realpath(path) + ".lock"
-    while True:
-        try:
-            fh = open(lock, "a")
-        except OSError as exc:
-            raise ContractError(message("ERROR", "the file's lock could not be taken, nothing was written to it",
-                                        "a writable directory", str(exc), path, "environment",
-                                        "fix the cause, then run the same command again", f"{CONTRACT} §7.4"))
-        with fh:
-            fcntl.flock(fh, fcntl.LOCK_EX)
-            try:
-                current = os.path.samestat(os.fstat(fh.fileno()), os.stat(lock))
-            except FileNotFoundError:
-                current = False
-            if current:
-                try:
-                    yield
-                finally:
-                    os.unlink(lock)
-                return
+    """Hold the exclusive lock of `path` across a read-merge-write. One lock file per real
+    destination, however it is spelled, in $VERIFY_LOCK_DIR (default ~/.cache/verify/locks): outside
+    every repo, so it is never removed (the ship_lib.prblock_edit pattern). A lock that cannot be
+    taken raises: nothing is written without it. Not re-entrant."""
+    name = hashlib.sha256(os.path.realpath(path).encode()).hexdigest()[:16] + ".lock"
+    try:
+        locks = os.path.expanduser(os.environ.get("VERIFY_LOCK_DIR") or "~/.cache/verify/locks")
+        os.makedirs(locks, exist_ok=True)
+        fh = open(os.path.join(locks, name), "a")
+    except OSError as exc:
+        raise ContractError(message("ERROR", "the file's lock could not be taken, nothing was written to it",
+                                    "a writable lock directory", str(exc), path, "environment",
+                                    "fix the cause, then run the same command again", f"{CONTRACT} §7.4"))
+    with fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
 
 
 def todo_has_item(scope, finding_id, open_only):

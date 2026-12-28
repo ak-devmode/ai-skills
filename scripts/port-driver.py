@@ -355,7 +355,7 @@ def herdr(kind, machine):
     spec = importlib.util.spec_from_file_location("herdr_ui", os.path.join(os.path.dirname(os.path.abspath(__file__)), "herdr-ui.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod.use(kind or ("tui" if mod.marks() == (False, False) else mod.pick()), machine)
+    return mod.use(kind or mod.pick_or_terminal(), machine)
 
 
 # ---------- plan ---------------------------------------------------------------------------
@@ -511,10 +511,14 @@ def cmd_stop(a):
     ui = herdr(st["ui"], st["src"])
     ids = [m["sid"] for m in st["lanes"]]
     now = src.op("op_status", ids=ids)
+    pids = {int(k): v for k, v in src.op("op_pids").items()} if ui.kind == "app" else None
     for m in st["lanes"]:
         m["was_working"] = m.get("was_working") or now.get(m["sid"]) != "idle"
         if now.get(m["sid"]) != "idle":
-            ui.tell(m["pane"], STOP_TEXT)
+            at = ui.find(m["sid"], pids)[0]["pane"]      # the plan may be old: say it only where that conversation runs now
+            if at != m["pane"]:
+                raise Stop(f"{m['label'] or m['pane']} is now in {at}: run plan again")
+            ui.tell(at, STOP_TEXT)
             print(f"asked {m['label'] or m['pane']} to stop")
     save(st)
     end = time.time() + a.timeout
@@ -639,12 +643,17 @@ def cmd_go(a):
 
     ui = herdr(st["ui"], st["dst"])
     d, panes = st["driver"], {}
-    if st.get("opened"):                 # half-open from a try that never reached READY
+    if st.get("opened"):                 # half-open from a try that never reached READY; forgotten only once it is closed
         ui.close_space(st["opened"])
+        st["opened"] = None
+        save(st)
     d.pop("grids", None)
-    panes[d["pane"]] = ui.open_driver(d, d["to"])
-    st["opened"] = d["ws"]
-    save(st)
+    d.pop("ws", None)
+    try:
+        panes[d["pane"]] = ui.open_driver(d, d["to"])
+    finally:                             # it may have failed with the space already open
+        st["opened"] = d.get("ws")
+        save(st)
     for m in st["lanes"]:
         panes[m["pane"]] = ui.open_lane(d, m, m["to"])
     st["panes"] = panes

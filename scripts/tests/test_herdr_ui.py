@@ -21,65 +21,180 @@ from _helpers import REPO, SCRIPTS, load, run
 
 UI = load("herdr-ui.py")
 FAKE = "#!" + sys.executable + r''' -IS
-import json, os, sys
+# What each answers is copied from the real programs (herdr --skill, hc --help, and calls tried on throwaway terminals).
+import json, os, re, socket, sys
 me, a = os.path.basename(sys.argv[0]), sys.argv[1:]
 path = os.environ["FAKE_STATE"]
 st = json.load(open(path))
 st["calls"].append([me] + a)
-T = st["t"]
+T, S, HOST = st["t"], st["s"], socket.gethostname().split(".")[0].lower()
 out, rc = {}, 0
 def done():
     json.dump(st, open(path, "w"))
     print(out if isinstance(out, str) else json.dumps({"result": out} if me == "herdr" else out), end="")
     sys.exit(rc)
+def fail(code, kind, text):
+    global rc, out
+    rc = code
+    if me == "herdr": print(text, file=sys.stderr)
+    else: out = {"error": {"kind": kind, "message": text}} if me == "hc" else {"error": text}
+    done()
+def new(**more):
+    return dict({"name": "", "cwd": "/x", "state": "live", "status": None, "agent": None, "prog": "", "screen": "", "ran": [], "got": [],
+                 "labels": {}, "meta": {}, "agent_name": None, "ws": "w1", "tab": "w1:t1"}, **more)
+def number():
+    st["n"] += 1
+    return st["n"]
+def shell(t, line):
+    """A shell runs the line: a cd that fails stops what follows it."""
+    t["ran"].append(line)
+    m = re.match(r"cd (\S+) && (.*)", line, re.S)
+    if m:
+        d = os.path.expanduser(m[1].strip("'"))
+        if not os.path.isdir(d):
+            t["screen"] += "cd: no such file or directory: " + d + "\n"
+            return
+        t["cwd"], line = d, m[2]
+    if line.startswith("echo "): t["screen"] += line[5:].replace('"', "") + "\n"
+    elif line.split()[:1] == ["claude"]: claude(t)
+    else: t["prog"] = line
+def claude(t):
+    t.update(agent="claude", status="idle", prog="claude")
+    t["screen"] += "\n\u276f \n"
 def typed(t, text):
-    T[t]["screen"] += text + "\n" + ("LANE-REPORT " + text + "\n" if "claude" not in text else "\n\u276f \n")
+    t["screen"] += text + "\n"
+    if t["agent"]:
+        t["got"].append(text)
+        t["screen"] += "\n\u276f \n"
+    elif t["prog"]: t["screen"] += "LANE-REPORT " + text + "\n"
+    else: shell(t, text)
 def opt(k, d=None):
     return a[a.index(k) + 1] if k in a else d
+
 if me == "herdr":
     if a[:1] == ["--machine"]:
         a = a[2:]
-    pane = lambda p: {"pane_id": p, "tab_id": "w1:t1", "workspace_id": "w1", "label": T[p]["name"], "cwd": T[p]["cwd"],
-                      "agent": T[p]["agent"], "agent_status": T[p]["status"]}
+    pane = lambda p: {"pane_id": p, "tab_id": T[p]["tab"], "workspace_id": T[p]["ws"], "terminal_id": "term_" + p, "label": T[p]["name"], "cwd": T[p]["cwd"],
+                      "agent": T[p]["agent"], "agent_status": T[p]["status"] or "unknown"}
+    agent = lambda p: dict(pane(p), **({"name": T[p]["agent_name"]} if T[p]["agent_name"] else {}))
     two, p = a[:2], a[2] if len(a) > 2 else ""
-    if two == ["workspace", "list"]: out = {"workspaces": [{"workspace_id": "w1", "label": "x"}]}
+    p = st["moved"].get(p, p)                   # a moved pane still answers to its old id
+    if two == ["workspace", "list"]: out = {"workspaces": [{"workspace_id": k, "label": v["name"]} for k, v in S.items()]}
+    elif two == ["workspace", "create"]:
+        w = "w%d" % number()
+        S[w] = {"name": opt("--label")}
+        T[w + ":p1"] = new(cwd=opt("--cwd"), ws=w, tab=w + ":t1")
+        out = {"workspace": {"workspace_id": w}, "tab": {"tab_id": w + ":t1"}, "root_pane": pane(w + ":p1")}
+    elif two == ["workspace", "close"]:
+        if st["stuck"] or p not in S: fail(1, "", "workspace_not_closed")
+        del S[p]
     elif two == ["tab", "list"]: out = {"tabs": [{"tab_id": "w1:t1", "workspace_id": "w1", "label": "x lanes"}]}
+    elif two == ["tab", "rename"]: pass
     elif two == ["pane", "list"]: out = {"panes": [pane(x) for x in T]}
     elif two == ["pane", "process-info"]: out = {"process_info": {"shell_pid": 1, "foreground_processes": [{"pid": 1, "name": "zsh"}]}}
     elif two == ["pane", "layout"]: out = {"layout": {"panes": [{"pane_id": x, "rect": {"x": 0, "y": 0, "width": 9, "height": 9}} for x in T]}}
-    elif two[0] == "agent" and two[1] == "start":
-        T[opt("--pane")].update(agent="claude", status="idle"); typed(opt("--pane"), "claude")
-    elif p not in T: rc = 1; print("no such pane", file=sys.stderr)
+    elif two == ["agent", "start"]:
+        extra = [x for x in a[3:a.index("--")] if x.startswith("--") and x not in ("--kind", "--pane", "--timeout")]
+        if extra: fail(2, "", "unknown option " + extra[0])
+        t = T[opt("--pane")]
+        if t["agent"] or t["prog"]: fail(1, "", "pane is not at a shell prompt")
+        claude(t)
+        t["agent_name"] = p
+    elif p not in T: fail(1, "", "no such pane")
     elif two == ["pane", "get"]: out = {"pane": pane(p)}
+    elif two == ["agent", "get"]:
+        if not T[p]["agent"]: fail(1, "", "agent_not_found")
+        out = {"agent": agent(p)}
     elif two == ["pane", "read"]: out = T[p]["screen"]
+    elif two == ["pane", "split"]:
+        x = "%s:p%d" % (T[p]["ws"], number())
+        T[x] = new(cwd=opt("--cwd"), ws=T[p]["ws"], tab=T[p]["tab"])
+        out = {"pane": pane(x)}
     elif two == ["pane", "rename"]: T[p]["name"] = "" if a[3] == "--clear" else a[3]
-    elif two in (["pane", "run"], ["agent", "prompt"]): typed(p, a[3])
+    elif two == ["pane", "report-metadata"]:
+        if "--clear-display-agent" in a: T[p]["meta"].pop(opt("--source"), None)
+        else: T[p]["meta"][opt("--source")] = opt("--display-agent")
+    elif two == ["pane", "run"]: typed(T[p], a[3])
+    elif two == ["agent", "prompt"]:
+        if not T[p]["agent"] or T[p]["status"] == "blocked": fail(1, "", "agent_not_ready")
+        typed(T[p], a[3])
+    else: fail(2, "", "unknown command " + " ".join(two))
 elif me == "hc":
-    a = [x for x in a if x != "--json"]
-    t = a[1] if len(a) > 1 else ""
-    view = lambda t: {"address": t, "name": T[t]["name"], "cwd": T[t]["cwd"], "state": T[t]["state"], "parent": "t1"}
-    if a[0] == "ls": out = {"terminals": [dict(view(x), status=T[x]["status"]) for x in T]}
+    a = [x for x in a[:a.index("--")] if x != "--json"] + a[a.index("--"):] if "--" in a else [x for x in a if x != "--json"]
+    def find(word):
+        """An address, this machine's name before it or not, else a terminal's name."""
+        host, _, t = word.rpartition("/")
+        if host.lower() == HOST: word = t
+        return word if word in T else next((k for k, v in T.items() if v["name"] == word), None)
+    def row(t):
+        x = T[t]
+        r = {"address": t, "cwd": x["cwd"], "state": x["state"], "agent": x["prog"].split(" ")[0] or "zsh", "turn": None}
+        if x["name"]: r["name"] = x["name"]
+        return r
+    status = lambda x: {"app": "claude-code", "state": x["status"]} if x["agent"] else None
+    if a[0] == "ls": out = {"terminals": [dict(row(x), **({"status": T[x]["status"]} if T[x]["agent"] else {})) for x in T]}
     elif a[0] == "machine": out = {"machines": [{"name": "box", "state": "connected"}]}
     elif a[0] == "run":
-        new = (opt("--on") + "/" if "--on" in a else "") + "t9"
-        claude = a[a.index("--") + 1] == "claude"
-        T[new] = {"name": opt("--name"), "cwd": opt("--cwd"), "state": "live", "status": "idle" if claude else None, "agent": claude and "claude-code",
-                  "screen": "\u276f \n" if claude else ""}
-        out = view(new)
-    elif a[0] == "send" or t in T:
-        if a[0] == "send": t = a[-2]
-        if t not in T: rc = 3; print("no terminal", file=sys.stderr); done()
-        if a[0] == "send": typed(t, a[-1])
-        elif a[0] == "get": out = dict(view(t), status={"app": T[t]["agent"], "state": T[t]["status"]} if T[t]["agent"] else None)
-        elif a[0] == "read": out = T[t]["screen"]
-        elif a[0] == "label": T[t]["name"] = a[2].partition("=")[2]
-        elif a[0] == "kill": T[t]["state"] = "finished"
+        t = (opt("--on") + "/" if "--on" in a else "") + "t9"
+        prog = a[a.index("--") + 1:]
+        T[t] = new(name=opt("--name", ""), cwd=opt("--cwd"), prog=" ".join(prog), parent=os.environ.get("HC_TERMINAL_ID"),
+                   labels=dict(a[i + 1].split("=", 1) for i in range(a.index("--")) if a[i] == "--label"))
+        if prog[0] == "claude": claude(T[t])
+        out = row(t)
+    else:
+        t = find(a[-2] if a[0] == "send" else a[1])
+        if not t: fail(3, "not_found", "no terminal")
+        x = T[t]
+        if a[0] == "send":
+            if x["status"] == "blocked" and "--force" not in a: fail(1, "blocked", "the agent is asking something")
+            typed(x, a[-1])
+        elif a[0] == "get": out = dict(row(t), status=status(x), labels=x["labels"], parent=x.get("parent"))
+        elif a[0] == "read": out = x["screen"]
+        elif a[0] == "label": x["labels"].update([a[2].split("=", 1)])
+        elif a[0] == "kill": x["state"] = "finished"
         elif a[0] == "rm":
-            if T[t]["state"] == "live": rc = 1
-            else: del T[t]
-    else: rc = 3; print("no terminal", file=sys.stderr)
+            if x["state"] == "live": fail(1, "live", "still running")
+            del T[t]
+        else: fail(2, "usage", "unknown command " + a[0])
 else:
-    out = {"spaces": []}
+    def term(cwd):
+        t = "t%d" % number()
+        T[t] = new(cwd=cwd)
+        return t
+    def show(sp, tab, cwd):
+        t, p = term(cwd), "pn%d" % number()
+        S[sp]["tabs"][tab]["terminals"].append({"terminal": t, "pane": p, "app": None, "status": None})
+        return t, p
+    def tab(sp, name, cwd):
+        k = "tb%d" % number()
+        S[sp]["tabs"][k] = {"name": name, "terminals": []}
+        return k, show(sp, k, cwd)[0]
+    def space(name, cwd):
+        k = "sp%d" % number()
+        S[k] = {"name": name, "folder": cwd, "tabs": {}}
+        return (k,) + tab(k, "1", cwd)
+    if a[0] == "ls":
+        out = {"spaces": [dict(v, id=k, machine=None, tabs=[dict(x, id=i) for i, x in v["tabs"].items()]) for k, v in S.items()]}
+    elif a[1] == "space.new":
+        if st["busy"]: space("someone else's", "/theirs")       # other sessions open things in the same moment
+        out = dict(zip(("space", "tab", "terminal"), space(opt("--name"), opt("--folder"))))
+        if st["busy"]: space("someone else's", "/theirs")
+    elif a[1] == "space.close":
+        if st["stuck"] or opt("--id") not in S or opt("--confirmed") != "true": fail(1, "", "no space")
+        del S[opt("--id")]
+        out = {"ok": True}
+    elif a[1] == "tab.new":
+        if st["busy"]: tab(opt("--space"), "someone else's", "/theirs")
+        out = dict(zip(("tab", "terminal"), tab(opt("--space"), opt("--name"), opt("--folder"))), space=opt("--space"))
+        if st["busy"]: tab(opt("--space"), "someone else's", "/theirs")
+    elif a[1] == "pane.split":
+        sp, k = next((s, k) for s, v in S.items() for k, x in v["tabs"].items() if opt("--pane") in [y["pane"] for y in x["terminals"]])
+        if st["busy"]: show(sp, k, "/theirs")
+        t, p = show(sp, k, "/x")
+        out = {"pane": p, "terminal": t}
+        if st["busy"]: show(sp, k, "/theirs")
+    elif a[1] == "pane.rename": st["shown"][opt("--pane")] = opt("--name")
+    else: fail(1, "", "unknown command " + a[1])
 done()
 '''
 OWN = {"tui": {"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_WORKSPACE_ID": "w1"}, "app": {"HC_TERMINAL_ID": "t1"}}
@@ -98,15 +213,29 @@ class Base(unittest.TestCase):
 
     def world(self, kind):
         """A fresh fake: the caller's own terminal and, in the terminal version, one empty slot of the grid."""
-        row = lambda: {"name": "", "cwd": "/x", "state": "live", "status": "unknown", "agent": None, "screen": ""}
+        row = lambda: {"name": "", "cwd": "/x", "state": "live", "status": None, "agent": None, "prog": "", "screen": "", "ran": [], "got": [],
+                       "labels": {}, "meta": {}, "agent_name": None, "ws": "w1", "tab": "w1:t1"}
         with open(self.state, "w") as f:
-            json.dump({"calls": [], "t": {"w1:p1": row(), "w1:p2": row()} if kind == "tui" else {"t1": row()}}, f)
+            json.dump({"calls": [], "n": 20, "busy": False, "stuck": False, "moved": {}, "shown": {}, "s": {"w1": {"name": "x"}} if kind == "tui" else {},
+                       "t": {"w1:p1": row(), "w1:p2": row()} if kind == "tui" else {"t1": row()}}, f)
         base = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HC_"))}
         return {**base, **OWN[kind], "HOME": self.tmp, "FAKE_STATE": self.state, "PATH": self.tmp + os.pathsep + os.environ["PATH"]}
 
     def calls(self, program=None):
         with open(self.state) as f:
             return [c for c in json.load(f)["calls"] if program in (None, c[0])]
+
+    def now(self, lane=None):
+        """The fake's state, or one terminal of it."""
+        with open(self.state) as f:
+            st = json.load(f)
+        return st["t"][lane] if lane else st
+
+    def put(self, lane=None, **more):
+        st = self.now()
+        (st["t"][lane] if lane else st).update(more)
+        with open(self.state, "w") as f:
+            json.dump(st, f)
 
     def ui(self, env, *args, rc=0):
         """One command line of the adapter, in this process: the fakes are the only programs started."""
@@ -133,11 +262,14 @@ class BothPrograms(Base):
                     self.ui(env, "name", lane, "fix-b")
                     self.assertEqual(names()[lane], "fix-b")
                     self.ui(env, "send", lane, "hello")
-                    self.assertIn("LANE-REPORT hello", self.ui(env, "read", lane))
-                    self.ui(env, "wait", lane, "--output", "LANE-REPORT hello", "--timeout", "5")
+                    says = "hello" if argv[0] == "claude" else "LANE-REPORT hello"
+                    self.assertIn(says, self.ui(env, "read", lane))
+                    self.ui(env, "wait", lane, "--output", says, "--timeout", "5")
                     self.ui(env, "wait", lane, "--output", "never", "--timeout", "0", rc=1)
                     self.ui(env, "close", lane)
                     self.assertFalse(names().get(lane))
+                    if kind == "tui":
+                        self.assertEqual(self.now(lane)["meta"], {}, "no name of the last lane stays on the freed pane")
                     self.assertFalse(self.calls(other), "only the program the environment names is run")
 
     def test_refuses_when_the_environment_does_not_say(self):
@@ -221,21 +353,207 @@ class LanesSurvive(Base):
             self.assertTrue({"--outlive-parent", "--no-parent"} & set(w), w)
 
 
+class Identity(Base):
+    """Nothing is typed into, renamed or closed unless the program confirms that it is the very terminal named."""
+
+    def quiet(self, env, *step, says=""):
+        """Refused, with every terminal as it was."""
+        before = self.now()["t"]
+        self.assertIn(says, self.ui(env, *step, rc=1))
+        self.assertEqual(self.now()["t"], before, step)
+
+    def test_a_name_is_not_an_address(self):
+        env = self.world("app")
+        self.ui(env, "start", "triage", "--cwd", self.tmp, "--", "cat")          # `triage` has the form of an address
+        for step in (["send", "triage", "x"], ["name", "triage", "y"], ["close", "triage"], ["close", "triage", "--force"]):
+            self.quiet(env, *step, says="not a terminal's address")
+
+    def test_a_moved_panes_old_id_is_refused(self):
+        env = self.world("tui")
+        self.put(moved={"w7:p1": "w1:p2"})
+        for step in (["send", "w7:p1", "x"], ["name", "w7:p1", "y"], ["close", "w7:p1"], ["start", "a", "--pane", "w7:p1", "--cwd", self.tmp, "--", "cat"]):
+            self.quiet(env, *step)
+
+    def test_own_terminal_however_it_is_spelled(self):
+        here = UI.this_machine()
+        for kind, step in (("app", ["close", f"{here}/t1"]), ("app", ["close", f"{here.upper()}/t1"]), ("app", ["--machine", here, "close", "t1"]),
+                           ("tui", ["--machine", here, "close", "w1:p1"])):
+            with self.subTest(step=step):
+                self.quiet(self.world(kind), *step, "--force", says="own")
+
+    def test_an_address_on_another_machine_than_the_one_named(self):
+        env = self.world("app")
+        self.ui(env, "--machine", "box", "start", "a", "--cwd", "/x", "--", "cat")
+        self.quiet(env, "--machine", "other", "send", "box/t9", "x", says="not on other")
+
+    def test_claude_never_starts_outside_its_folder(self):
+        env = self.world("tui")
+        with unittest.mock.patch.object(UI, "FOLDER_WAIT", 1, create=True):
+            self.assertIn("did not get into", self.ui(env, "start", "a", "--pane", "w1:p2", "--cwd", "/no/such/folder", "--", "claude", rc=1))
+        self.assertIsNone(self.now("w1:p2")["agent"])
+        self.ui(env, "start", "a", "--pane", "w1:p2", "--cwd", self.tmp, "--", "claude")
+        self.assertEqual((self.now("w1:p2")["agent"], self.now("w1:p2")["cwd"]), ("claude", self.tmp))
+
+    def test_nothing_is_started_on_top_of_an_agent(self):
+        for argv in (["claude"], ["cat"]):
+            env = self.world("tui")
+            self.put("w1:p2", agent="claude", status="idle", prog="claude")
+            self.quiet(env, "start", "a", "--pane", "w1:p2", "--cwd", self.tmp, "--", *argv, says="already runs")
+
+    def open(self, kind, **state):
+        env = self.world(kind)
+        self.put(**state)
+        patch = unittest.mock.patch.dict(os.environ, env, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return UI.use(kind)
+
+    def test_what_was_opened_is_what_the_program_says_it_opened(self):
+        ui = self.open("app", busy=True)
+        d = {"space": "Port", "tab": "main", "label": "driver"}
+        got = [ui.open_driver(d, self.tmp)] + [ui.open_lane(d, {"tab": "13 lanes", "label": f"l{i}"}, self.tmp) for i in range(8)]
+        st = self.now()
+        self.assertEqual(st["s"][d["ws"]]["name"], "Port")
+        self.assertEqual([st["t"][t]["labels"].get("port.name") for t in got], ["driver"] + [f"l{i}" for i in range(8)])
+        self.assertFalse([t for t in got if st["t"][t]["cwd"] == "/theirs"])
+        theirs = [x["pane"] for s in st["s"].values() for t in s["tabs"].values() for x in t["terminals"] if st["t"][x["terminal"]]["cwd"] == "/theirs"]
+        self.assertFalse(set(theirs) & set(st["shown"]), "someone else's pane was renamed")
+
+    def test_a_space_that_does_not_close_is_an_error(self):
+        for kind in ("tui", "app"):
+            with self.subTest(kind=kind):
+                ui = self.open(kind)
+                d = {"space": "Port", "tab": "main", "label": "driver"}
+                ui.open_driver(d, self.tmp)
+                self.put(stuck=True)
+                with self.assertRaises(UI.Stop):
+                    ui.close_space(d["ws"])
+                self.put(stuck=False)
+                ui.close_space(d["ws"])
+                self.assertNotIn(d["ws"], self.now()["s"])
+                ui.close_space(d["ws"])                                # already gone: closed
+
+    def test_the_port_keeps_what_it_still_has_to_clean_up(self):
+        """`go` after a try that failed: the half-open space is forgotten only once it is closed, and a new one is noted even when opening fails."""
+        pd = load("port-driver.py")
+        saved, m = [], {"sid": "s", "pane": "p", "label": "d", "space": "Port", "tab": "1", "to": self.tmp, "ws": "source"}
+        for fails, want in (("close", "old"), ("open", "new"), ("early", None)):
+            class Fake:
+                def close_space(self, ws):
+                    if fails == "close":
+                        raise pd.Stop("still open")
+
+                def open_driver(self, d, folder):
+                    if fails == "open":
+                        d["ws"] = "new"
+                    raise pd.Stop("no terminal")
+            st = {"port": "x", "ui": "app", "src": "a", "dst": "b", "driver": dict(m), "lanes": [], "repos": [], "maps": [], "opened": "old", "dst_host": "b", "src_host": "a"}
+            host = unittest.mock.Mock()
+            host.op.return_value = {self.tmp: {"trusted": True}}
+            args = unittest.mock.Mock(port="x", wait=0)
+            with unittest.mock.patch.multiple(pd, load=lambda p: st, save=lambda s: saved.append(s.get("opened")), Host=lambda n: host, settle=lambda *a: None,
+                                              copy_conversation=lambda *a: None, herdr=lambda *a: Fake()), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(pd.Stop):
+                    pd.cmd_go(args)
+            self.assertEqual(st["opened"], want, fails)
+            if fails != "close":
+                self.assertEqual(saved[-1], want, fails)
+
+
+class BothMarks(Base):
+    """With the marks of both programs in the environment no script picks one."""
+
+    def setUp(self):
+        super().setUp()
+        self.env = {**self.world("app"), **OWN["tui"], "CLAUDE_CODE_SESSION_ID": "s1"}
+
+    def test_the_adapter_and_its_callers(self):
+        with unittest.mock.patch.dict(os.environ, self.env, clear=True):
+            with self.assertRaises(UI.Unclear):
+                UI.pick_or_terminal()
+            ok, why = load("placement.py").reachable("box", "here", 20)
+            self.assertEqual((ok, "both" in why), (False, True), why)
+            with self.assertRaises(Exception) as got:
+                load("port-driver.py").herdr(None, None)
+            self.assertIn("both", str(got.exception))
+        self.assertFalse(self.calls())
+        with unittest.mock.patch.dict(os.environ, {"PATH": ""}, clear=True):
+            self.assertEqual(UI.pick_or_terminal(), "tui")                       # cron and ssh, as before
+
+    def test_nobody_is_the_driver(self):
+        log = Path(self.tmp, ".config/herdr/concurrency-log.jsonl")
+        p = run("dispatch-log.py", "--scope", "9", "--status", "driver", "--pane", "w1:p1", env={**self.world("tui"), "CLAUDE_CODE_SESSION_ID": "s1"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with unittest.mock.patch.dict(os.environ, self.env, clear=True):
+            ok, why = load("packet.py").driver_identity(type("A", (), {"driver": True}))
+        self.assertEqual((ok, "both" in why), (False, True), why)
+        before = log.read_text()
+        for args in (["--status", "driver", "--pane", "w1:p1"], ["--status", "driver", "--pane", ""], ["--status", "done", "--task", "driver", "--pane", ""]):
+            p = run("dispatch-log.py", "--scope", "9", *args, env=self.env)
+            self.assertEqual((p.returncode, "both" in p.stderr), (3, True), (args, p.stderr))
+        self.assertEqual(log.read_text(), before)
+
+    def test_no_card_is_made_or_answered(self):
+        for args in (["check-reply", "--reply", f"[lane {UI.this_machine()}/w1/w1:p1 pk-12345678] 1"], ["touch", "pk-12345678"]):
+            p = run("packet.py", *args, cwd=self.tmp, env=self.env)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("both", p.stderr, args)
+
+    def test_the_paid_machine_asks_nobody_in_a_lane_of_either(self):
+        gate, pk = load("heavy-vm-gate.py"), load("packet.py")
+        for lane in ("w1:p1", "t1"):
+            seen = lambda t, **k: ({"status": "dispatched"} if t == lane else None, "")
+            with unittest.mock.patch.dict(sys.modules, packet=pk), unittest.mock.patch.object(pk, "latest_record", seen), \
+                    unittest.mock.patch.dict(os.environ, self.env, clear=True):
+                got = gate.decide({"tool_input": {"command": "heavy.py vm up"}, "permission_mode": "auto"})
+            self.assertEqual(got["permissionDecision"], "deny", lane)
+
+
 class Replies(Base):
-    TAG = "[lane {}/ws/{} pk-12345678] 1"
+    TAG = "[lane {}/{}/{} pk-12345678] 1"
+
+    def asker(self, kind):
+        """A Claude that asked, at its input line: (env, address, its card's lane tag)."""
+        env = self.world(kind)
+        lane = self.ui(env, "start", "a", "--cwd", self.tmp, *(["--pane", "w1:p2"] if kind == "tui" else []), "--", "claude")
+        return env, lane, self.TAG.format(UI.this_machine(), "w1" if kind == "tui" else "cwd-repo-abc123", lane)
 
     def test_reply_goes_only_to_the_terminal_that_asked(self):
         here = UI.this_machine()
-        for kind, lane in (("tui", "w1:p2"), ("app", "t9")):
+        for kind in ("tui", "app"):
             with self.subTest(kind=kind):
-                env = self.world(kind)
-                if kind == "app":
-                    self.ui(env, "start", "a", "--cwd", "/x", "--", "cat")
-                self.ui(env, "reply", lane, self.TAG.format(here, lane))
-                sent = len(self.calls())
-                for bad in (self.TAG.format(here, "t7"), self.TAG.format(here, "w1:p1"), self.TAG.format("box", lane), "1"):
-                    self.assertIn("reply refused", self.ui(env, "reply", lane, bad, rc=1))
-                self.assertEqual(len(self.calls()), sent, "nothing is typed anywhere on a refusal")
+                env, lane, tag = self.asker(kind)
+                self.ui(env, "reply", lane, tag)
+                self.assertEqual(self.now(lane)["got"], [tag])
+                bad = [self.TAG.format(here, "w1", "t7"), self.TAG.format(here, "w1", "w1:p1"), self.TAG.format("box", "w1", lane), "1"]
+                for text in bad + ([self.TAG.format(here, "w2", lane)] if kind == "tui" else []):
+                    self.assertIn("reply refused", self.ui(env, "reply", lane, text, rc=1))
+                self.assertEqual(self.now(lane)["got"], [tag], "nothing is typed on a refusal")
+
+    def test_a_card_that_names_its_agent(self):
+        env, lane, _ = self.asker("tui")
+        name = self.now(lane)["agent_name"]
+        self.ui(env, "reply", lane, self.TAG.format(UI.this_machine(), "w1", name))
+        self.assertEqual(len(self.now(lane)["got"]), 1)
+        self.ui(env, "reply", lane, self.TAG.format(UI.this_machine(), "w1", name + "x"), rc=1)
+
+    def test_no_answer_away_from_the_input_line(self):
+        """The agent ended and a shell is there, it waits for a permission, or Claude asks something of its own."""
+        for kind in ("tui", "app"):
+            for state in ({"agent": None, "status": None, "prog": ""}, {"status": "blocked"}, {"status": None},
+                          {"screen": "Do you trust this folder?\n\u276f 1. Yes\nEnter to confirm"}, {"screen": "starting"}):
+                with self.subTest(kind=kind, state=state):
+                    env, lane, tag = self.asker(kind)
+                    self.put(lane, **state)
+                    before = self.now(lane)
+                    self.assertIn("not sent", self.ui(env, "reply", lane, tag, rc=1))
+                    self.assertEqual(self.now(lane), before)
+
+    def test_a_card_made_in_the_app_is_delivered(self):
+        repo, env, doc = self.card("t9")
+        self.ui(env, "start", "a", "--cwd", repo, "--", "claude")
+        self.ui(env, "reply", "t9", doc["reply"])
+        self.assertEqual(self.now("t9")["got"], [doc["reply"]])
 
     def card(self, term, sid="sess-abcdefghijkl"):
         """Make a card in app terminal `term` with packet.py; (env, its reply text)."""
@@ -263,6 +581,10 @@ class Replies(Base):
             p = self.check(repo, other, doc, *extra)
             self.assertEqual(p.returncode, 1, p.stdout)
             self.assertIn("this is terminal t8", p.stderr)
+        gone = {k: v for k, v in env.items() if k != "HC_TERMINAL_ID"}            # and nowhere that is not known to be the terminal
+        for e in (gone, {**gone, **OWN["tui"]}, {**env, **OWN["tui"]}):
+            p = self.check(repo, e, doc, "--lane", f"{doc['machine']}/{doc['workspace']}/t7")
+            self.assertEqual(p.returncode, 1, p.stdout)
 
     def test_a_card_from_before_terminal_ids_is_still_answered(self):
         repo, env, doc = self.card("")          # no terminal id: the old session-<id> identity

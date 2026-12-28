@@ -453,7 +453,7 @@ seconds, and every test that needs Postgres or RabbitMQ.
   included, and returns its output and exit code. With no config it runs here.
 - `--db` and `--mq` give the run its own servers and remove them. Don't start test containers yourself.
 - **A last line `THE QUEUE FAILED` (exit 75) is no test result.** It says why; then run it again.
-- If your tool call times out, the job goes on: the same command on the same files rejoins it.
+- If your tool call times out, the job goes on: the same command on the same files, from the same machine, rejoins it.
 - Ignored files are not sent. Put the install in the command: `-- 'pnpm install && pnpm test'`.
 - Run directly what needs this machine: a local browser, an AWS login, a server running here.
 - **More room, on AWS.** When a job has waited ten minutes or the other machine is unreachable, `heavy` prints

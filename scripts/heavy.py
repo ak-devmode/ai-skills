@@ -33,7 +33,7 @@ COMMAND runs as given; a single quoted argument runs in bash. Ignored files (nod
 sent, so put the install in the command: heavy.py -- 'pnpm install && pnpm test'. Repos with submodules or
 Git LFS are refused: their files would not all arrive.
 Output is stdout and stderr together. If the caller dies the job goes on; the same command on the same
-files joins it again.
+files, from the same machine, joins it again.
 `result ID` also puts the job's --bring files into the current folder.
 Exit: the command's own code · 75 and a last line "THE QUEUE FAILED": no test result, the line says why (a command
 may exit 75 itself; the last line then says "the command exited 75") · 2 usage
@@ -848,7 +848,7 @@ def op_submit(spec, token):
         everyone = look()
         for j in everyone:
             if token in j["tokens"]:
-                return {"id": j["id"], "how": "resent"}
+                return {"id": j["id"], "how": "resent", "waited": time.time() - j["submitted"]}
         j = twin(everyone, key)
         if j:
             put(j, tokens=j["tokens"] + [token])
@@ -1221,7 +1221,8 @@ def free(host, limits):
 
 
 def sent(spec):
-    """This machine's note that a job went to AWS, so that the same command looks there first."""
+    """This machine's note that a job went to AWS, so that the same command here looks there first. From another machine, or
+    while AWS cannot be asked, the job may run a second time on the first runner: rare, and cheaper than asking AWS each time."""
     return at("vm", "sent-" + key_of({**spec, "limits": None}))
 
 
@@ -1301,13 +1302,13 @@ def cmd_run(a, conf):
     if modules and host.name:
         again(lambda: send_modules(host, modules), "sending Go modules")
     again(lambda: send(host, top, name, snap, ref), "sending files")
+    if host.ssh_file:
+        open(sent(spec), "w").close()                                  # before the job is there: this command may be killed at any time
     token = secrets.token_hex(8)
     got = again(lambda: host.op("op_submit", spec=spec, token=token), "submitting the job")
     jid = got["id"]
     say(f"job {jid} on {name_of(host)}" + (", the same job was already there: following it" if got["how"] == "joined" else ""))
-    if host.ssh_file:
-        open(sent(spec), "w").close()
-    else:
+    if not host.ssh_file:
         late = threading.Timer(max(0, ASK_AFTER - got.get("waited", 0)), nudge, (conf, host, jid))
         late.daemon = True
         late.start()

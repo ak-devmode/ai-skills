@@ -274,6 +274,15 @@ class Machine(Case):
         self.assertEqual(self.up()[0], 0)
         self.assertEqual([(s["open"], s["minutes"]) for s in self.hours()], [(False, 71), (True, RESERVE)])
 
+    def test_a_late_launch_counts_in_the_month_it_ran_in(self):
+        rec = {"starts": [{"approval": "a", "at": "2026-12-31T23:50:00+00:00", "ends": "2027-01-01T03:50:00+00:00", "minutes": RESERVE, "open": True}]}
+        self.put(self.t + "/aws.json", json.dumps({"activities": [
+            {"Description": "Terminating EC2 instance: i-1", "StartTime": "2027-01-01T01:04:00+00:00", "EndTime": "2027-01-01T01:04:59+00:00"},
+            {"Description": "Launching a new EC2 instance: i-1", "StartTime": "2027-01-01T00:05:00+00:00"}]}))
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(vm, "now", lambda: vm.when("2027-01-02T00:00:00+00:00")):
+            vm.settle({"profile": "testing", "region": "nowhere-1"}, rec)
+            self.assertEqual(vm.spent({}, rec), 60)
+
     def test_unknown_use_keeps_the_whole_reservation_and_a_start_that_never_was_costs_nothing(self):
         at = (vm.now() - datetime.timedelta(minutes=30)).isoformat()
         for activities, minutes in (([{"Description": "Launching a new EC2 instance: i-9", "StartTime": vm.now().isoformat()}], RESERVE), ([], 0)):
@@ -331,13 +340,14 @@ class Machine(Case):
         self.until(lambda: len(self.records()[0]["tokens"]) == 2)
         there = [self.start("--", self.WAIT + "echo two >> " + self.t + "/count")]
         self.there("running")
+        there[0].kill()                                                # like a tool call that timed out
         self.run_("cancel", self.records()[0]["id"])                   # the box is free again, the second job is on AWS
         there.append(self.start("--", self.WAIT + "echo two >> " + self.t + "/count"))
         self.until(lambda: len(self.records(self.t + "/aws/state")[0]["tokens"]) == 2)
         self.go()
         for p in here + there:
             p.communicate(timeout=60)
-        self.assertEqual((self.count(), len(self.records()), [p.returncode for p in there]), (1, 1, [0, 0]))
+        self.assertEqual((self.count(), len(self.records()), [p.returncode for p in there]), (1, 1, [-9, 0]))
 
     def test_a_silent_aws_machine_is_not_taken_for_an_empty_one_or_for_the_box(self):
         self.assertEqual(self.up()[0], 0)

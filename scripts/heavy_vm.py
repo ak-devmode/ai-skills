@@ -123,7 +123,9 @@ def load(conf, store):
             with open(d + "/r", encoding="utf-8") as f:
                 rec = json.load(f)
             for s in rec["starts"]:
-                when(s["at"]), when(s["ends"]), int(s["minutes"]), bool(s["open"]), str(s["approval"])
+                when(s["at"]), when(s["ends"])
+                if type(s["minutes"]) is not int or s["minutes"] < 0 or type(s["open"]) is not bool or type(s["approval"]) is not str:
+                    raise ValueError(s)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise Stop(f"cannot read the hours record ({store}/hours.json): {exc!r}") from None
         return rec, tag
@@ -166,8 +168,9 @@ def settle(conf, rec):
 
 
 def spent(conf, rec):
-    month = now().strftime("%Y-%m")
-    return sum(s["minutes"] for s in rec["starts"] if s["at"].startswith(month))
+    """This month's minutes, with the part of a start that began last month."""
+    first = now().replace(day=1, hour=0, minute=0, second=0)
+    return sum(min(s["minutes"], max(0, int((when(s["at"]) - first).total_seconds() // 60) + s["minutes"])) for s in rec["starts"])
 
 
 def usd(conf, minutes):
@@ -208,17 +211,17 @@ Host *
 
 
 def runner(conf):
-    """(Host, limits) of the machine, when it is on and ready; else None."""
+    """(Host, limits) of the machine; None when there is none. One that takes no jobs is an error that says why."""
     iid = machine(conf)
     if not iid:
         return None
     host = heavy.Host(iid, "aws", ssh_file(conf))
     try:
         if not host.op("op_ready"):
-            return None
+            raise Stop("it is on, but still being set up or already ending")
         host.op("op_hello")
     except (Unreachable, subprocess.TimeoutExpired):
-        return None
+        raise Stop("it is on, but does not answer") from None
     return host, {**{k: conf[k] for k in ("slots", "memory_mb", "total_mb", "cores")}, "isolation": conf.get("isolation", "systemd")}
 
 
@@ -259,7 +262,7 @@ def watch_once(store, region, idle_min, since):
             if os.path.exists(f"{d}/{name}"):
                 cli("s3api", "put-object", "--bucket", store, "--key", f"results/{job['id']}/{name}", "--body", f"{d}/{name}")
         open(d + "/stored", "w").close()
-    if time.time() - since > idle_min * 60:
+    if os.path.exists(heavy.at("closed")) or time.time() - since > idle_min * 60 and not any(heavy.op_close().values()):
         cli("autoscaling", "set-desired-capacity", "--auto-scaling-group-name", STACK, "--desired-capacity", "0")
     return since
 
@@ -362,10 +365,19 @@ def status(conf):
 
 
 def down(conf, at_once):
-    there = None if at_once else runner(conf)
-    live = [j for j in there[0].op("op_list") if j["state"] not in heavy.FINAL] if there else []
-    if live:
-        raise Stop(f"{len(live)} job(s) still there: {', '.join(j['id'] for j in live)}. Wait, or: heavy.py vm down --now")
+    iid, until = None if at_once else machine(conf), time.time() + 120
+    while iid:
+        try:
+            left = heavy.Host(iid, "aws", ssh_file(conf)).op("op_close")
+        except (Unreachable, subprocess.TimeoutExpired):
+            raise Stop("the machine does not answer, so its jobs are unknown. To end it anyway: heavy.py vm down --now") from None
+        if left["live"]:
+            raise Stop(f"{len(left['live'])} job(s) still there: {', '.join(left['live'])}. Wait, or: heavy.py vm down --now")
+        if not left["unsaved"]:
+            break
+        if time.time() > until:
+            raise Stop(f"not in the bucket yet: {', '.join(left['unsaved'])}. Try again, or lose them: heavy.py vm down --now")
+        time.sleep(3)
     size(conf, 0)
     until = time.time() + 600
     while group(conf)["Instances"]:
@@ -383,9 +395,12 @@ def setup(conf):
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise Stop("setup asks a person, so it only runs in a terminal")
     who = json.loads(aws(conf, "sts", "get-caller-identity", "--output", "json"))
-    names = json.loads(aws(conf, "ec2", "describe-vpcs", "--vpc-ids", conf["network"], "--query", "Vpcs[0].Tags[?Key=='Name'].Value", "--output", "json"))
+    net = ask(conf, "ec2", "describe-vpcs", "--vpc-ids", conf["network"])["Vpcs"][0]
+    names = [t["Value"] for t in net.get("Tags", []) if t["Key"] == "Name"]
+    if not all(c["CidrBlock"].startswith("10.") for c in net["CidrBlockAssociationSet"]):
+        raise Stop(f"{conf['network']} has addresses outside 10.0.0.0/8, and heavy-vm.yaml only keeps the machine away from those")
     print(f"""Account {who['Account']} (profile {conf['profile']}, {who['Arn'].split('/')[-1]}), region {conf['region']}, stack "{STACK}":
-  - a subnet of its own ({conf['range']}) in the existing network {' '.join(names or [])} ({conf['network']}):
+  - a subnet of its own ({conf['range']}) in the existing network {' '.join(names)} ({conf['network']}):
     no way in, no way to the other servers there, and out to the internet through its NAT gateway {conf['nat']}
   - a group of at most one {conf['machine']} with a {conf['disk_gb']} GB disk; it starts none now
   - a role for that machine: be reached through Session Manager, leave results, end itself
@@ -403,7 +418,7 @@ Nothing here costs money until a machine starts.""")
         "--template-file", os.path.join(os.path.dirname(os.path.abspath(__file__)), "heavy-vm.yaml"),
         "--parameter-overrides", f"Machine={conf['machine']}", f"DiskGb={conf['disk_gb']}", f"Network={conf['network']}",
         f"Nat={conf['nat']}", f"Range={conf['range']}", f"Zone={conf['zone']}", f"SshKeys={keys}", show=True)
-    print("Set up. No machine is running.")
+    print("Set up.")
 
 
 def main(argv):

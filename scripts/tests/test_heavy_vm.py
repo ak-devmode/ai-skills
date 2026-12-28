@@ -125,6 +125,13 @@ class Setup(unittest.TestCase):
         self.assertIn('SshKeys=["ssh-ed25519 AAAAkey"]', call, "the comment names a person and stays behind")
 
 
+    def test_a_network_outside_the_blocked_range_is_refused(self):
+        with open(self.t + "/aws.json", "w") as f:
+            json.dump({"cidrs": ["10.1.0.0/20", "172.31.0.0/16"]}, f)
+        code, out = self.in_terminal("yes")
+        self.assertEqual((code, [c[0] for c in self.calls()]), (1, ["sts", "ec2"]))
+        self.assertIn("outside 10.0.0.0/8", out)
+
     def test_the_networks_other_servers_are_out_of_reach(self):
         with open(os.path.join(os.path.dirname(VM), "heavy-vm.yaml")) as f:
             text = f.read()
@@ -235,8 +242,16 @@ class Machine(Case):
             self.assertEqual((got, self.aws().get("desired", 0)), (code, 1 - code), err)
             self.assertEqual("monthly cap" in err, bool(code))
 
+    def test_a_start_over_the_end_of_a_month_counts_in_both(self):
+        rec = {"starts": [{"at": "2026-12-31T23:59:00+00:00", "minutes": 260}, {"at": "2026-12-30T00:00:00+00:00", "minutes": 100}]}
+        for now, minutes in (("2027-01-02", 259), ("2026-12-31", 360), ("2027-02-01", 0)):
+            with mock.patch.object(vm, "now", lambda: vm.when(now + "T12:00:00+00:00")):
+                self.assertEqual(vm.spent({}, rec), minutes, now)
+
     def test_an_unreadable_record_starts_nothing(self):
-        for text in ("not json", "{}", '{"starts": [{"at": "2020"}]}'):
+        good = {"approval": "a", "at": "2020-01-01T00:00:00+00:00", "ends": "2020-01-01T04:00:00+00:00", "minutes": 5, "open": False}
+        bad = [json.dumps({"starts": [{**good, **b}]}) for b in ({"minutes": -1000}, {"minutes": "5"}, {"minutes": True}, {"open": 0}, {"approval": None})]
+        for text in ("not json", "{}", '{"starts": [{"at": "2020"}]}', *bad):
             self.put(self.t + "/aws.json", json.dumps({"store": {"hours.json": [text, "1"]}}))
             code, _, err = self.up()
             self.assertEqual((code, self.aws().get("desired", 0), "cannot read the hours record" in err), (1, 0, True), err)
@@ -271,6 +286,11 @@ class Machine(Case):
 
     # ---------- jobs on it
 
+    def watch(self, since=None):
+        """One look by the machine's watcher, as if it was last busy at `since`."""
+        with mock.patch.dict(os.environ, {**self.env, "HEAVY_STATE": self.t + "/aws/state"}):
+            return vm.watch_once("heavy-runner-000-nowhere-1", "nowhere-1", 30, since or time.time())
+
     def busy(self):
         """Fill the box's one slot."""
         p = self.start("--", self.WAIT + "echo box")
@@ -291,8 +311,64 @@ class Machine(Case):
         self.assertEqual((second.returncode, out), (0, "one\n"), err)
         self.assertIn("on aws", err)
         first.communicate(timeout=60)
-        code, out, err = self.run_("vm", "down")
+        ending = self.start("vm", "down")
+        time.sleep(3)
+        self.assertEqual((ending.poll(), self.aws()["desired"]), (None, 1), "the result is not in the bucket yet")
+        self.watch()
+        code, out, err = ending.wait(60), *ending.communicate()
         self.assertEqual((code, self.aws()["desired"], self.hours()[0]["open"]), (0, 0, False), err)
+
+    def there(self, *states):
+        """Wait for the AWS machine's one job to be in one of these states."""
+        return self.until(lambda: [j for j in self.records(self.t + "/aws/state") if j["state"] in states])
+
+    def test_the_same_command_finds_its_job_wherever_it_runs(self):
+        self.assertEqual(self.up()[0], 0)
+        cmd = ("--", self.WAIT + "echo run >> " + self.t + "/count")
+        here = [self.start(*cmd)]
+        self.running(0)                                                # it fills the box, and AWS has room
+        here.append(self.start(*cmd))
+        self.until(lambda: len(self.records()[0]["tokens"]) == 2)
+        there = [self.start("--", self.WAIT + "echo two >> " + self.t + "/count")]
+        self.there("running")
+        self.run_("cancel", self.records()[0]["id"])                   # the box is free again, the second job is on AWS
+        there.append(self.start("--", self.WAIT + "echo two >> " + self.t + "/count"))
+        self.until(lambda: len(self.records(self.t + "/aws/state")[0]["tokens"]) == 2)
+        self.go()
+        for p in here + there:
+            p.communicate(timeout=60)
+        self.assertEqual((self.count(), len(self.records()), [p.returncode for p in there]), (1, 1, [0, 0]))
+
+    def test_a_silent_aws_machine_is_not_taken_for_an_empty_one_or_for_the_box(self):
+        self.assertEqual(self.up()[0], 0)
+        self.put(self.t + "/aws/down", "")
+        code, _, err = self.run_("vm", "down")
+        self.assertEqual((code, self.aws()["desired"], "its jobs are unknown" in err), (1, 1, True), err)
+        first = self.busy()
+        second = self.start("--", "true")
+        self.state(1, "waiting")
+        self.go()
+        first.communicate(timeout=60)
+        out, err = second.communicate(timeout=60)
+        self.assertEqual((second.returncode, "on box" in err, "unreachable" in err), (0, True, False), err)
+        self.assertEqual(self.run_("vm", "down", "--now")[0], 0)
+
+    def test_a_machine_that_is_ending_takes_no_job(self):
+        self.put(self.box + "/down", "")
+        self.assertEqual(self.up()[0], 0)
+        self.watch(time.time() - 9999)
+        self.aws(desired=1, instances=["i-1"])                         # AWS has not removed it yet
+        code, _, err = self.run_("--", "true")
+        self.assertEqual((code, "already ending" in err, "on aws" in err), (0, True, False), err)
+
+    def test_a_broken_aws_command_does_not_stop_the_queue(self):
+        code, _, err = self.run_("--", "echo hello")
+        self.assertEqual(code, 0, err)
+        os.remove(self.t + "/bin/aws")
+        path = f"{self.t}/bin:{os.path.dirname(sys.executable)}:/usr/bin:/bin"
+        self.assertEqual(self.run_("result", self.records()[0]["id"], PATH=path)[:2], (0, "hello\n"))
+        code, out, _ = self.run_("status", PATH=path)
+        self.assertEqual((code, "box: 0 of 1" in out), (0, True), out)
 
     def test_an_unreachable_box_uses_it_and_without_it_says_what_to_ask(self):
         self.put(self.box + "/down", "")
@@ -311,27 +387,31 @@ class Machine(Case):
             self.assertTrue(err)
             err = second.stderr.readline()
         self.assertIn("$0.00 of $6 this month", err)
+        third, begun = self.start("--", "true", HEAVY_ASK_AFTER="3"), time.time()     # the same job, joined when it has waited already
+        while "minutes. To run it sooner" not in third.stderr.readline():
+            self.assertLess(time.time() - begun, 30)
         self.go()
+        third.communicate(timeout=60)
         first.communicate(timeout=60), second.communicate(timeout=60)
         self.assertEqual(self.aws().get("desired", 0), 0)
 
     def test_results_outlive_the_machine_and_idle_ends_it(self):
         self.put(self.box + "/down", "")
         self.assertEqual(self.up()[0], 0)
-        code, _, err = self.run_("--bring", "made", "--", "echo hello; echo x > made; exit 3")
+        code, _, err = self.run_("--bring", "made", "--", "echo hello; printf 'x\\r\\n\\377' > made; exit 3")
         self.assertEqual(code, 3, err)
         os.remove(self.repo + "/made")
-        with mock.patch.dict(os.environ, {**self.env, "HEAVY_STATE": self.t + "/aws/state"}):
-            since = vm.watch_once("heavy-runner-000-nowhere-1", "nowhere-1", 30, time.time())
-            self.assertEqual(self.aws()["desired"], 1, "it was busy a moment ago")
-            job, = self.records(self.t + "/aws/state")
-            self.put(f"{self.t}/aws/state/jobs/{job['id']}/job.json", json.dumps({**job, "ended": time.time() - 1900}))
-            vm.watch_once("heavy-runner-000-nowhere-1", "nowhere-1", 30, since - 1900)
+        since = self.watch()
+        self.assertEqual(self.aws()["desired"], 1, "it was busy a moment ago")
+        job, = self.records(self.t + "/aws/state")
+        self.put(f"{self.t}/aws/state/jobs/{job['id']}/job.json", json.dumps({**job, "ended": time.time() - 1900}))
+        self.watch(since - 1900)
         self.assertEqual(self.aws()["desired"], 0)
         shutil.rmtree(self.t + "/aws")
         self.aws(instances=[])
         code, out, err = self.run_("result", job["id"])
-        self.assertEqual((code, out, self.text(self.repo + "/made")), (3, "hello\n", "x\n"), err)
+        with open(self.repo + "/made", "rb") as f:
+            self.assertEqual((code, out, f.read()), (3, "hello\n", b"x\r\n\xff"), err)
         self.assertEqual(json.loads(self.run_("result", job["id"], "--json")[1])["machine"], "aws")
         self.assertEqual(self.run_("result", "00000000")[0], 75)
 
@@ -344,6 +424,12 @@ class Machine(Case):
 
 
 class Gate(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch.dict(os.environ)
+        p.start()
+        self.addCleanup(p.stop)
+        os.environ.pop("HERDR_PANE_ID", None)                          # the person running these tests may sit in a lane
+
     def ask(self, cmd, **more):
         return gate.decide({"tool_input": {"command": cmd, "timeout": 5}, "permission_mode": "auto", **more})
 
@@ -357,6 +443,13 @@ class Gate(unittest.TestCase):
     def test_lanes_and_subagents_are_refused(self):
         for more in ({"permission_mode": "bypassPermissions"}, {"permission_mode": "dontAsk"}, {"agent_id": "a"}):
             self.assertEqual(self.ask("heavy.py vm up", **more)["permissionDecision"], "deny")
+
+    def test_a_dispatched_lane_is_refused_whatever_its_mode(self):
+        import packet
+        for rec, why, verdict in (({"status": "dispatched"}, "", "deny"), ({"status": "done"}, "", "ask"), ({"kind": "driver", "status": "driver"}, "", "ask"),
+                                  (None, "", "ask"), (None, "unreadable", "deny")):
+            with mock.patch.object(packet, "latest_record", lambda *a, **k: (rec, why)), mock.patch.dict(os.environ, HERDR_PANE_ID="p1"):
+                self.assertEqual(self.ask("heavy.py vm up")["permissionDecision"], verdict, rec)
 
     def test_other_commands_pass(self):
         for cmd in ("heavy.py vm status", "heavy.py -- 'heavy.py vm up'", "echo 'heavy.py vm up'", "heavy.py vm down", "cat <<E\nheavy.py vm up\nE"):

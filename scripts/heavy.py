@@ -70,7 +70,7 @@ CONFIG = os.environ.get("HEAVY_CONFIG") or os.path.expanduser("~/Projects/dev-wo
 QUEUE_FAILED = 75
 POLL = 0.3
 FINAL = ("done", "failed", "stopped", "lost")
-ASK_AFTER = int(os.environ.get("HEAVY_ASK_AFTER", 600))     # seconds in the queue before a person is asked; tests shorten it
+ASK_AFTER = int(os.environ.get("HEAVY_ASK_AFTER") or 600)     # seconds in the queue before a person is asked; tests shorten it
 HOLDS_SLOT = ("starting", "running")
 INSTALLED = re.compile(r"(^|/)(node_modules|\.?venv|site-packages)/")   # packages may be called "credential…": not settings
 DB_VARS, MQ_VARS = ["TEST_PG_DSN"], ["TEST_RABBITMQ_URL"]      # every repo; the config adds more per repo
@@ -777,8 +777,20 @@ def op_hello():
 
 
 def op_ready():
-    """An AWS machine: whether its tools are in."""
-    return os.path.exists(at("ready"))
+    """An AWS machine: whether its tools are in and it still takes jobs."""
+    return os.path.exists(at("ready")) and not os.path.exists(at("closed"))
+
+
+def op_close():
+    """An AWS machine about to end takes no more jobs, unless one is live or a result is not in the bucket yet."""
+    op_hello()
+    with locked():
+        everyone = look()
+        live = [j["id"] for j in everyone if j["state"] not in FINAL]
+        unsaved = [j["id"] for j in everyone if j["state"] in FINAL and not os.path.exists(at("jobs", j["id"], "stored"))]
+        if not live and not unsaved:
+            open(at("closed"), "w").close()
+        return {"live": live, "unsaved": unsaved}
 
 
 def op_repo(name):
@@ -806,11 +818,25 @@ def op_modules_in(tmp, cache, files):
 IDENTITY = ("repo", "commit", "tree", "command", "cwd", "env", "db", "mq", "db_vars", "mq_vars", "private", "limits", "history", "bring", "timeout_min")
 
 
+def key_of(spec):
+    return hashlib.sha1(json.dumps([spec[k] for k in IDENTITY], sort_keys=True).encode()).hexdigest()
+
+
+def twin(everyone, key):
+    """The waiting or running job that is the same as this one, or None."""
+    return next((j for j in everyone if j["key"] == key and j["state"] not in FINAL and not os.path.exists(at("jobs", j["id"], "cancel"))), None)
+
+
+def op_has(key):
+    with locked():
+        return bool(twin(look(), key))
+
+
 def op_submit(spec, token):
     """Queue a job, or return the one this token or an identical waiting or running job already stands for."""
     files = snapshot_lib.sources(os.path.abspath(__file__))
     code_id = hashlib.sha1(json.dumps(files, sort_keys=True).encode()).hexdigest()[:12]
-    key = hashlib.sha1(json.dumps([spec[k] for k in IDENTITY], sort_keys=True).encode()).hexdigest()
+    key = key_of(spec)
     with locked():
         if not os.path.isdir(at("code", code_id)):
             tmp = at("code", f"{code_id}.{os.getpid()}")
@@ -823,11 +849,13 @@ def op_submit(spec, token):
         for j in everyone:
             if token in j["tokens"]:
                 return {"id": j["id"], "how": "resent"}
-        for j in everyone:
-            if j["key"] == key and j["state"] not in FINAL and not os.path.exists(at("jobs", j["id"], "cancel")):
-                put(j, tokens=j["tokens"] + [token])
-                git(at("repos", j["repo"] + ".git"), "update-ref", "-d", spec["ref"] + "/snap", check=False)    # the job has its own
-                return {"id": j["id"], "how": "joined"}
+        j = twin(everyone, key)
+        if j:
+            put(j, tokens=j["tokens"] + [token])
+            git(at("repos", j["repo"] + ".git"), "update-ref", "-d", spec["ref"] + "/snap", check=False)    # the job has its own
+            return {"id": j["id"], "how": "joined", "waited": time.time() - j["submitted"]}
+        if os.path.exists(at("closed")):
+            raise Stop("the AWS machine is ending; run it again")
         job = {**spec, "id": secrets.token_hex(4), "seq": max([j["seq"] for j in everyone], default=0) + 1, "key": key, "tokens": [token],
                "state": "waiting", "submitted": time.time(), "boot": boot(), "code_id": code_id}
         os.makedirs(at("jobs", job["id"]), mode=0o700)
@@ -1174,7 +1202,7 @@ def aws_runner(conf):
     import heavy_vm
     try:
         return heavy_vm.runner(heavy_vm.settings())
-    except Stop as exc:
+    except (Stop, OSError) as exc:                                     # it is extra: without it the queue goes on
         say(f"the AWS machine: {exc}")
         return None
 
@@ -1184,7 +1212,7 @@ def offer(conf, why):
         import heavy_vm
         try:
             say(f"{why}: {heavy_vm.offer(heavy_vm.settings())}")
-        except Stop as exc:
+        except (Stop, OSError) as exc:
             say(f"{why}. The AWS machine: {exc}")
 
 
@@ -1192,7 +1220,26 @@ def free(host, limits):
     return sum(j["state"] not in FINAL for j in host.op("op_list")) < limits["slots"]
 
 
-def reach(conf, here):
+def sent(spec):
+    """This machine's note that a job went to AWS, so that the same command looks there first."""
+    return at("vm", "sent-" + key_of({**spec, "limits": None}))
+
+
+def overflow(conf, host, limits, spec):
+    """The AWS machine, when it already has this job or when it has room and the queue is full; else None."""
+    known, full = os.path.exists(sent(spec)), not free(host, limits)
+    if not (known or full) or host.op("op_has", key=key_of({**spec, "limits": limits})):
+        return None
+    away = aws_runner(conf)
+    with contextlib.suppress(Unreachable, subprocess.TimeoutExpired):
+        if away and (away[0].op("op_has", key=key_of({**spec, "limits": away[1]})) or full and free(*away)):
+            return away
+        if away and known:
+            os.remove(sent(spec))
+    return None
+
+
+def reach(conf, here, spec):
     """The first runner that answers; the AWS machine, if it is on, when that one is full or silent.
     Only 'unreachable' moves on to the next; any other fault stops."""
     options = runners(conf)
@@ -1200,8 +1247,7 @@ def reach(conf, here):
         try:
             host.op("op_hello")
             queue = "aws" in conf and not here and (host.name or limits["isolation"] == "systemd")
-            away = None if not queue or free(host, limits) else aws_runner(conf)
-            return away if away and free(*away) else (host, limits)
+            return queue and overflow(conf, host, limits, spec) or (host, limits)
         except (Unreachable, subprocess.TimeoutExpired):
             away = aws_runner(conf)
             say(f"{host.name} is unreachable, using " + ("the AWS machine" if away else "this machine, one job at a time"))
@@ -1236,32 +1282,34 @@ def cmd_run(a, conf):
             raise Stop(f"--bring {b}: must be inside this folder")
     if a.bring:
         can_bring()
-    host, limits = reach(conf, a.here)
-    if host.ssh_file:                                                  # it leaves every other host as it was
-        os.environ["GIT_SSH_COMMAND"] = f"{os.environ['GIT_SSH_COMMAND']} -F {shlex.quote(host.ssh_file)}"
     base, name = repo_name(top)
     left = left_behind(top)
     if left:
         say("not sent: " + ", ".join(left[:12]) + (f" and {len(left) - 12} more" if len(left) > 12 else ""))
     snap, tree, head = snapshot(top, a.history)
     private, modules = private_modules(top)
-    if modules and host.name:
-        again(lambda: send_modules(host, modules), "sending Go modules")
     ref = f"refs/heavy/{int(time.time())}-{secrets.token_hex(6)}"
-    again(lambda: send(host, top, name, snap, ref), "sending files")
     mine = (conf.get("repo") or {}).get(base) or {}
     spec = {"repo": name, "commit": head, "tree": tree, "snap": snap, "ref": ref, "cwd": cwd, "command": a.command, "history": a.history,
             "env": {k: os.environ[k] for k in (conf.get("pass") or []) + (mine.get("pass") or []) if k in os.environ},
             "db": a.db, "mq": a.mq, "db_vars": DB_VARS + (mine.get("db") or []), "mq_vars": MQ_VARS + (mine.get("mq") or []),
-            "bring": [os.path.normpath(b) for b in a.bring], "private": private, "limits": limits, "caller": this_host(),
+            "bring": [os.path.normpath(b) for b in a.bring], "private": private, "caller": this_host(),
             "timeout_min": a.timeout or conf.get("timeout_min", 60), "folders_gb": conf.get("folders_gb", 40), "keep_days": conf.get("keep_days", 7)}
+    host, spec["limits"] = reach(conf, a.here, spec)
+    if host.ssh_file:                                                  # it leaves every other host as it was
+        os.environ["GIT_SSH_COMMAND"] = f"{os.environ['GIT_SSH_COMMAND']} -F {shlex.quote(host.ssh_file)}"
+    if modules and host.name:
+        again(lambda: send_modules(host, modules), "sending Go modules")
+    again(lambda: send(host, top, name, snap, ref), "sending files")
     token = secrets.token_hex(8)
     got = again(lambda: host.op("op_submit", spec=spec, token=token), "submitting the job")
     jid = got["id"]
     say(f"job {jid} on {name_of(host)}" + (", the same job was already there: following it" if got["how"] == "joined" else ""))
-    late = threading.Timer(ASK_AFTER, nudge, (conf, host, jid))
-    late.daemon = True
-    if not host.ssh_file:
+    if host.ssh_file:
+        open(sent(spec), "w").close()
+    else:
+        late = threading.Timer(max(0, ASK_AFTER - got.get("waited", 0)), nudge, (conf, host, jid))
+        late.daemon = True
         late.start()
     try:
         follow(host, jid)
@@ -1273,10 +1321,18 @@ def cmd_run(a, conf):
     return report(host, job)
 
 
+def everywhere(conf):
+    """Every machine that may hold a job; AWS is asked only when a caller gets that far."""
+    yield from runners(conf)
+    away = aws_runner(conf)
+    if away:
+        yield away
+
+
 def find(conf, fn, jid):
     """(host, answer) from whichever machine knows this job."""
     dark = []
-    for host, _ in (*runners(conf), *filter(None, map(aws_runner, [conf]))):
+    for host, _ in everywhere(conf):
         try:
             host.op("op_hello")
             job = host.op(fn, jid=jid)
@@ -1337,9 +1393,9 @@ def cmd_status(conf):
         import heavy_vm
         try:
             heavy_vm.status(heavy_vm.settings())
-        except Stop as exc:
+        except (Stop, OSError) as exc:
             print(f"aws: {exc}")
-    for host, limits in (*runners(conf), *filter(None, map(aws_runner, [conf]))):
+    for host, limits in everywhere(conf):
         if name_of(host) in seen:
             continue
         seen.add(name_of(host))

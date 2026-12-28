@@ -33,21 +33,21 @@ def answer(s):
     if what == "get-caller-identity":
         return {"Account": "000", "Arn": "arn:aws:iam::000:user/tester"}
     if what == "describe-vpcs":
-        return ["Shared"]
+        return {"Vpcs": [{"Tags": [{"Key": "Name", "Value": "Shared"}], "CidrBlockAssociationSet": [{"CidrBlock": c} for c in s["cidrs"]]}]}
     if what == "list-roles":
         return {"Roles": [{"RoleName": "AWSServiceRoleForAutoScaling"}]}
     if what == "get-object":
         if opt("--key") not in s["store"]:
             fail("NoSuchKey")
         text, tag = s["store"][opt("--key")]
-        with open(args[args.index("--key") + 2], "w", encoding="latin-1") as f:
+        with open(args[args.index("--key") + 2], "w", encoding="latin-1", newline="") as f:
             f.write(text)
         return {"ETag": tag}
     if what == "put-object":
         key, have = opt("--key"), s["store"].get(opt("--key"))
         if ("--if-none-match" in args and have) or (opt("--if-match") and (not have or have[1] != opt("--if-match"))):
             fail("PreconditionFailed")
-        with open(opt("--body"), encoding="latin-1") as f:
+        with open(opt("--body"), encoding="latin-1", newline="") as f:
             s["store"][key] = [f.read(), str(int(have[1]) + 1 if have else 1)]
         return {"ETag": s["store"][key][1]}
     if what == "describe-auto-scaling-groups":
@@ -75,7 +75,7 @@ with open(f"{base}/aws.lock", "w") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     with open(f"{base}/calls", "a") as f:
         f.write(json.dumps(args) + "\n")
-    state = {"store": {}, "desired": 0, "instances": [], "activities": [], "scheduled": {}, "calls": [], "fault": ""}
+    state = {"store": {}, "desired": 0, "instances": [], "activities": [], "scheduled": {}, "calls": [], "fault": "", "cidrs": ["10.1.0.0/20"]}
     if os.path.exists(f"{base}/aws.json"):
         with open(f"{base}/aws.json") as f:
             state.update(json.load(f))

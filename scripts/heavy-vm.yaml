@@ -104,7 +104,7 @@ Resources:
         ImageId: !Ref Image
         InstanceType: !Ref Machine
         IamInstanceProfile: {Arn: !GetAtt Profile.Arn}
-        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1}      # containers cannot reach the role
+        MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 1}      # a container on its own network cannot reach the role; a job can
         NetworkInterfaces: [{DeviceIndex: 0, AssociatePublicIpAddress: false, Groups: [!Ref NothingIn]}]
         BlockDeviceMappings:
           - {DeviceName: /dev/sda1, Ebs: {VolumeSize: !Ref DiskGb, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}}

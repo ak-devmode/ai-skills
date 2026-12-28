@@ -8,6 +8,7 @@ is judged by where files land and what the gate says.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -210,7 +211,7 @@ class TestDeclared(Base):
 
 
 class TestLeverText(Base):
-    """Gap, lever and lever_id are judge text: the evidence home's own TO-DO.md, and nothing public."""
+    """Gap, lever and lever_id are judge text: the project's private TO-DO.md, and nothing public."""
     LEVER = {"lever_id": "secret-tenant-probe", "check_id": "live", "gap": "SECRET-GAP https://x.internal",
              "lever": "SECRET-LEVER"}
 
@@ -218,7 +219,7 @@ class TestLeverText(Base):
         super().setUp()
         self.write_table(PRIVATE_ROWS, HOME)
         self.todo = os.path.join(self.projects, "pub", "plans", "TO-DO.md")
-        self.private = os.path.join(self.home, "TO-DO.md")
+        self.private = os.path.join(os.path.dirname(self.home), "TO-DO.md")
         with open(self.todo, "w") as fh:
             fh.write("# TO-DO\n\n- [ ] unrelated\n")
 
@@ -239,6 +240,22 @@ class TestLeverText(Base):
         self.assertEqual(read(self.private), private)
         self.assertEqual(read(self.todo), before)
         self.assertEqual(tree(os.path.join(self.projects, "pub")), files)
+
+    def test_a_second_scope_of_the_project_is_a_second_sighting(self):
+        self.verify([self.LEVER])
+        self.assertNotIn("SECOND SIGHTING", self.lc().stdout)
+        other = os.path.join(os.path.dirname(self.scope), "10-y")
+        shutil.copytree(self.scope, other, ignore=shutil.ignore_patterns("artifacts"))
+        self.scope, self.table = other, os.path.join(other, "finish-conditions.md")
+        self.write_table(PRIVATE_ROWS, os.path.join(os.path.dirname(HOME), "10-y"))
+        self.verify([self.LEVER])
+        p = self.lc()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("SECOND SIGHTING: secret-tenant-probe", p.stdout)
+        private = read(self.private)
+        self.assertEqual(private.count("**`secret-tenant-probe`**"), 1)
+        self.assertIn("Sighting: pub/9-x", private)
+        self.assertIn("Sighting: pub/10-y", private)
 
     def test_an_unwritable_todo_is_a_diagnosed_error(self):
         self.verify([self.LEVER])
@@ -270,7 +287,7 @@ class TestRealDestination(Base):
                         "outside any git repo": os.path.join(os.path.realpath(outside), "leak")}
 
     def each_target(self, name):
-        link = os.path.join(self.home, name)
+        link = os.path.join(os.path.dirname(self.home) if name == "TO-DO.md" else self.home, name)
         for why, target in self.targets.items():
             with self.subTest(name=name, why=why):
                 os.symlink(target, link)
@@ -452,7 +469,7 @@ class TestConcurrentWriters(Base):
         docs = os.path.join(self.projects, "docs")
         self.write_table(PRIVATE_ROWS, HOME)
         log, _, _ = self.verify([TestLeverText.LEVER])
-        todo = os.path.join(self.home, "TO-DO.md")
+        todo = os.path.join(os.path.dirname(self.home), "TO-DO.md")
         for path, call in ((todo, ("lever-candidates.py", "--scope", self.scope, "--todo", os.path.join(self.tmp.name, "t"))),
                            (log, ("verify-run.py", "run", "--table", self.table, "--log", log, "--owner", "9.1"))):
             with self.subTest(call=call[0]):
@@ -488,7 +505,7 @@ class TestConcurrentWriters(Base):
                 self.verify([dict(TestLeverText.LEVER, check_id="live" if evidence else "own")])
                 todo = os.path.join(self.projects, "pub", "plans", "TO-DO.md")
                 code, err = self.blocked_until_released(
-                    os.path.join(self.home, "TO-DO.md") if evidence else todo,
+                    os.path.join(os.path.dirname(self.home), "TO-DO.md") if evidence else todo,
                     ("lever-candidates.py", "--scope", self.scope, "--todo", todo))
                 self.assertEqual(code, 0, err)
 

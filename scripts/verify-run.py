@@ -623,8 +623,8 @@ def cmd_finalize(a):
 
 def cmd_log_path(a):
     # /closeout writes the other two by hand after this call, so they are refused here
-    for name in ("TO-DO.md", f"feature-map-handoff-{a.unit}.md"):
-        vl.evidence_file(a.scope, name, a.projects)
+    vl.private_todo(a.scope, a.projects)
+    vl.evidence_file(a.scope, f"feature-map-handoff-{a.unit}.md", a.projects)
     log = f"verify-{a.unit}.jsonl"
     vl.evidence_file(a.scope, log, a.projects)
     print(os.path.join(vl.evidence_dir(a.scope, a.projects), log))

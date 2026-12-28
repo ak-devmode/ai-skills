@@ -1,6 +1,6 @@
 ---
 name: closeout
-version: 1.8.3
+version: 1.8.4
 effort: high
 description: |
   Local repo self-heal after a /plan run. Consumes closeout-prep.md and leaves the
@@ -204,7 +204,7 @@ verdict lives in `finish-conditions.md` and `artifacts/verify-*.jsonl`
 
 **With a declared home, no evidence text goes into a public file** — not the scope folder, the
 public `TO-DO.md`, the index row, or a proposed commit message. The directory (`$SCOPE/artifacts` without a
-declared home) is resolved, never built by hand. `log-path` also refuses a `TO-DO.md` or handoff file there
+declared home) is resolved, never built by hand. `log-path` also refuses a private `TO-DO.md` or handoff file
 that links out of the private repo, so run it for each unit before writing; a non-zero exit is a stop:
 ```bash
 LOG=$(~/Projects/ai-skills/scripts/verify-run.py log-path --scope "$SCOPE" --unit <unit>) && HOME_DIR=$(dirname "$LOG")
@@ -234,7 +234,7 @@ answer. The verdict of record is the one that exists.
 - Each failed check goes to `TO-DO.md` under the scope's section, as
   `- [ ] verify failed: <check_id> (<unit>) — <reason from the report>`, verified
   against the trunk first like every residual (§13.0a). With a declared home the item
-  goes to `$HOME_DIR/TO-DO.md` instead, and nothing to the public one.
+  goes to the project's private `$(dirname "$HOME_DIR")/TO-DO.md` instead, and nothing to the public one.
 Exit 3 means the gate could not evaluate. Report it in the header and treat it as failed.
 
 5.6.4 **Lever candidates** — every scope, pass or fail:
@@ -244,11 +244,12 @@ $S/lever-candidates.py --scope "$SCOPE" --todo "$PLANS_DIR/TO-DO.md"
 It dedupes by `lever_id` and counts a second sighting only from a different scope, so
 re-running closeout adds nothing. Relay each `SECOND SIGHTING: … — build the lever now`
 line into the summary's Flags: that is when a lever gets scoped. With a declared home the script
-writes the items only to `$HOME_DIR/TO-DO.md` and leaves `--todo` alone; list that file as the edit.
+writes the items only to the project's private TO-DO, shared by its scopes, and leaves `--todo` alone;
+list the file it prints as `private items:` as the edit.
 
 5.6.5 **Feature-map handoff** — only when the scope's product has a feature map, i.e. a
 judge answer's `feature_map` is not `n/a`. Write
-`$HOME_DIR/feature-map-handoff-<unit>.md` from `templates/feature-map-handoff.md.template`:
+`$HOME_DIR/feature-map-handoff-<unit>.md` (the scope's own home, unlike the shared TO-DO) from `templates/feature-map-handoff.md.template`:
 the result (`clean | changed | blocked`, from the judge) and the change list (the judge's
 `unowned` findings). **Never edit the private test-suite repo from here.** The handoff is
 applied there, or by `/closeout-extended`. For a scope with no feature map, log

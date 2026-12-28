@@ -13,8 +13,8 @@ of the *same* scope adds a line but never counts: re-verifying an unfixed gap wo
 otherwise manufacture its own second sighting. The same lever_id from a **different
 scope** flips the item to BUILD NOW. The file is re-read after writing.
 
-A scope with a declared evidence home (§7.4) gets its items in `<home>/TO-DO.md` instead: gap, lever
-and lever_id are evidence text. --todo is then neither read nor written. Each read-apply-write holds
+A scope with a declared evidence home (§7.4) gets its items in the project's private TO-DO.md, beside
+its homes, instead: gap, lever and lever_id are evidence text. --todo is then neither read nor written. Each read-apply-write holds
 the file's lock, so two closeouts never drop each other's items.
 
 Usage:  lever-candidates.py --scope DIR --todo FILE [--dry-run]
@@ -156,8 +156,9 @@ def main(argv):
         return vl.EXIT_USAGE if exc.code else vl.EXIT_PASS
     try:
         cands = collect(a.scope)
-        if cands and vl.evidence_home(a.scope):
-            a.todo = vl.evidence_file(a.scope, "TO-DO.md")
+        private = vl.private_todo(a.scope) if cands else None
+        if private:
+            a.todo = private
             print(f"private items: {a.todo}")
     except (vl.ContractError, ValueError, KeyError) as exc:
         print(getattr(exc, "msg", f"  [ERROR] cannot read the scope's verdicts: {exc}"), file=sys.stderr)
@@ -167,7 +168,7 @@ def main(argv):
         return vl.EXIT_PASS
     try:
         with contextlib.nullcontext() if a.dry_run else vl.locked(a.todo):
-            if vl.evidence_home(a.scope) and vl.evidence_file(a.scope, "TO-DO.md") != a.todo:
+            if vl.private_todo(a.scope) != private:
                 raise vl.ContractError(vl.message(  # checked again: the wait for the lock can be long
                     "BLOCK", "the private TO-DO.md moved while waiting for its lock", a.todo, "another real path",
                     a.scope, "environment", "re-run", f"{vl.CONTRACT} §7.4"))

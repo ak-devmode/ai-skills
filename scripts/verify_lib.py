@@ -301,6 +301,16 @@ def evidence_file(scope, name, projects=None):
     return private_file(path, os.path.join(scope, "finish-conditions.md")) if evidence_home(scope) else path
 
 
+def private_todo(scope, projects=None):
+    """The project's private TO-DO.md (§7.4), checked by private_file, or None for a scope with no
+    declared home. It sits beside the homes, one per project, so a lever's second sighting is
+    counted across scopes."""
+    if evidence_home(scope) is None:
+        return None
+    parent = os.path.dirname(evidence_dir(scope, projects))
+    return private_file(os.path.join(parent, "TO-DO.md"), os.path.join(scope, "finish-conditions.md"))
+
+
 def refuse_public_scratch(scope, path):
     """Raise when scratch that quotes evidence (a judge prompt) would land in a repo that is not
     private, for a scope with a declared home. Outside any git repo is fine: nothing commits it."""

@@ -179,7 +179,7 @@ the ledger records one for the row's repo, `VERIFY_BASE`, which the runner expor
 static command can name the unit's range, e.g. `--range $VERIFY_BASE..HEAD`) · `cwd` (resolved) · `sha`
 (HEAD of the checkout the row ran in) · `dirty` (bool; `null` when git cannot tell) · `pin`
 (§4.3a; `null` on a judge row) · `ran_at` (the SHA the command executed against; `null` when it
-was not run) ·
+was not run) · `machine` · `job` (§4.3b) ·
 `deployed_version` (class A: what the env reported;
 else `null`) · `command` · `exit_code` (`null` if not run) · `duration_s` · `output_sha256` ·
 `output_tail` (last 40 lines, at most 4000 chars — the evidence the judge reads) · `result` ·
@@ -192,15 +192,18 @@ later SHAs). Per row, the runner takes its own unit's head for the row's repo
 (`verify_lib.unit_heads`): the end of an explicit `--range REPO=BASE..REV`, else the range
 end of the latest `review` record naming that repo in `artifacts/review-<unit>.jsonl`. A run
 with no `--owner` spans units, so heads and ledger bases are resolved per row's unit. Then:
-- the checkout's HEAD is that head → the row runs in place, dirty tree and all (§5.2's
-  pre-PR case is unchanged);
-- the checkout has moved → the row runs in a detached worktree at the head, shared by the
-  run's rows pinned there and removed after the run (a removal git refuses is a `[WARN]`
-  naming the path); `sha` is the head and `dirty` is read before each row like anywhere else;
-- no review record names the repo → the row runs in place, and `pin` says it is unpinned;
+- the row runs in a detached worktree at the head, never in the checkout (scope 12.4: a checkout
+  at the head once ran with its uncommitted edits, so a row could pass on code nobody committed).
+  Each row gets its own, so no row sees what another left, ignored files included; it is removed as the
+  row ends (a removal git refuses is a `[WARN]` naming the path). `sha` is the head and `dirty` is read
+  before the row;
+- a class A row runs in place when the checkout is at the head and has no uncommitted change: it
+  checks a product env and may need ignored files such as logins. Otherwise it gets the worktree too;
+- no review record names the repo → the same, at the checkout's HEAD, and `pin` says it is unpinned;
 - a lane's review (§6.6) names the repo and no `--range` does → nothing runs (exit 3): a lane's head
   holds that lane only, and the phase's own review may predate it. `judge.py prepare` refuses a
   judge-only repo the same way;
+- a `dir` that leads out of the repo → the row is not run: `inconclusive`;
 - a head is named but the clone lacks it (the runner never fetches), or the worktree cannot
   be made → the row is not run: `inconclusive`, never evidence from other code.
 
@@ -218,17 +221,33 @@ link back into its later source (`.bin`, workspace packages, editable installs).
 that needs them: the nearest directory from the row's `cwd` up to the worktree root whose
 lockfile the head tracks and whose checkout has that dep dir installed — every dep kind found
 there, node and Python side by side — with the row's env (`NODE_ENV` and the like decide what
-installs); once per directory, kind and env per run. `pnpm-lock.yaml` → `pnpm install --frozen-lockfile --prefer-offline`, `package-lock.json` /
+installs), for each such row. `pnpm-lock.yaml` → `pnpm install --frozen-lockfile --prefer-offline`, `package-lock.json` /
 `npm-shrinkwrap.json` → `npm ci --prefer-offline`, `uv.lock` → `uv sync --frozen`. pnpm and uv
 clone from their store (wellmed-fe: 6 s, ~0 MB of new disk); npm ci copies, removed with the
 worktree. A failed install, or a lockfile with no installer here (`yarn.lock`, `bun.lock`,
-`poetry.lock`), leaves the rows under it unrun: `inconclusive`, with the reason. `pin.installed`
-lists what ran. Go needs nothing: its module and build caches are global.
+`poetry.lock`), leaves the row unrun: `inconclusive`, with the reason. `pin.installed`
+lists what ran here (a queued row's installs are in its job's log). Go needs nothing: its module and build caches are global.
 
-A pinned worktree is gone after the run: a row whose evidence is a file it writes must write it
-outside the repo. Every failed row's §10 `next` line is this run's own invocation — its table,
+A pinned worktree is gone after its row: a row whose evidence is a file it writes must write it
+outside the repo, and needs `VERIFY_HERE=1` if it is long: a queued row brings back its output only (§4.3b).
+Every failed row's §10 `next` line is this run's own invocation — its table,
 log, `--owner` filter and `--range`s — with the row's repo's range ending at its pin, so a retry
 rebuilds env, pipefail, deps and worktree, and runs the same code.
+
+4.3b **Long rows go through the queue** (scope 12.4). A class B row whose `timeout` is more than the
+default 120 s runs through `heavy.py --history` from that worktree, on whichever machine the queue
+picks: Linux is the result that counts. Everything else runs here: a shorter row is not worth a slot;
+a command or env naming what only this machine has (`~/`, `$HOME`, `/Users/`, `/home/`, `localhost`,
+`127.0.0.1`, `aws`, `ssh`, `gh`, `herdr`, `playwright`, `e2e`: browsers are installed per version) stays; so does a row with `VERIFY_HERE=1` in its `env`,
+for a need the command does not show, or a file it leaves as evidence. No heavy config on this machine: every row runs here.
+- `machine` names where a row ran (`null`, like `ran_at`, if it never started), `job` the queue's id
+  for it (`null` here). The job prints a line of the run's own right before the check: without it the check never
+  started, whatever stopped the job, and with it the evidence is what follows. The commit the job ran must be the row's head, or the row is `inconclusive`.
+- The job first removes what an earlier job left in the runner's own folder, ignored files too (Alex 2026-12-28).
+- The deps §4.3a would install are installed inside the job; its limit is the row's `timeout` plus
+  900 s when there are any, rounded up to a minute. Time in the queue does not count.
+- The job's own record decides, not `heavy.py`'s exit code. A job that did not finish (queue failure,
+  cancelled, time limit) is `inconclusive` with the reason, never a pass or a fail.
 
 4.4 **`judged`** — one record per check the judge assessed: `check_id` · `judge` (§4.6) ·
 `verdict` (`pass | fail | inconclusive`) · `rung_reached` · `reason`.
@@ -315,9 +334,9 @@ toward the same cap. The cap stops the loop; it never changes a verdict.
   repo's SHA recorded by `ledger-init.sh` in the phase block at phase start. A `sha` after
   `base` that landed (§5.2.2) counts as inside: the lane it was taken on was squash-merged.
 
-**Uncommitted work is accepted, deliberately** (Alex, 2026-09-26). Verification runs
-pre-PR, on the working tree the author is about to commit — so evidence with `dirty: true`
-passes. The flag stays on the record so a reader can see it; it is not a block.
+**Uncommitted work is never tested** (scope 12.4; it replaces "accepted, deliberately", Alex
+2026-09-26): rows run on the committed head (§4.3a), so commit before `/verify`. `dirty: true` on a
+record is from before that, or from a class A row's checkout edited during the run; it is not a block.
 
 5.2.1 **Per unit, the gate also blocks when** a repo with a recorded base has commits in
 `base..HEAD` but no `review` record (§6.0) names that repo and covers the unit's first

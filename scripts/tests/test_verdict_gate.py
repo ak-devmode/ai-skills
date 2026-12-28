@@ -123,11 +123,12 @@ class TestGate(Fixture):
         self.assertIn("under the required rung", doc["report"][0])
 
     def test_fail_then_fixed_clears(self):
-        self.set_table([row("flag", "test -f ok.flag")])
+        flag = os.path.join(self.tmp.name, "ok.flag")                  # outside the repo: a row never sees uncommitted files
+        self.set_table([row("flag", f"test -f {flag}")])
         self.ledger()
         self.verify()
         self.assertEqual(self.gate("--blocking").returncode, 1)
-        open(os.path.join(self.svc, "ok.flag"), "w").close()
+        open(flag, "w").close()
         self.verify()
         self.assertEqual(self.gate("--blocking").returncode, 0)
 

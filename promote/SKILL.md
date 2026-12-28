@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.7.3
+version: 0.7.4
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -263,7 +263,7 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 | `push … hung` | Unlock the 1Password SSH agent, then resume |
 | `gh is logged in as …` | `gh auth switch -u <account>`, then resume |
 | `deploy not proven: … rollback` | The host did not take the merge; check CD and the host before resuming |
-| `intent … changed` | The scopes' PRs changed since the plan; re-plan and confirm again |
+| `intent … changed` | The scopes' PRs, repos or migrations changed after this run was launched, so `resume` STOPs again every time. Plan again (§3.1), relay what changed, then start the new `run` line the STOP prints, launched as §3.3 says (`--to main` is Alex's to type). It skips PRs already on the level; the old run's open `ship/<old run>/…` PR, if any, is superseded: name it to Alex |
 
 Never break a lock, edit a branch, or re-run with different flags to get past a STOP without
 Alex saying so.

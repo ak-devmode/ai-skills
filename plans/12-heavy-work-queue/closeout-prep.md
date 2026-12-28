@@ -242,3 +242,23 @@ Resumed/restarted phases append a SECOND block:
 - §2 config: dev-workbench config/heavy/heavy.toml (`edead9d`)
 - §6: CLAUDE.md, scope.md, artifacts/design.md, 12.4 plan
 - §11: Repo Graph check read "diverged" for unrelated uncommitted files only.
+
+---
+
+## Phase 4: /verify through the queue (started 2026-12-28T06:27:58Z)
+
+- base: 12.4 ai-skills 97607a9efa8d462f7d7f4171ad4dabacbd2fd48c
+- §2 (2026-12-28, 12.4) ai-skills code: scripts/verify-run.py; test: scripts/tests/{test_verify_run,test_verdict_gate,_helpers}.py; doc: templates/verify-contracts.md, verify/SKILL.md, .env.example
+- §2 (2026-12-28, 12.3, unplanned) dev-workbench config: config/claude-code/settings.json (gstack's destructive-guard hook removed, `cafb299`; not reviewed)
+- §6 (2026-12-28, 12.4): scope.md, artifacts/design.md, sibling plans 12.1 to 12.3, templates/verify-contracts.md
+- §11 (2026-12-28, 12.4): Repo Graph check said DRIFT for this scope's own notes and dev-workbench commits; went on. A class A row that needs ignored files now fails in a checkout with uncommitted changes
+
+### 2026-12-28, Phase 4 review and verify
+- §2 Files Changed: as listed at the start of this phase; nothing new. Merged as ai-skills #74.
+- §7 Docs Likely Affected: the team must hear that `/verify` now tests commits only (commit first).
+- §9 Deferred: IRIS `services/spine/internal/phi/phi_test.go` flaky test (owner: IRIS); backbone eticket label tests, unchecked on develop (owner: WellMed).
+- §11 Risk Flags: three rounds found gaps in worktree sharing before it was removed; one worktree per row costs an install per row in repos with deps.
+
+### 2026-12-28, Phase 2 measuring
+- §2 Files Changed: dev-workbench · doc · config/claude-code/CLAUDE.md (`2246f6b`): the `heavy` rule for every session
+- §2 Files Changed: ai-skills · doc · plans/12-heavy-work-queue/artifacts/heavy-week-1.md

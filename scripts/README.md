@@ -360,7 +360,7 @@ ship.py unlock  --config ship.toml --force [REPO | REPO/LEVEL ...]
 ```
 
 Output is one line per step — `<env> <repo> #<pr> <step> ok|fail|n/a` — then `DONE <run>`
-or `STOP <run>: <reason> — then: ship.py resume <run>`. `plan` prefixes its lines `plan `.
+or `STOP <run>: <reason> — then: ship.py resume <run>` (a changed intent names a new `ship.py run …` instead). `plan` prefixes its lines `plan `.
 A run locks per repo and level (`refs/ship/locks/<level>`), only while it writes that level: its merge there, the
 deploy proof, a heal into it. A level another live run holds is queued for: `<env> <repo> wait <run>` prints once, the take is retried
 with backoff while the run's other repos go on, and it STOPs after `lock_wait_minutes` or when the holder's lock is expired. A STOP, a

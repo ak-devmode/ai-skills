@@ -25,6 +25,9 @@ REPO = os.path.dirname(SCRIPTS)
 for _k in [k for k in os.environ if k == "DECISION_QUEUE_URL" or k.startswith("HERDR_") or k == "PACKET_OUTBOX"]:
     del os.environ[_k]
 
+# Nor a real queue: a test that wants one brings its own config (_heavy.py).
+os.environ["HEAVY_CONFIG"] = os.path.join(os.sep, "nonexistent", "heavy.toml")
+
 # Nor the user's lock directory: verify_lib.locked keeps its files there for good.
 _locks = tempfile.TemporaryDirectory()
 os.environ["VERIFY_LOCK_DIR"] = _locks.name

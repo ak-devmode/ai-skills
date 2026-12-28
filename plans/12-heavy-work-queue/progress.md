@@ -10,8 +10,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 12 | 🔄 In progress (2026-12-25) — 12.1 done, 12.2 merged and in use | `12-heavy-work-queue/` | Adds one command, `heavy`, that runs any big test or build on homelab2026 with the caller's exact files and returns its output and exit code, so the MBA stops slowing down when several agents work at once. Each run gets its own throwaway Postgres and RabbitMQ. When Alex asks, or homelab is full or unreachable, an AWS machine starts after a yes, deletes itself when idle, and stays under a monthly cap kept in private config. `/verify` then runs its checks through the same queue. It starts by fixing the `verdict-gate.py` memory growth that once starved homelab. | Alex |
 | 12.1 | ✅ Done (2026-12-25) — growth already fixed by #34/#35; evidence and regression test added | `12-heavy-work-queue/` | Phase 1 — verdict-gate.py stops eating memory: cause, bound and a regression test. | Alex |
 | 12.2 | 🔄 In progress (2026-12-26) — merged and in use since 2026-12-27; measure about 2026-12-31, then /verify | `12-heavy-work-queue/` | Phase 2 — heavy on homelab: queue, limits, reattach, own database per run, MBA fallback; sessions told to use it, then measured. | Alex |
-| 12.3 | 🔄 In progress (2026-12-27) — setup written, waiting for Alex to run it | `12-heavy-work-queue/` | Phase 3 — AWS on demand: ask first, delete when idle, monthly cap, settings in private config. | Alex |
-| 12.4 | 📝 Draft (2026-12-25) | `12-heavy-work-queue/` | Phase 4 — /verify through the queue, always on a clean copy of the reviewed commit. | Alex |
+| 12.3 | ✅ Done (2026-12-28) — merged and live; Alex accepted that a machine frozen within seconds of a job's end loses that result ⚠ verify advisory: 1 blocked — see artifacts/verify-12.3-report.md | `12-heavy-work-queue/` | Phase 3 — AWS on demand: ask first, delete when idle, monthly cap, settings in private config. | Alex |
+| 12.4 | ✅ Done (2026-12-28) — merged (#74); /verify tests a clean copy, long checks go through heavy | `12-heavy-work-queue/` | Phase 4 — /verify through the queue, always on a clean copy of the reviewed commit. | Alex |
 <!-- plans-index:end -->
 
 ## Operating Contract (pinned — survives compaction; re-read on every resume)
@@ -28,8 +28,8 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
-**Last action:** 12.2 Tasks 2.1 to 2.6 and 2.R done; `heavy` merged and in use since 2026-12-27
-**Next action:** 12.3: Alex's word on the one open check, then the merges. After 12.3 comes 12.4, then 12.2's measuring (Task 2.7) and 2.V
+**Last action:** 12.4 done and merged 2026-12-28 (#74): /verify tests a clean copy and uses `heavy` for long checks
+**Next action:** `/verify 12.2`, then closeout
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
@@ -81,7 +81,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 12.1 | 12.1-heavy-work-queue-PLAN.md | Phase 1 — `verdict-gate.py` memory | Done | verify PASS 2026-12-25; merged in PR #58 |
 | 12.2 | 12.2-heavy-work-queue-PLAN.md | Phase 2 — `heavy` on homelab | In progress | |
 | 12.3 | 12.3-heavy-work-queue-PLAN.md | Phase 3 — AWS on demand | Draft | |
-| 12.4 | 12.4-heavy-work-queue-PLAN.md | Phase 4 — `/verify` through the queue | Draft | |
+| 12.4 | 12.4-heavy-work-queue-PLAN.md | Phase 4 — `/verify` through the queue | Done | #74 |
 
 ---
 
@@ -98,6 +98,9 @@ separator before the first row (`/promote` refuses a block missing a ladder leve
 | ai-skills | #58 | 12.1 | test: [verdict-gate] memory and time ceilings on a large scope | - | - | - |
 | ai-skills | #60 | 12.2 | feature: [scope 12.2] heavy: big tests and builds run on homelab through one queue | - | - | - |
 | dev-workbench | #12 | 12.2 | feature: heavy: homelab's slots and limits | - | - | - |
+| ai-skills | #73 | 12.3 | feature: heavy can use one AWS machine on demand | - | - | - |
+| dev-workbench | #19 | 12.3 | feature: settings and approval hook for heavy's AWS machine | - | - | - |
+| ai-skills | #74 | 12.4 | feature: /verify tests a clean copy of the commit, and sends long checks through heavy | - | - | - |
 <!-- ship:prblock:end -->
 
 ---
@@ -167,10 +170,8 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 ## Plan 12.2: heavy on homelab, MBA as fallback
 
 ### Resume Context (Plan 12.2)
-**Last action:** Tasks 2.1 to 2.6 and 2.R done; both branches merged 2026-12-27 (ai-skills #60, dev-workbench #12)
-**Next action:** Task 2.7 about 2026-12-31 (what still ran on the Mac, waits, failures, how often used), then 2.V (`/verify 12.2`, no run used yet).
-  Jobs sent through `heavy`: homelab `~/.cache/heavy/log.jsonl` (skip the trial jobs from before the merge: `at` earlier than 2026-12-27T03:00Z). Work still run on the Mac: Bash calls in `~/.claude/projects/*/*.jsonl` since
-  2026-12-27. Compare with scope.md §1.2. Before 2.V, check that lanes a1, a2, a4 and a6 of wellmed-fe on homelab have the one-worker lint
+**Last action:** Tasks 2.1 to 2.7 and 2.R done; the global CLAUDE.md now tells every session about `heavy` (2026-12-28)
+**Next action:** `/verify 12.2`, ranges ai-skills 11459e8..baa3591 and dev-workbench 30b8aad..b22fd3e; then mark Done and closeout
 **Open blockers:** none
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-work-queue (code) · ~/Projects/dev-workbench.worktrees/heavy-config (config, branch `feature/12-heavy-config`); both clean and merged,
   kept for fixes the measuring turns up
@@ -292,12 +293,25 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 ---
 
+### Session: 2026-12-28
+
+#### Task 2.7: Use it and measure ⏸️ WAITING_HUMAN (Alex reads the result)
+- 30 hours of use instead of several days, by Alex's choice to finish the scope now. Result: artifacts/heavy-week-1.md.
+- 128 jobs, none failed by the queue. Most heavy work still runs directly: 7.3 h on the Mac, 5.0 h on homelab2026, all but 0.1 h of it in sessions never told about `heavy`.
+- wellmed-fe lanes a1, a2, a4, a6 on homelab2026 still lint with several workers; `develop` has the one-worker setting (#592), so they get it when they update. Not touched.
+
+#### Task 2.7: Use it and measure ✅ DONE
+- Alex read the result and approved the fix (2026-12-28): one short `heavy` section in the global CLAUDE.md, so sessions outside the planning skills know it too.
+- **Files modified:** dev-workbench config/claude-code/CLAUDE.md (`2246f6b`, on `main`; live on the Mac and homelab2026). 8 lines that restate `/plan` §6.3.1; not sent through `/review`.
+- Alex: AWS is the fallback when the others are queued. The section says so, and that starting it needs a yes. Once it is on, jobs that find the queue full go there by themselves.
+- Not measured: whether use rises after this.
+
 ## Plan 12.3: AWS on demand
 
 ### Resume Context (Plan 12.3)
-**Last action:** 3.R done (round 3, outcomes accepted by Alex); 3.V run 2: six of seven pass (2026-12-28)
-**Next action:** Alex: accept the open one (a result is lost if the machine freezes within ten seconds of the job's end) and merge? Then PRs, ai-skills first
-**Open blockers:** that answer; starting a machine needs Alex's yes each time
+**Last action:** Plan complete — 7/7 tasks done; merged 2026-12-28 (ai-skills #73, dev-workbench #19)
+**Next action:** none here. For the closeout: the new subnet and rules go into pmg-docs `infrastructure/pbmc-vpc-system-map.md`
+**Open blockers:** none; starting a machine needs Alex's yes each time
 **Worktrees:** ~/.herdr/worktrees/ai-skills/feature-12-heavy-aws (code) · ~/Projects/dev-workbench.worktrees/heavy-aws (settings), both on
   `feature/12-heavy-aws`
 
@@ -380,6 +394,87 @@ Failed checks compared one by one, the commit before #34 (`af8a40a^`) against cu
 
 #### Task 3.V: Verify 🟡 run 2 of 2
 - Six of seven pass. Open: `p3-scope-deliverables`, the ten seconds between a job's end and its upload. `artifacts/verify-12.3-report.md`
+- ✅ DONE 2026-12-28: Alex accepted that risk ("yes i accept that risk go ahead with all") and both PRs were merged.
+- The hook was tried in a live session after the merge: Claude Code asked, Alex approved once, and the one-use yes reached the command (empty config, so nothing could start).
+- Both machines run the merged version.
 
 ### Task Detail
 - **3.2** uses the configured machine type, not a small one: the group has one launch setting, and changing it would need Alex twice.
+
+## Plan 12.4: /verify through the queue
+
+### Resume Context (Plan 12.4)
+**Last action:** Task 4.1 done on `feature/12-heavy-verify` (2026-12-28)
+**Next action:** Plan complete — all tasks done
+**Open blockers:** none
+**Key files changed:** scripts/verify-run.py, templates/verify-contracts.md, verify/SKILL.md
+
+### Session: 2026-12-28
+
+#### Phase 0 ✅ DONE
+- Ready (pushed by its author). Worktree `~/.herdr/worktrees/ai-skills/feature-12-heavy-verify`, base `97607a9`.
+- Repo Graph check said DRIFT: ai-skills only for this scope's own unpublished notes; dev-workbench advanced on `main`. Went on.
+
+#### Task 4.1: /verify through heavy ✅ DONE
+- Every row runs in a detached worktree at the reviewed head. Only a class A row in a clean checkout at that head runs in place.
+- Long class B rows go through `heavy.py --history`; the job's record decides; a job that did not finish is `inconclusive`. `machine` and `job` are recorded.
+- **Files modified:** ai-skills/scripts/verify-run.py, scripts/tests/{test_verify_run,test_verdict_gate,_helpers}.py, templates/verify-contracts.md, verify/SKILL.md, .env.example
+- Tests on homelab: verify_run 47 pass (11 s, against over 80 s on the busy Mac), verdict_gate 85, judge 26, evidence_home 33, review 70, lever_candidates 7, verify_fixtures 10 (2 skipped).
+
+#### Task 4.R: Review 🟡 IN PROGRESS
+- Round 1: 8 findings, 7 fixed. Open: 12.4-r1-01. Its fix (the job empties its folder first) was in a call that auto mode denied, so it waits for Alex.
+
+#### Task 4.2: Compare with local ✅ DONE (table below)
+- 211.9, 22.2 and 226.2, each here and through the queue. So far on homelab: 22.2's browser tests fail for a missing browser version (such rows now stay here); 211.9's backbone suite fails in two eticket tests.
+
+- Alex, 2026-12-28: yes to the job emptying its own folder first (12.4-r1-01, `a78b954`). Its test fails without it. The other seven: `54085c1`.
+- Round 2: SHIP, one should-fix (12.4-r2-01), on a line that a round 1 fix changed, so it stops for Alex.
+- 4.2 so far: 226.2 and 213.2 were refused (class A rows, scratch log), so 153.2 stands in: same verdicts, lint 113 s here and 15 s on homelab.
+  211.9: same, except the backbone suite: over its 900 s here, 363 s on homelab, where two eticket tests fail; they fail here too, same output, run alone at that commit.
+
+| Unit, check | Here (Mac, load 30 to 50) | Through the queue (homelab2026) | |
+|---|---|---|---|
+| 211.9 consultation | pass, 108 s | pass, 32 s | same |
+| 211.9 radiology | pass, 77 s | pass, 8 s | same |
+| 211.9 backbone | inconclusive, over its 900 s | fail, 363 s: two eticket tests | explained: both fail here too, run alone |
+| 22.2 migration | pass, 300 s | pass, 73 s | same |
+| 22.2 spine | pass, 159 s | pass, 27 s | same |
+| 22.2 suites | pass, 351 s | pass, 230 s | same |
+| 22.2 web | fail, 90 s: one unit test over its 5 s limit | fail, 54 s: no such browser version | same verdict, different causes; browser rows now stay here |
+| 153.2 lint | pass, 113 s | pass, 15 s | same |
+
+Quick rows ran here both times, with the same verdicts. 211.9 and 22.2 ran on `68b0135`, before the review fixes; 153.2 on `a78b954`.
+
+- Verify run 1 (`12.4-20261228T073041-70bc`): 3 of 6 rows failed: rows here shared a changed worktree; r2-01's rejection (Alex had accepted it) judged wrong; 211.9's backbone differed. The first two fixed in `291ccd5`; the third is being rerun both ways.
+- Round 3: SHIP AFTER BLOCKING. r3-01: the reuse check misses ignored files, so a row here can still see an earlier one's build output. r3-02: an install that times out in the queue is still recorded as a started check.
+- Proposed reframe, not built: a new worktree for every row (deletes the sharing and its check), and a marker the job prints right before the check, from which machine and ran_at come (deletes the install messages it matches now).
+
+- Alex, 2026-12-28: yes to the reframe, a fourth round, and merging into `main` only if that review and the final check both pass. Built in `66e693e`; its test fails on the old code.
+- Second comparison (`291ccd5`): all rows the same except 22.2's suites, pass here and fail on homelab: IRIS's `TestPHITypesRedactInLogs` looks for "1980" in the whole log line and the time read 53.02919806. A flaky IRIS test, still on its `main`; not touched.
+
+- Round 4 (a new lineage, `291ccd5..66e693e`): SHIP, no findings.
+- Third comparison, all three units on the final code `66e693e` (seconds here / on homelab):
+
+| Unit, check | Here | Through the queue | |
+|---|---|---|---|
+| 211.9 consultation | pass, 13 | pass, 2 | same |
+| 211.9 radiology | pass, 8 | pass, 3 | same |
+| 211.9 backbone | fail, 374 | fail, 276 | same: the two eticket tests |
+| 22.2 migration | pass, 104 | pass, 67 | same |
+| 22.2 spine | pass, 17 | pass, 15 | same |
+| 22.2 suites | fail, 125 | pass, 162 | the flaky IRIS test again, here this time: "1980" in the time 04.19809 |
+| 22.2 web | pass, 88 | pass, 123 (stays here) | same |
+| 153.2 lint | pass, 33 | pass, 16 | same |
+
+- An extra queue run of 22.2 on `291ccd5`, overlapping this comparison: suites pass on homelab; web fail here, ten unit tests over their 5 s limit under load.
+
+- 22.2 once more on `66e693e`, both ways, nothing else of mine running: all six rows the same, all pass (suites 153 s here, 161 s on homelab).
+- So on the final code each of the three units (211.9, 22.2, 153.2) has a pair of runs with every verdict the same. Every row of every comparison run, the flaky ones too: `artifacts/compare-12.4.jsonl` (`cmp` = first, `cmp2` = second, `cmp3` = final code; `queue` and `local` name the side).
+
+- Verify run 2 (`12.4-20261228T084111-f44c`, codex): PASS, no blocks. Alex's yes covered the merge once both the review and this passed: #74 merged as `0f8ce96`; the Mac and homelab2026 both pulled it.
+- Files: `scripts/verify-run.py`, `scripts/tests/{_helpers,test_verify_run,test_verdict_gate}.py`, `templates/verify-contracts.md`, `verify/SKILL.md`, `.env.example`.
+- Not ours, not touched: IRIS's `TestPHITypesRedactInLogs` fails by chance (its birth year in the log's time); backbone's two eticket label tests fail at `df9a694b`, current develop not checked.
+
+### Task Detail
+- **4.1** "Rows" means rows with a time limit over the default 120 s. A quick check gains nothing from a slot and could wait behind long jobs.
+- **4.1** A row that needs this Mac is recognised by its text (`~/`, `localhost`, `aws`, …) or says `VERIFY_HERE=1`.

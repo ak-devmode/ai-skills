@@ -47,6 +47,18 @@ def _git_lines(path, *args):
 WORKTREE_KEY = re.compile(r"\.worktrees/.+$")
 
 
+# The columns that do not change what a check runs or what a pass means: the row's name, the
+# artifact it leaves behind, and `unreachable_ok`, which the gate reads from the current row.
+NOT_INPUTS = ("check_id", "evidence", "unreachable_ok")
+
+
+def row_inputs(row):
+    """A parsed row's inputs, as `verify-run.py` records them and `verdict-gate.py` compares them
+    (§4.3, §5.2). Every column counts unless NOT_INPUTS names it, so a new one is compared from
+    the start. The owner counts as its unit: that picks VERIFY_UNIT, the base and the head."""
+    return {c: row[c].split("/")[0] if c == "owner" else row[c] for c in COLUMNS if c not in NOT_INPUTS}
+
+
 def canonical_key(key, projects=None):
     """A logged repo key as its primary checkout's key, so one repo's records count together
     however a review reached it (review adhoc-06). A live path resolves through git (its common

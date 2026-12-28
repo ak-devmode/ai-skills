@@ -479,18 +479,27 @@ def review_presence_blocks(review_log, base, projects, scope=None, unit=None, ch
 
 
 def row_unchanged(row, pend):
-    """The table row is still the one the run checked: same deliverable, check, class, rung,
-    repo and dir as the run's pending record. A runner-decided judge row is recorded as
-    `auto: …` and counts as `judge`. No record to compare is never unchanged."""
+    """The table row is still the one the run checked: every input (`vl.row_inputs`) is what the
+    run recorded. No record to compare is never unchanged. A record from before the runner kept
+    them is compared field by field; its timeout, never written down, counts as met when the
+    check finished inside today's limit."""
     if not pend:
         return False
-    ran = pend.get("command") or ""
-    if ran.startswith(vl.AUTO_PREFIX):
-        ran = "judge"
-    return (pend.get("deliverable"), ran, pend.get("class"), pend.get("rung_required"),
-            pend.get("dir")) == (row["deliverable"], row["check"], row["class"], row["rung"],
-                                 row["dir"]) and vl.canonical_key(pend.get("repo") or "", None) \
-        == vl.canonical_key(row["repo"], None)
+    now, ran = vl.row_inputs(row), pend.get("row")
+    if ran is None:
+        env, cmd = dict(pend.get("env") or {}), pend.get("command") or ""
+        unit = env.pop("VERIFY_UNIT", None)
+        if "VERIFY_BASE" not in now["env"]:
+            env.pop("VERIFY_BASE", None)  # the runner's, from the ledger or --range
+        # the runner's own unit replaces one the row declares, so neither side carries it
+        now["env"] = {k: v for k, v in now["env"].items() if k != "VERIFY_UNIT"}
+        took = pend.get("duration_s")
+        ran = {"deliverable": pend.get("deliverable"), "owner": unit, "class": pend.get("class"),
+               "check": "judge" if cmd.startswith(vl.AUTO_PREFIX) else cmd, "repo": pend.get("repo"),
+               "dir": pend.get("dir"), "env": env, "rung": pend.get("rung_required"),
+               "timeout": now["timeout"] if took is not None and took <= now["timeout"] else None}
+    same = [dict(x, repo=vl.canonical_key(x.get("repo") or "", None)) for x in (now, ran)]
+    return same[0] == same[1]
 
 
 def evidence_line(pend):

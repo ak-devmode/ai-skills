@@ -172,7 +172,8 @@ finalization is a single append — a run is final entirely or not at all.
 4.3 **`pending`** — one record per check the runner touched:
 `check_id` · `deliverable` · `class` · `rung_required` · `rung_reached` (4 for a class-B
 command, 5 for a class-A command, 0 when not executed) · `table_rev` · `unreachable_ok` (the
-row's, as a bool) · `repo` · `dir` ·
+row's, as a bool) · `row` (the table row's inputs as declared — every column but `check_id`,
+`evidence` and `unreachable_ok`, with the owner as its unit; `verify_lib.row_inputs`) · `repo` · `dir` ·
 `env` (the row's overlay only — never the caller's environment — plus `VERIFY_UNIT` and, when
 the ledger records one for the row's repo, `VERIFY_BASE`, which the runner exports so a
 static command can name the unit's range, e.g. `--range $VERIFY_BASE..HEAD`) · `cwd` (resolved) · `sha`
@@ -305,8 +306,11 @@ toward the same cap. The cap stops the loop; it never changes a verdict.
 - the result is `fail` or `inconclusive`;
 - the result is `verified-unreachable` and the row's `unreachable_ok` is `no`;
 - `rung_reached` < the row's `rung`;
-- the verdict's `table_rev` differs from the table's current `Revision` (re-run after a
-  table change);
+- the verdict's `table_rev` differs from the table's current `Revision` and the change touched
+  this row: any input in the record's `row` (§4.3) differs from the table's. A record from before
+  `row` existed is compared by its own fields, and its timeout counts as unchanged only when the
+  check finished inside the current one. A bump for other rows expires nothing. The base is the
+  ledger's, not the row's: the range check below reads it;
 - the verdict's `sha` for that repo is outside the unit's range `base..HEAD` — `base` is the
   repo's SHA recorded by `ledger-init.sh` in the phase block at phase start. A `sha` after
   `base` that landed (§5.2.2) counts as inside: the lane it was taken on was squash-merged.

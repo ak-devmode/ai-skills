@@ -249,6 +249,61 @@ class TestGate(Fixture):
         self.assertEqual(code, 1)
         self.assertIn("predates the current finish table", doc["report"][0])
 
+    # a changed cell that changes what the check runs, one per input (13.0-r1-01)
+    CHANGED = {"env": ("- | -", "MODE=strict | -"), "timeout": ("- | -", "- | 30"),
+               "check": ("`true`", "`true && true`"), "dir": ("svc | .", "svc | sub"),
+               "repo": ("| svc |", "| other |"), "class": ("| B |", "| A |"),
+               "deliverable": ("| d |", "| d2 |"), "rung": ("| 4 |", "| 3 |")}
+
+    def as_legacy(self):
+        """Strip the row's recorded inputs: a log written before the runner recorded them."""
+        with open(self.log) as fh:
+            recs = [json.loads(x) for x in fh]
+        for r in recs:
+            r.pop("row", None)
+        with open(self.log, "w") as fh:
+            fh.write("".join(json.dumps(r) + "\n" for r in recs))
+
+    def test_a_revision_that_changed_any_input_expires_the_verdict(self):
+        self.ledger()
+        self.verify()
+        for legacy in (False, True):
+            if legacy:
+                self.as_legacy()
+            for col, (old, new) in self.CHANGED.items():
+                if legacy and col == "timeout":
+                    continue  # its own test below: an old record holds only how long it ran
+                with self.subTest(col, legacy=legacy):
+                    self.assertIn(old, row("ok", "true"))
+                    self.set_table([row("ok", "true").replace(old, new, 1)], rev=2)
+                    code, doc = self.gate_json("--blocking")
+                    self.assertEqual(code, 1, doc)
+                    self.assertIn("predates the current finish table", doc["report"][0])
+            self.set_table([row("ok", "true")], rev=3)
+            self.assertEqual(self.gate_json("--blocking")[0], 0)
+
+    def test_an_old_record_keeps_its_verdict_only_under_a_limit_it_met(self):
+        self.ledger()
+        self.set_table([row("ok", "sleep 1.2")])
+        self.verify()
+        self.as_legacy()
+        for limit, want in (("1", 1), ("30", 0)):
+            with self.subTest(limit):
+                self.set_table([row("ok", "sleep 1.2").replace("- | -", f"- | {limit}")], rev=2)
+                self.assertEqual(self.gate_json("--blocking")[0], want)
+
+    def test_an_env_the_runner_set_is_not_a_change(self):
+        # VERIFY_UNIT and VERIFY_BASE are the runner's, on top of the row's own env
+        self.ledger()
+        declared = row("ok", "true").replace("- | -", "MODE=x | 9")
+        self.set_table([declared])
+        self.verify()
+        for legacy in (False, True):
+            if legacy:
+                self.as_legacy()
+            self.set_table([declared, row("later", "true", owner="5.2")], rev=2)
+            self.assertEqual(self.gate_json("--blocking")[0], 0)
+
     def test_fallback_marker_set_then_cleared(self):
         self.ledger()
         self.verify("claude-fallback codex not authed", [self.v("ok", "pass")])

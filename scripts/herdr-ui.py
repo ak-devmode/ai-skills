@@ -28,6 +28,7 @@ Exit: 0 ok · 1 refused or failed, or wait timed out · 2 usage · 3 the environ
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -117,6 +118,8 @@ def run_json(cmd, timeout=60):
 
 
 FOLDER_WAIT = 15        # seconds a shell gets to report that it is in its folder
+SHELL_WAIT = 15         # and to come back to its prompt: one that has just opened runs its startup programs first
+SEND_WAIT = 60          # seconds a person's draft may hold back a text in the app
 QUESTION = re.compile(r"enter to confirm|esc to (exit|cancel)|then enter", re.I)
 READY = re.compile(r"^\s*(?:│\s*)?❯(?!\s*(No|Yes|Exit|\d+\.)\b)", re.M)
 
@@ -136,6 +139,14 @@ def wait_ready(screen, seconds=60):
             return ""
         time.sleep(0.7)
     return "Claude's input line did not appear"
+
+
+def slots():
+    """herdr-slot.py: what counts as a shell, and which process is in front of a pane."""
+    spec = importlib.util.spec_from_file_location("herdr_slot", os.path.join(HERE, "herdr-slot.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def agent_name(label):
@@ -178,6 +189,19 @@ class Ui:
             if time.time() >= end:
                 return False
             time.sleep(poll)
+
+    def empty(self, lane):
+        """Raise unless an idle shell is in front. Any other program would read what is typed for the shell as its own input."""
+        end = time.time() + SHELL_WAIT
+        while True:
+            agent, shell = self.front(lane)
+            if agent:
+                raise Stop(f"an agent already runs in {lane}")
+            if shell:
+                return
+            if time.time() >= end:
+                raise Stop(f"{lane} is not at an idle shell; nothing was typed")
+            time.sleep(0.3)
 
     def reply(self, lane, text):
         """Deliver an answer to a card: only to the terminal that asked, and only to an agent at its input line.
@@ -274,6 +298,7 @@ class Tui(Ui):
             self.empty(pane)
             self.name(pane, name)
         if argv[0] != "claude":
+            self.empty(pane)
             rc, out, err = self.type(pane, f"cd {folder_word(cwd)} && {shlex.join(argv)}")
         else:
             out, err = "", self.start_in(pane, name, argv[1:], cwd)
@@ -318,10 +343,13 @@ class Tui(Ui):
             run_json(self.h + ["workspace", "close", ws])
 
     def tell(self, pane, text):
-        """Say it to the agent there; never to a shell."""
+        """Say it to the agent there; never to a shell. `agent prompt` looks at the process in front again as it types."""
         if not self.get(pane).get("agent"):
             raise Stop(f"no agent runs in {pane}; nothing was sent")
-        run_json(self.h + ["agent", "prompt", pane, text])
+        try:
+            run_json(self.h + ["agent", "prompt", pane, text])
+        except Stop as exc:
+            raise Stop(f"{exc}; the text was not sent") if re.search(r"agent_(not_found|not_ready|blocked)", str(exc)) else exc
 
     def open_driver(self, d, folder):
         r = run_json(self.h + ["workspace", "create", "--cwd", folder, "--label", d["space"], "--no-focus"])
@@ -348,9 +376,9 @@ class Tui(Ui):
             # herdr-pane.sh's own source, so that freeing the slot clears it
             run_json(self.h + ["pane", "report-metadata", pane, "--source", "concurrency", "--display-agent", label])
 
-    def empty(self, pane):
-        if self.get(pane).get("agent"):
-            raise Stop(f"an agent already runs in {pane}")
+    def front(self, pane):
+        """(whether an agent runs there, whether an idle shell is in front)"""
+        return bool(self.get(pane).get("agent")), slots().Herdr(self.m).foreground(pane)[2]
 
     def enter(self, pane, folder):
         """Put the pane's shell in `folder`, or raise. Typing a cd says nothing about where the shell ended up, so the shell
@@ -490,7 +518,10 @@ class App(Ui):
             run_json(["herdr-app", "do", "pane.rename", "--pane", pane, "--name", label])
 
     def send(self, lane, text):
-        run_json(["hc", "send", "--json", self.get(lane)["address"], text])
+        g = self.get(lane)
+        if self.agent(g):
+            return self.tell(lane, text)
+        run_json(["hc", "send", "--json", g["address"], text])      # a plain program, not an agent
 
     def close(self, lane, force=False):
         g = self.get(lane)
@@ -546,11 +577,50 @@ class App(Ui):
         if ws in [s["id"] for s in rows]:
             run_json(["herdr-app", "do", "space.close", "--id", ws, "--confirmed", "true"])
 
+    def front(self, lane):
+        """As Tui.front. The terminal's own process is its shell, unless a program was started in it directly."""
+        g = self.get(lane)
+        f = g.get("foreground") or {}
+        shell = g["state"] == "live" and f.get("pid") == g.get("pid") and (f.get("name") or "").lstrip("-") in slots().SHELLS
+        return bool(self.agent(g)), shell
+
     def tell(self, pane, text):
+        """Say it to the agent there. The app types only while the agent is still idle, or still working, and looks again after
+        waiting for a person's draft. It notices an ended agent within about 0.3 s; a text that arrives in between reaches the shell.
+        It has no such condition for `done`, which Claude is after every turn: there deliver() watches the wait, an agent that ends
+        in the last half second is missed, and what the app then says about the text is all that shows it."""
         g = self.get(pane)
         if not self.agent(g):
             raise Stop(f"no agent runs in {pane}; nothing was sent")
-        run_json(["hc", "send", "--json", g["address"], text])
+        word = g["status"].get("state")
+        got = self.deliver(g["address"], text, lambda: self.agent(self.get(pane)), *(["--if", word] if word in ("idle", "working") else []))
+        if not got.get("status"):
+            raise Stop(f"no agent ran in {pane} any more when the text went in: a shell or another program got it")
+
+    def deliver(self, lane, text, fits, *flags):
+        """`hc send`, which first waits for a person's unfinished draft. When `fits` stops holding meanwhile, the send is ended:
+        the app then types nothing."""
+        p = subprocess.Popen(["hc", "send", "--json", *flags, lane, text], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        end, why = time.time() + SEND_WAIT, ""
+        while True:
+            try:
+                out, err = p.communicate(timeout=0.5)
+                break
+            except subprocess.TimeoutExpired:
+                try:
+                    why = "it is held by a person's draft" if time.time() >= end else "" if fits() else "another program is in front now"
+                except Stop as exc:
+                    why = str(exc)
+                if why:
+                    p.kill()
+                    p.communicate()
+                    raise Stop(f"the text for {lane} was withdrawn before it was typed: {why}")
+        if p.returncode:         # 9 blocked, 10 not the status asked for, 11 finished: refused before typing
+            raise Stop(f"hc send to {lane} failed: {(err or out).strip()[:300]}" + ("; the text was not sent" if p.returncode in (9, 10, 11) else ""))
+        try:
+            return json.loads(out)
+        except ValueError:
+            return {}
 
     @staticmethod
     def made(what, need, *args):
@@ -608,14 +678,10 @@ class App(Ui):
 
     def start_in(self, pane, label, argv, folder=None):
         try:
-            if self.agent(self.get(pane)):
-                return "an agent already runs there"
+            self.empty(pane)
+            self.deliver(pane, (f"cd {folder_word(folder)} && " if folder else "") + shlex.join(["claude", *argv]), lambda: self.front(pane)[1])
         except Stop as exc:
             return str(exc)
-        p = subprocess.run(["hc", "send", "--json", pane, (f"cd {folder_word(folder)} && " if folder else "") + shlex.join(["claude", *argv])],
-                           capture_output=True, text=True, timeout=60)
-        if p.returncode:
-            return (p.stderr or p.stdout).strip()[:200]
         return self.ready(pane)
 
     def ready(self, pane):
@@ -632,7 +698,8 @@ class App(Ui):
                 return "no agent runs there"
         except Stop as exc:
             return str(exc)
-        p = subprocess.run(["hc", "send", "--json", "--wait", "--timeout", str(seconds), pane, text], capture_output=True, text=True)
+        # Asked of a Claude that ready() has just seen, which is idle until its first turn.
+        p = subprocess.run(["hc", "send", "--json", "--if", "idle", "--wait", "--timeout", str(seconds), pane, text], capture_output=True, text=True)
         return "" if p.returncode == 0 else (p.stderr or p.stdout).strip()[:200]
 
 

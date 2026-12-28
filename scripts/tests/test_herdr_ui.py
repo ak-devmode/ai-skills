@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 import unittest
 import unittest.mock
@@ -22,7 +23,7 @@ from _helpers import REPO, SCRIPTS, load, run
 UI = load("herdr-ui.py")
 FAKE = "#!" + sys.executable + r''' -IS
 # What each answers is copied from the real programs (herdr --skill, hc --help, and calls tried on throwaway terminals).
-import json, os, re, socket, sys
+import json, os, re, socket, sys, time
 me, a = os.path.basename(sys.argv[0]), sys.argv[1:]
 path = os.environ["FAKE_STATE"]
 st = json.load(open(path))
@@ -35,9 +36,10 @@ def done():
     sys.exit(rc)
 def fail(code, kind, text):
     global rc, out
-    rc = code
+    rc, out = code, {} if me == "herdr" else ""
     if me == "herdr": print(text, file=sys.stderr)
-    else: out = {"error": {"kind": kind, "message": text}} if me == "hc" else {"error": text}
+    elif me == "hc": print(json.dumps({"error": {"kind": kind, "message": text}}), file=sys.stderr)
+    else: out = {"error": text}
     done()
 def new(**more):
     return dict({"name": "", "cwd": "/x", "state": "live", "status": None, "agent": None, "prog": "", "screen": "", "ran": [], "got": [],
@@ -68,6 +70,9 @@ def typed(t, text):
         t["screen"] += "\n\u276f \n"
     elif t["prog"]: t["screen"] += "LANE-REPORT " + text + "\n"
     else: shell(t, text)
+def front(t):
+    """The process in front: the shell, or what it runs. No real process has that number, so nothing can be ended by it."""
+    return {"pid": 99999999, "name": t["prog"].split()[0]} if t["prog"] else {"pid": 1, "name": "zsh"}
 def opt(k, d=None):
     return a[a.index(k) + 1] if k in a else d
 
@@ -91,7 +96,7 @@ if me == "herdr":
     elif two == ["tab", "list"]: out = {"tabs": [{"tab_id": "w1:t1", "workspace_id": "w1", "label": "x lanes"}]}
     elif two == ["tab", "rename"]: pass
     elif two == ["pane", "list"]: out = {"panes": [pane(x) for x in T]}
-    elif two == ["pane", "process-info"]: out = {"process_info": {"shell_pid": 1, "foreground_processes": [{"pid": 1, "name": "zsh"}]}}
+    elif two == ["pane", "process-info"]: out = {"process_info": {"shell_pid": 1, "foreground_processes": [front(T[opt("--pane")])]}}
     elif two == ["pane", "layout"]: out = {"layout": {"panes": [{"pane_id": x, "rect": {"x": 0, "y": 0, "width": 9, "height": 9}} for x in T]}}
     elif two == ["agent", "start"]:
         extra = [x for x in a[3:a.index("--")] if x.startswith("--") and x not in ("--kind", "--pane", "--timeout")]
@@ -116,7 +121,9 @@ if me == "herdr":
         else: T[p]["meta"][opt("--source")] = opt("--display-agent")
     elif two == ["pane", "run"]: typed(T[p], a[3])
     elif two == ["agent", "prompt"]:
-        if not T[p]["agent"] or T[p]["status"] == "blocked": fail(1, "", "agent_not_ready")
+        if st["dies"]: T[p].update(agent=None, status=None, prog="")        # it looks at the process in front as it types
+        if not T[p]["agent"]: fail(1, "", '{"error":{"code":"agent_not_found","message":"agent target not found"}}')
+        if T[p]["status"] == "blocked": fail(1, "", '{"error":{"code":"agent_blocked","message":"agent is blocked"}}')
         typed(T[p], a[3])
     else: fail(2, "", "unknown command " + " ".join(two))
 elif me == "hc":
@@ -146,9 +153,20 @@ elif me == "hc":
         if not t: fail(3, "not_found", "no terminal")
         x = T[t]
         if a[0] == "send":
-            if x["status"] == "blocked" and "--force" not in a: fail(1, "blocked", "the agent is asking something")
+            if st["dies"]: x.update(agent=None, status=None, prog="")
+            if x.get("draft"):                      # held by a person's draft, during which the terminal may change
+                x.update(x.pop("draft"))
+                json.dump(st, open(path, "w"))
+                time.sleep(st["hold"])
+                st = json.load(open(path))
+                T, x = st["t"], st["t"][t]
+            if x["state"] != "live": fail(11, "finished", t + " has finished")
+            word = x["status"] if x["agent"] else None
+            if word == "blocked" and "--force" not in a: fail(9, "blocked", t + " is blocked (waiting)")
+            if "--if" in a and word != opt("--if"): fail(10, "status_mismatch", "%s is %s, not %s" % (t, word or "silent", opt("--if")))
             typed(x, a[-1])
-        elif a[0] == "get": out = dict(row(t), status=status(x), labels=x["labels"], parent=x.get("parent"))
+            out = {"started": None if word is None else word == "working", "status": word, "turn": 0}
+        elif a[0] == "get": out = dict(row(t), status=status(x), labels=x["labels"], parent=x.get("parent"), pid=1, foreground=front(x))
         elif a[0] == "read": out = x["screen"]
         elif a[0] == "label": x["labels"].update([a[2].split("=", 1)])
         elif a[0] == "kill": x["state"] = "finished"
@@ -216,7 +234,7 @@ class Base(unittest.TestCase):
         row = lambda: {"name": "", "cwd": "/x", "state": "live", "status": None, "agent": None, "prog": "", "screen": "", "ran": [], "got": [],
                        "labels": {}, "meta": {}, "agent_name": None, "ws": "w1", "tab": "w1:t1"}
         with open(self.state, "w") as f:
-            json.dump({"calls": [], "n": 20, "busy": False, "stuck": False, "moved": {}, "shown": {}, "s": {"w1": {"name": "x"}} if kind == "tui" else {},
+            json.dump({"calls": [], "n": 20, "busy": False, "stuck": False, "dies": False, "hold": 0, "moved": {}, "shown": {}, "s": {"w1": {"name": "x"}} if kind == "tui" else {},
                        "t": {"w1:p1": row(), "w1:p2": row()} if kind == "tui" else {"t1": row()}}, f)
         base = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HC_"))}
         return {**base, **OWN[kind], "HOME": self.tmp, "FAKE_STATE": self.state, "PATH": self.tmp + os.pathsep + os.environ["PATH"]}
@@ -266,6 +284,8 @@ class BothPrograms(Base):
                     self.assertIn(says, self.ui(env, "read", lane))
                     self.ui(env, "wait", lane, "--output", says, "--timeout", "5")
                     self.ui(env, "wait", lane, "--output", "never", "--timeout", "0", rc=1)
+                    if kind == "tui":
+                        self.put(lane, agent=None, status=None, prog="")       # it has ended; ending one is test_herdr_slot's
                     self.ui(env, "close", lane)
                     self.assertFalse(names().get(lane))
                     if kind == "tui":
@@ -399,6 +419,30 @@ class Identity(Base):
             env = self.world("tui")
             self.put("w1:p2", agent="claude", status="idle", prog="claude")
             self.quiet(env, "start", "a", "--pane", "w1:p2", "--cwd", self.tmp, "--", *argv, says="already runs")
+
+    def test_nothing_is_started_on_top_of_a_program(self):
+        with unittest.mock.patch.object(UI, "SHELL_WAIT", 0.5, create=True):
+            for argv in (["claude"], ["cat"]):
+                env = self.world("tui")
+                self.put("w1:p2", prog="python3")
+                self.quiet(env, "start", "a", "--pane", "w1:p2", "--cwd", self.tmp, "--", *argv, says="not at an idle shell")
+            ui = self.open("app")
+            self.put("t1", prog="python3")
+            before = self.now("t1")
+            self.assertIn("not at an idle shell", ui.start_in("t1", "a", ["claude"], self.tmp))
+            self.assertEqual(self.now("t1"), before)
+            self.put("t1", prog="", draft={"prog": "vim"})            # hc holds the line for a person's draft, and that opens an editor
+            self.put(hold=30)
+            self.assertIn("withdrawn", ui.start_in("t1", "a", ["claude"], self.tmp))
+            self.assertEqual(self.now("t1")["screen"], "")
+
+    def test_a_shell_that_is_still_starting_is_waited_for(self):
+        for kind, lane in (("tui", "w1:p2"), ("app", "t1")):
+            ui = self.open(kind)
+            self.put(lane, prog="starship")
+            sleep = lambda s, real=time.sleep: (self.put(lane, prog=""), real(0.01))
+            with unittest.mock.patch.object(UI.time, "sleep", sleep):
+                ui.empty(lane)
 
     def open(self, kind, **state):
         env = self.world(kind)
@@ -591,6 +635,45 @@ class Replies(Base):
                     before = self.now(lane)
                     self.assertIn("not sent", self.ui(env, "reply", lane, tag, rc=1))
                     self.assertEqual(self.now(lane), before)
+
+    def refused(self, env, lane, tag, says="not sent"):
+        """Neither an answer nor a plain send is typed anywhere."""
+        for step in ("reply", "send"):
+            before = self.now()
+            self.assertIn(says, self.ui(env, step, lane, tag, rc=1))
+            self.assertEqual(self.now(lane)["ran"], [], "a shell ran the text")
+            self.assertEqual(self.now(lane)["got"], [])
+            self.put(t=before["t"])
+
+    def test_the_agent_ends_between_the_check_and_the_typing(self):
+        for kind in ("tui", "app"):
+            for state in ("idle", "working"):
+                with self.subTest(kind=kind, state=state):
+                    env, lane, tag = self.asker(kind)
+                    self.put(lane, status=state)
+                    self.put(dies=True)
+                    self.put(lane, ran=[])
+                    self.refused(env, lane, tag)
+
+    def test_the_agent_changes_while_a_draft_holds_the_text(self):
+        gone = {"agent": None, "status": None, "prog": ""}
+        for state, then, hold in (("idle", gone, 0), ("idle", {"status": "blocked"}, 0), ("idle", {"status": "done"}, 0),
+                                  ("done", {"status": "blocked"}, 0), ("done", gone, 30)):
+            with self.subTest(state=state, then=then):
+                env, lane, tag = self.asker("app")
+                self.put(lane, status=state, draft=then)
+                self.put(hold=hold)
+                self.refused(env, lane, tag, "withdrawn" if hold else "not sent")
+
+    def test_an_agent_that_is_done_gets_its_answer(self):
+        """Claude is `done` after every turn. hc has no condition for that word, so a miss can only be reported."""
+        for kind in ("tui", "app"):
+            env, lane, tag = self.asker(kind)
+            self.put(lane, status="done")
+            self.ui(env, "reply", lane, tag)
+            self.assertEqual(self.now(lane)["got"], [tag])
+        self.put(dies=True)
+        self.assertIn("no agent", self.ui(env, "send", lane, tag, rc=1))
 
     def test_a_card_made_in_the_app_is_delivered(self):
         repo, env, doc = self.card("t9")

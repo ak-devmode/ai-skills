@@ -50,6 +50,8 @@ import time
 SIG = re.compile(r"[A-Za-z0-9_]{3}")
 ANY = re.compile(r"\S")  # kept_edits: every non-blank line is an edit
 PUNCT = string.punctuation + string.whitespace
+GO_MOD = {"go.mod", "go.work"}
+GO_REQ = re.compile(r'"?[^\s"()]+"?\s+v\d[^\s/]*(?:\s*//\s*indirect)?')  # `path v1.2.3 // indirect`
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _CACHE = {}
 # The squash search (rules 3 and 4) diffs the change against trunk commits, one git call each.
@@ -333,18 +335,53 @@ def kept_edits(path, a, b, x):
     return every - lost, every & lost
 
 
-def punctuation_edits(path, a, b):
-    """The `kept_edits` keys of a..b whose line is only ASCII punctuation and whitespace (`}`,
-    `});`, `],`), or None when git fails. Mode flips and binary files are never among them."""
+def _go_requires(text):
+    """Line numbers (from 1) of a go.mod's requirements: `path version`, with or without `// indirect`,
+    after `require` or inside its block, and the `require (` that opens one. The block is tracked because
+    an `exclude (` block holds lines of the same shape, and those are decisions, not shared bumps."""
+    out, block = set(), None
+    for i, line in enumerate(text.split("\n"), 1):
+        t = line.strip()
+        code = t.split("//")[0].strip()
+        if block:
+            if code == ")":
+                block = None
+            elif block == "require" and GO_REQ.fullmatch(t):
+                out.add(i)
+            continue
+        opens = re.fullmatch(r"(\w+)\s*\(", code)
+        if opens:
+            block = opens[1]
+        one = re.fullmatch(r"require\s+(.+)", t)
+        if block == "require" or (one and GO_REQ.fullmatch(one[1])):
+            out.add(i)
+    return out
+
+
+def shared_edits(path, a, b):
+    """The `kept_edits` keys of a..b that another change can hold by coincidence, or None when git
+    fails: a line of only ASCII punctuation and whitespace (`}`, `});`, `],`), and a go.mod/go.work
+    requirement (every PR that bumps the dependency writes the same line). Mode flips and binary
+    files are never among them."""
     change = hunks(path, a, b)
     if change is None:
         return None
     out = set()
     for f, hs in change[0].items():
-        for _, _, ns, nl, rem, add in hs:
-            out |= {(f, "+", ns + i) for i, t in enumerate(add) if not t.strip(PUNCT)}
-            if not nl:
-                out |= {(f, "-", ns, t) for t in rem if not t.strip(PUNCT)}
+        old = new = frozenset()
+        if os.path.basename(f) in GO_MOD:
+            sides = []
+            for rev, used in ((a, any(h[4] for h in hs)), (b, any(h[5] for h in hs))):
+                rc, text = _git(path, "show", f"{rev}:{f}") if used else (0, "")
+                if rc:
+                    return None
+                sides.append(_go_requires(text))
+            old, new = sides
+        for os_, _, ns, nl, rem, add in hs:
+            out |= {(f, "+", ns + i) for i, t in enumerate(add) if not t.strip(PUNCT) or ns + i in new}
+            if not nl:  # removed lines are keyed by text: shared only when every copy is
+                own = {t for i, t in enumerate(rem) if t.strip(PUNCT) and os_ + i not in old}
+                out |= {(f, "-", ns, t) for t in rem if t not in own}
     return out
 
 

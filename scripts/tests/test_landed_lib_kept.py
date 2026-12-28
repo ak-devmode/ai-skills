@@ -49,18 +49,38 @@ class KeptEdits(unittest.TestCase):
         self.write("a.txt", "".join(lines))
         return self.commit("feat")
 
-    def test_punctuation_edits_names_only_punctuation_lines(self):
+    def test_shared_edits_names_punctuation_lines(self):
         git(self.r, "checkout", "-q", "-b", "p", self.base)
         self.write("a.txt", "".join(f"base line {i}\n" for i in range(20)) + "}\n\t});\n\nx}\n→\n9,\n")
         self.write("empty.txt", "")
         a = self.commit("p")
         added = {("a.txt", "+", 21), ("a.txt", "+", 22), ("a.txt", "+", 23)}
-        self.assertEqual(ll.punctuation_edits(self.r, self.base, a), added)
+        self.assertEqual(ll.shared_edits(self.r, self.base, a), added)
         self.assertEqual({k for k in ll.kept_edits(self.r, self.base, a, a)[0]} & added,
                          added - {("a.txt", "+", 23)})  # a blank line is no edit at all
-        self.assertEqual(ll.punctuation_edits(self.r, a, self.base),
+        self.assertEqual(ll.shared_edits(self.r, a, self.base),
                          {("a.txt", "-", 20, t) for t in ("}", "\t});", "")})
-        self.assertIsNone(ll.punctuation_edits(self.r, self.base, "0" * 40))
+        self.assertIsNone(ll.shared_edits(self.r, self.base, "0" * 40))
+
+    def test_shared_edits_names_go_mod_requirements_and_no_other_directive(self):
+        shared = ("require (", "\tx.org/a v0.60.0", "\tx.org/b v0.0.0-20261220000000-abcdef123456 // indirect",
+                  "\tx.org/c v2.0.0+incompatible //indirect", ")", "require x.org/d v1.2.3",
+                  "require x.org/e v1.2.3 // indirect")
+        own = ("module x.org/m", "go 1.25", "toolchain go1.25.1", "exclude x.org/a v0.1.0", "exclude (",
+               "\tx.org/a v0.2.0", "replace x.org/a => ../a", "replace (", "\tx.org/b v1.0.0 => x.org/b v1.0.1",
+               "retract v1.0.0", "require x.org/f v1.0.0 // pinned: see ADR", "// x.org/g v1.0.0")
+        order = own[:4] + shared + own[4:6] + (")",) + own[6:9] + (")",) + own[9:]
+        for f in ("go.mod", "sdk/go.mod", "go.work", "notes.txt"):
+            with self.subTest(f):
+                git(self.r, "checkout", "-q", "-B", "p", self.base)
+                os.makedirs(os.path.join(self.r, "sdk"), exist_ok=True)
+                self.write(f, "keep\n")
+                a = self.commit("a")
+                self.write(f, "keep\n" + "".join(t + "\n" for t in order))
+                b = self.commit("b")
+                want = {t for t in order if t == ")" or (t in shared and f != "notes.txt")}
+                self.assertEqual({order[k[2] - 2] for k in ll.shared_edits(self.r, a, b)}, want)
+                self.assertEqual({k[3] for k in ll.shared_edits(self.r, b, a)}, want)  # the same lines removed
 
     def test_all_present_none_present_partial(self):
         b = self.change()

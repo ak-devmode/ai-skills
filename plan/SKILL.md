@@ -1018,16 +1018,17 @@ second, docs-only PR behind it for the closeout.
 > (#68), and the closeout then needed its own PR for the archive and ARCHITECTURE edits:
 > two merges and two CI runs for one finish.
 
-Ask only when the run stops here — the scope is complete (§11.8.5) or the Gate stops it
-(§11.8.4). When the run continues on its own to a sibling, do not ask: record the deferral
-durably as below, and go on. Then, at a stop, ask the user:
+11.6.2 **Ask about closeout only when the scope ends**: no sibling plan is pending
+(§11.8.5), or the plan is standalone and just finished. The end of any other phase asks
+nothing about it and records no deferral, whether the run goes on or its Gate stops it:
+closeout covers the whole scope, so nothing is being put off yet. At the scope's end, ask:
 
 > All tasks complete. Two closeout options:
 >   /closeout — local repo self-heal: tests, doc drift, pattern audit in this repo only
 >   /closeout-extended — recursive: walks CROSS-REPO.md (pattern sources + consumers),
 >                        self-heals each touched repo
 >
-> Run one now, or wait until another logical breakpoint?
+> Run one now, or later?
 
 If the user says yes to either, invoke that skill. If no, the deferral must be
 **durable, not a passing note** — closeout deferrals are a documented dropped-work
@@ -1092,10 +1093,13 @@ moment to reset. **Before suggesting `/clear`, run the `/ready-to-clear`
   > Phase boundary is a {human/deploy/irreversible} gate — natural place to reset.
   > Recommend running `/clear` then: `/plan {next-plan-number}`
 
+Say nothing about closeout at this stop (§11.6.2).
+
 Do not gate the `/clear` suggestion on "context feels heavy" — gate it on the boundary
 type. If context genuinely overflows mid-plan, compaction handles it transparently.
 
-11.8.5 If there are no pending siblings, the scope is fully complete. Run the
+11.8.5 If there are no pending siblings, the scope is fully complete: this is where §11.6.2's
+closeout question belongs. Run the
 `/ready-to-clear` validation with claim "scope {N} fully complete" (same mandatory
 gate as 11.8.4 — remediate on `NOT READY`, and on `UNAVAILABLE` report that the gate
 could not run rather than proceeding as though it passed). Then announce completion

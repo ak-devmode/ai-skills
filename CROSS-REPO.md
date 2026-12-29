@@ -61,6 +61,9 @@ skills from this repo via symlinks), not contract-based.
 
 ### Cross-skill reference notes
 
+- **dev-workbench** (private) holds the settings that scripts here read at run time:
+  `config/heavy/heavy.toml` (`heavy.py`) and `config/accounts/accounts.tsv` (`placement.py`).
+  Machine and account details go there, never here. A missing file means `heavy` runs locally.
 - **gstack skills** at `~/Projects/gstack/` (upstream `garrytan/gstack`)
   are a separate skills repo also symlinked into `~/.claude/skills/`. Some
   skills in ai-skills follow shared conventions (SKILL.md frontmatter,
@@ -80,4 +83,4 @@ skills from this repo via symlinks), not contract-based.
 
 ---
 
-<!-- Last scaffolded/audited by /cross-repo-init: 2026-10-03 (via /closeout, plan 7) -->
+<!-- Last scaffolded/audited by /cross-repo-init: 2026-12-28 (via /closeout, scope 12) -->

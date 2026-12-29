@@ -267,7 +267,10 @@ is distinct from `~/Projects/pmg/pmg-docs/plans/` and
 `~/Projects/wellmed/kalpa-docs/plans/` (which track work in those
 projects). `scripts/resolve-plans-dir.sh` resolves it for `/scope` and `/plan`.
 
-9.2 **Recent work:** `plans/archive/7-lean-review-verify/` (closed 2026-10-03) — lean
+9.2 **Recent work:** `plans/archive/12-heavy-work-queue/` (closed 2026-12-28) — `scripts/heavy.py`
+runs big tests, builds and lint on homelab2026 in one queue, with its own Postgres and RabbitMQ
+per job and one AWS machine after a yes; `/verify` uses it and always checks a clean copy of the
+commit. Before that, `plans/archive/7-lean-review-verify/` (closed 2026-10-03) — lean
 `/review` and `/verify` became the default, so they fit a teammate's regular Claude seat:
 one packed bundle (the diff capped at 1,500 lines, only this project's rules) read by one
 Sonnet subagent, about 163k tokens per unit against codex's 262–437k per call. Full mode

@@ -11,7 +11,7 @@ Optimized for agent consumption: Claude Code reads this file at session
 start to understand which skills exist and how they fit together.
 -->
 
-**Last refreshed:** 2026-10-18 (review standing policy — lineage rounds, accepted nits, cascade signal; WellMed 171)
+**Last refreshed:** 2026-12-28 (`heavy`, the queue for big tests and builds; `/promote` and `/port-to-homelab`; skill versions)
 **Maintained by:** manual edits + /closeout when invoked by plans rooted here
 
 ---
@@ -57,6 +57,10 @@ start to understand which skills exist and how they fit together.
   (worktree per writer), supervise.
 - `herdr/` — herdr workflow layer: naming, worktree lifecycle, worker launch,
   layout, model + account routing, the two-server view. `herdr --skill` owns raw CLI syntax.
+- `promote/` — moves exactly a list of scopes' PRs develop → staging → main through
+  `scripts/ship.py`, proves each deploy and heals the ladder.
+- `port-to-homelab/` — moves a driver, its lanes and their unsaved work between machines
+  (`scripts/port-driver.py`).
 - `workflows/` — standalone Workflow scripts, symlinked into `~/.claude/workflows/`:
   `deep-research-lean.js` (cost-tuned deep research; run it by name). The `/research`
   skill and its pane mode were removed 2026-12-13.
@@ -95,6 +99,13 @@ start to understand which skills exist and how they fit together.
   /verify) and onboarding checks (`verify-prereqs.sh`, run by
   `setup.sh`; `clone-behind.py`, run by /verify and /plan). Contracts and exit codes:
   `scripts/README.md`; tests: `python3 -m unittest discover scripts/tests`.
+- `scripts/heavy.py` — the one queue for big tests, builds and lint, used by sessions,
+  `/plan`, `/review` lanes and `/verify` (rows with a time limit over 120 s). It sends the
+  folder's exact files (`snapshot_lib.py`, shared with `port-driver.py`) to the machine that
+  dev-workbench's private `heavy.toml` names, with a memory limit and its own throwaway
+  Postgres and RabbitMQ per job. `heavy_vm.py` adds one AWS machine when the queue is long:
+  a person's yes per start (`heavy-vm-gate.py`), a monthly cap, and it ends itself. With no
+  config, `heavy` runs the command where it is.
 
 ### 1.5 Repo-local planning state
 
@@ -201,6 +212,10 @@ mechanical defects; size, growth-without-deletion and cross-skill duplication ar
 NOTEs. Never split a mandatory rule into `references/` to hit a line count
 (scope 2 decision, 2026-09-25).
 
+3.11 **One queue for heavy work, and it never decides to spend.** Skills and the global
+rules send every caller through `heavy.py`, so its limits hold for all of them together. Account details stay in
+dev-workbench, because this repo is public (scope 12, 2026-12-28).
+
 ---
 
 ## 4. External Integrations
@@ -235,35 +250,33 @@ graphs.
      in §1. Plus: contracts (frontmatter, conventions) that have evolved
      past what older skills follow. -->
 
-### 6.1 Skill catalog status (2026-09-29)
+### 6.1 Skill catalog status (versions as of 2026-12-28)
 
 | Skill | Version | Notes |
 |---|---|---|
-| `plan` | 3.13.0 | Review + verify per unit, Done through the gate; self-heal with `Predates gate`; ledger `--repo` bases; human checkpoint: table approval before work. Review outcomes run on the standing policy (WellMed 171): a SHIP proceeds to `/verify`, stops only for design, repeats, no SHIP by round 3, or a cascade. |
-| `scope` | 3.12.0 | Step 0.9 folds matching TO-DOs it judges in straight into the plan and asks only about the ones it would leave out. Step 5.10 writes `finish-conditions.md`, §5.10.1 the user approves it in plain English; stubs carry Review/Verify tasks. |
-| `closeout` | 1.4.0 | Step 3a verdict (`--all`), lever candidates, feature-map handoff, clean-scope count. |
+| `plan` | 3.21.0 | Review + verify per unit, Done through the gate; self-heal with `Predates gate`; ledger `--repo` bases; human checkpoint: table approval before work. Review outcomes run on the standing policy (WellMed 171): a SHIP proceeds to `/verify`, stops only for design, repeats, no SHIP by round 3, or a cascade. |
+| `scope` | 3.15.1 | Step 0.9 folds matching TO-DOs it judges in straight into the plan and asks only about the ones it would leave out. Step 5.10 writes `finish-conditions.md`, §5.10.1 the user approves it in plain English; stubs carry Review/Verify tasks. |
+| `closeout` | 1.8.4 | Step 3a verdict (`--all`), lever candidates, feature-map handoff, clean-scope count. |
 | `closeout-extended` | 1.0.1 | |
 | `cross-repo-init` | 1.5.0 | Branch survey = `repo-survey.sh`; CLAUDE template no longer writes memory paths. |
-| `markdown-style` | 1.3.1 | Child plans have no own progress file; Draft→Ready is the go signal; stub deepening lands in progress.md. |
-| `prd` | 1.1.0 | Step 0 = `context-gather.sh`. |
-| `concurrency` | 0.9.1 | Pane name = task only (no seat; sidebar row 2 shows model + account). Worker token rules: cheapest seat per lane (`sonnet` for pattern work), output rule in every brief, fresh fix writers. §5.1 placement (machine + account from usage headroom, recommend then confirm); box lanes need a pushed base, come back by fetch (dev-workbench scope 3). |
-| `herdr` | 0.5.0 | §2 naming: pane = `<task>` / `<task> review`, matching the dense agent rows (workspace · model · account). `sonnet` seat; §6.2 worker token budget (no 1M-window workers, one unit per session). Account-aware launch (`claude-<acct>` / `codex-<acct>`); §6.1 two-server view (`--machine`, per-server ids); teardown fast-forwards local trunk (plan 8). |
-| `review` | 3.8.0 | Plan 7: lean default (one Sonnet pass over a packed bundle), `--full` / `AI_SKILLS_REVIEW_MODE=full` for the codex gate; codex gate; rules extracted to `review/rules/` (IRIS group §3.9); dispositions enforced, `deferred` past round 3, `accepted` for process nits; rounds per review lineage; §5.1 standing policy (WellMed 171): `[CONVERGENCE]` / `[CASCADE]` stops, `accept` by the session on a SHIP. |
+| `markdown-style` | 1.4.1 | Child plans have no own progress file; Draft→Ready is the go signal; stub deepening lands in progress.md. |
+| `prd` | 1.2.0 | Step 0 = `context-gather.sh`. |
+| `concurrency` | 0.13.2 | Pane name = task only (no seat; sidebar row 2 shows model + account). Worker token rules: cheapest seat per lane (`sonnet` for pattern work), output rule in every brief, fresh fix writers. §5.1 placement (machine + account from usage headroom, recommend then confirm); box lanes need a pushed base, come back by fetch (dev-workbench scope 3). |
+| `herdr` | 0.6.1 | §2 naming: pane = `<task>` / `<task> review`, matching the dense agent rows (workspace · model · account). `sonnet` seat; §6.2 worker token budget (no 1M-window workers, one unit per session). Account-aware launch (`claude-<acct>` / `codex-<acct>`); §6.1 two-server view (`--machine`, per-server ids); teardown fast-forwards local trunk (plan 8). |
+| `review` | 3.9.5 | Plan 7: lean default (one Sonnet pass over a packed bundle), `--full` / `AI_SKILLS_REVIEW_MODE=full` for the codex gate; codex gate; rules extracted to `review/rules/` (IRIS group §3.9); dispositions enforced, `deferred` past round 3, `accepted` for process nits; rounds per review lineage; §5.1 standing policy (WellMed 171): `[CONVERGENCE]` / `[CASCADE]` stops, `accept` by the session on a SHIP. |
 | `ready-to-clear` | 1.1.0 | |
-| `verify` | 0.9.0 | Plan 7: lean judge by default, fix loop capped at 2 runs (standing policy: process nits noted, never another run; the judge spot-checks each accepted nit inside the run); a judge failure is NOT-JUDGED, never a block. Scope 5. Advisory gate until 5 clean scopes; codex effort scales with the diff; `--demo` on the planted-defect fixture; stale-clone line. |
+| `verify` | 0.12.0 | Plan 7: lean judge by default, fix loop capped at 2 runs (standing policy: process nits noted, never another run; the judge spot-checks each accepted nit inside the run); a judge failure is NOT-JUDGED, never a block. Scope 5. Advisory gate until 5 clean scopes; codex effort scales with the diff; `--demo` on the planted-defect fixture; stale-clone line. |
 | `kalpa-*` | unversioned | Flattened 2026-08-09. |
 
 ### 6.2 Active scope
 
-- None active in `plans/PLANS-INDEX.md`. Closed recently: scope 5 (verify-lever,
-  2026-09-29), scope 6 (research-lanes, 2026-09-26) and scope 2 (skills-relook,
-  2026-09-25) — see `plans/archive/`.
+- `plans/PLANS-INDEX.md` lists the active ones. Closed last: scope 12 (heavy-work-queue,
+  2026-12-28) — see `plans/archive/`.
 
 ### 6.3 Known gaps
 
-- A finish-table revision bump invalidates **every** unit's verdict, not just the rows
-  that changed: adding a later phase's rows made 5.1/5.2 read "predates the current
-  finish table" at scope 5's closeout (`plans/TO-DO.md`).
+- The verdict gate reads all of `main` since a unit's base, so a unit merged between other
+  scopes gets blocks for their commits (`plans/TO-DO.md`).
 - The verification gate is advisory until 5 clean gated scopes (`plans-index.py
   gate-count`); the switch is `GATE_MODE` in `scripts/verify_lib.py`.
 
@@ -274,4 +287,4 @@ graphs.
 
 ---
 
-<!-- Last scaffolded by /cross-repo-init: 2026-05-11; /closeout refresh: 2026-09-25 -->
+<!-- Last scaffolded by /cross-repo-init: 2026-05-11; /closeout refresh: 2026-12-28 -->

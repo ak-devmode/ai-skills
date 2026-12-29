@@ -978,6 +978,30 @@ class LaneRecords(Base):
                 self.assertEqual(got, want, why)
 
 
+    def test_the_reason_that_stopped_a_send_is_the_one_told(self):
+        """The app fails to answer once, then answers: what is printed is that failure, not the second answer."""
+        from test_packet import Stub
+        repo, box = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "box")
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        new = ["new", "--door", "two-way", "--title", "Pick", "--unit", "9", "--option", "a::x", "--option", "b::y", "--context", "why", "--id", "pk-0123abcd"]
+        q, calls = Stub(), Path(self.tmp, "calls")
+        self.addCleanup(q.stop)
+        env = {**self.world("app"), "HC_TERMINAL_ID": "t5", "DECISION_QUEUE_URL": q.url}
+        for args, fails, rc in ((new, 1, 0), (new, 1, 0), (["flush"], 2, 1), (["close", "pk-0123abcd"], 1, 0)):      # new, the same again, flush's own second look
+            with self.subTest(args=args[0]):
+                calls.write_text("")
+                Path(self.tmp, "hc").write_text(f"""#!/bin/sh
+echo >> '{calls}'
+[ $(wc -l < '{calls}') -eq {fails} ] && {{ echo the app is restarting >&2; exit 1; }}
+echo '{{"address": "t5", "parent": null, "labels": {{}}}}'
+""")
+                p = run("packet.py", *args, "--driver", "--outbox", box, cwd=repo, env=env)
+                self.assertEqual((p.returncode, q.posts), (rc, []), p.stderr)
+                self.assertIn("the app is restarting", p.stdout + p.stderr)
+                self.assertEqual(len(calls.read_text()), fails, "asked again only to say why")
+
+
 class LogRecords(Base):
     def test_terminal_ids_and_old_records(self):
         log = os.path.join(self.tmp, ".config/herdr/concurrency-log.jsonl")

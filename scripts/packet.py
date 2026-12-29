@@ -356,10 +356,6 @@ def driver_identity(args):
                    f"({this_machine()}){seen}. {stop}")
 
 
-def is_driver(args):
-    return driver_identity(args)[0]
-
-
 def queue_url():
     url = (os.environ.get("DECISION_QUEUE_URL") or "").strip().rstrip("/")
     return url if url.startswith(("http://", "https://")) else ""
@@ -492,13 +488,20 @@ def _clear_refusals(d, pid):
               f"{'; '.join(bad)}; `packet.py flush` retries", file=sys.stderr)
 
 
+class Unsent(str):
+    """Why try_send attempted nothing."""
+
+
 def try_send(args, d, ev=None, pid=None):
-    """POST a stored item if this caller may. Returns None when nothing was attempted (no queue, or not the driver: asked
+    """POST a stored item if this caller may. Returns Unsent when nothing was attempted (no queue, or not the driver: asked
     again at every item, as a lane can take the terminal in between), '' when the queue has it, else a human note.
     "sent" lives in a marker file, never in the state file: a concurrent close/stale must not
     be overwritten by a write-back that spans the network call (10.1-r1-02)."""
-    if not (queue_url() and is_driver(args)):
-        return None
+    if not queue_url():
+        return Unsent("queue: DECISION_QUEUE_URL not set (outbox only)")
+    ok, why = driver_identity(args)
+    if not ok:                           # with --driver, say why it did not count (10.3-r3-04)
+        return Unsent("queue: lane writes the outbox; the driver POSTs" + (f" ({why})" if args.driver else ""))
     if ev is not None:
         pk = ev.get("packet_id")
         if pk and any((d / f"{pk}.{k}").exists() for k in ("conflict", "rejected")):
@@ -617,18 +620,10 @@ def v2_errors(args, options, evidence):
     return errs
 
 
-def unsent(args):
-    """Why try_send attempted nothing."""
-    if not queue_url():
-        return "queue: DECISION_QUEUE_URL not set (outbox only)"
-    # with --driver, say why it did not count (10.3-r3-04)
-    return "queue: lane writes the outbox; the driver POSTs" + (f" ({driver_identity(args)[1]})" if args.driver else "")
-
-
 def send_event(args, d, ev):
     """try_send, and a caller that asked to send (--driver) and was not let is told."""
     note = try_send(args, d, ev=ev)
-    return unsent(args) if note is None and args.driver and queue_url() else note
+    return None if isinstance(note, Unsent) and not (args.driver and queue_url()) else note
 
 
 def cmd_new(args):
@@ -637,7 +632,7 @@ def cmd_new(args):
         try:
             d, doc, _ = find_packet(dirs, args.id)
             note = try_send(args, d, pid=args.id)
-            show(doc, unsent(args) if note is None else note or "(existing packet re-sent: idempotent on id)")
+            show(doc, note or "(existing packet re-sent: idempotent on id)")
             return 0
         except LookupError:
             pass
@@ -731,8 +726,6 @@ def cmd_new(args):
     write_json(d / f"{pid}.json", doc)
     write_json(d / f"{pid}.state.json", {"status": "open"})
     note = try_send(args, d, pid=pid)
-    if note is None:
-        note = unsent(args)
     show(doc, " | ".join(x for x in (door_note, note) if x))
     return 0
 
@@ -892,7 +885,7 @@ def cmd_flush(args):
         print("flush: DECISION_QUEUE_URL not set; nothing sent")
         return 0
     sent = {"packets": 0, "events": 0}
-    blocked, skipped, lost = "", [], False
+    blocked, skipped, lost = "", [], ""
     for d in outboxes(args):
         if not d.is_dir():
             if args.outbox or os.environ.get("PACKET_OUTBOX"):  # the default outbox may just be empty
@@ -908,7 +901,7 @@ def cmd_flush(args):
                 skipped.append(f"{SKIP}packet {pid} is marked .{marked}; not retried")
                 continue
             note = try_send(args, d, pid=pid)
-            lost = note is None
+            lost = note if isinstance(note, Unsent) else ""
             if lost:
                 break
             if note.startswith(NOT_SENT):  # one bad item never strands the rest of the outbox
@@ -933,7 +926,7 @@ def cmd_flush(args):
                 skipped.append(f"{SKIP}{f.name} unreadable ({e}); not sent")
                 continue
             note = try_send(args, d, ev=ev)
-            lost = note is None
+            lost = note if isinstance(note, Unsent) else ""
             if lost:
                 break
             if note.startswith(NOT_SENT):
@@ -951,7 +944,7 @@ def cmd_flush(args):
     if blocked:
         print(f"  {blocked}")
     if lost:
-        print(f"flush: stopped, the rest was not sent: {unsent(args)}", file=sys.stderr)
+        print(f"flush: stopped, the rest was not sent: {lost}", file=sys.stderr)
     return 1 if lost else 0
 
 

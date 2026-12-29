@@ -631,9 +631,19 @@ class App(Ui):
 
     @staticmethod
     def shell(g):
-        """Whether an idle shell is in front. The terminal's own process is its shell, unless a program was started in it directly."""
+        """Whether an idle shell is in front. The terminal's own process is its shell, unless a program was started in it directly:
+        a shell that was given anything but options runs that (`sh -c ...`, `sh file`)."""
         f = g.get("foreground") or {}
-        return g["state"] == "live" and f.get("pid") == g.get("pid") and (f.get("name") or "").lstrip("-") in slots().SHELLS
+        argv = f.get("argv")
+        return (g["state"] == "live" and f.get("pid") == g.get("pid") and (f.get("name") or "").lstrip("-") in slots().SHELLS
+                and isinstance(argv, list) and bool(argv) and all(isinstance(x, str) and x.startswith("-") and x != "-c" for x in argv[1:]))
+
+    def runs(self, g):
+        """What would be lost if this terminal were ended now, "" for nothing: as in the terminal version, only an agent known to be
+        between turns, an idle shell and what has ended need no --force."""
+        if g["state"] != "live" or self.shell(g) or self.agent(g) and self.state(g) in ("idle", "done"):
+            return ""
+        return f"{self.agent(g) or (g.get('foreground') or {}).get('name') or 'an unknown program'} ({self.state(g)})"
 
     def busy(self, claimed):
         """How many lanes of this machine are at work, those just started (`claimed`) included."""
@@ -812,14 +822,17 @@ class App(Ui):
         lane, own = g["address"], (os.environ.get("HC_TERMINAL_ID") or "").strip()
         if own and self.same(lane, own):
             raise Stop("that is this session's own terminal")
-        if not force and self.state(g) in ("working", "blocked"):
-            raise Stop(f"{lane} is {self.state(g)}; --force to end it")
+        def idle(g):
+            if not force and self.runs(g):
+                raise Stop(f"{lane} still runs {self.runs(g)}; --force to end it")
+            return g
+        idle(g)
         with slots().Lock():
             spare = None
             with contextlib.suppress(Stop):         # without one the lane leaves a hole, which the next start puts right
                 spare = App(lane.rpartition("/")[0] or None, self.run).spare(lane, g)       # its own machine's tabs, whichever was named
             try:
-                self.end(lane, g["state"] == "live", lambda: self.release([lane]))
+                self.end(lane, idle(self.get(lane))["state"] == "live", lambda: self.release([lane]))      # it may have begun something since
             except Stop as exc:
                 try:
                     if spare:

@@ -419,7 +419,7 @@ class BothPrograms(Base):
                     self.ui(env, "wait", lane, "--output", "never", "--timeout", "0", rc=1)
                     if kind == "tui":
                         self.put(lane, agent=None, status=None, prog="")       # it has ended; ending one is test_herdr_slot's
-                    self.ui(env, "close", lane)
+                    self.ui(env, "close", lane, *["--force"] * (argv == ["cat"] and kind == "app"))
                     self.assertFalse(names().get(lane))
                     if kind == "tui":
                         self.assertEqual(self.now(lane)["meta"], {}, "no name of the last lane stays on the freed pane")
@@ -669,6 +669,36 @@ class Grid(Base):
         self.ui(env, "read", lane)
         self.ui(env, "close", lane)
         self.assertNotIn(lane, self.now()["t"])
+
+    def test_only_what_has_nothing_to_lose_ends_without_force(self):
+        """An editor, a program without an agent, an agent of which nothing is known: each may hold unsaved work."""
+        env = self.cockpit()
+        lane = self.lane(env, "l0")
+        one = self.now()
+        claude = {"prog": "claude", "agent": "claude"}
+        for now, ends in (({"prog": "vim notes.md"}, False), ({"prog": "sleep 9"}, False), ({**claude, "status": None}, False), ({**claude, "status": "working"}, False),
+                          ({**claude, "status": "blocked"}, False), ({**claude, "status": "idle"}, True), ({**claude, "status": "done"}, True), ({"prog": ""}, True)):
+            with self.subTest(now=now):
+                self.put(**one)
+                self.put(lane, **now)
+                before = self.now()
+                said = self.ui(env, "close", lane, rc=0 if ends else 1)
+                self.assertEqual(lane in self.now()["t"], not ends)
+                if not ends:
+                    self.assertIn("--force", said)
+                    self.assertEqual((self.now()["t"], self.now()["s"]), (before["t"], before["s"]))
+        for argv, idle in ((["-zsh"], True), (["/bin/sh", "-l"], True), (["sh", "-c", "cat"], False), (["sh", "deploy.sh"], False), (None, False)):
+            g = {"state": "live", "pid": 7, "foreground": {"pid": 7, "name": "sh", "argv": argv}}
+            self.assertEqual(UI.App.shell(g), idle, argv)
+
+    def test_work_begun_while_a_lane_is_being_closed(self):
+        env = self.cockpit()
+        lane = self.lane(env, "l0")
+        self.put(lane, prog="")
+        spare = lambda ui, *a, real=UI.App.spare: (real(ui, *a), self.put(lane, prog="vim notes.md"))[0]
+        with unittest.mock.patch.object(UI.App, "spare", spare):
+            self.assertIn("--force", self.ui(env, "close", lane, rc=1))
+        self.assertEqual((self.now(lane)["state"], self.tabs()["13 lanes"], self.shape("13 lanes")), ("live", [lane] + [None] * 5, self.EVEN))
 
     def test_a_lane_elsewhere_changes_no_tab_here(self):
         """Terminal t9 of another machine is not this machine's t9."""
@@ -1212,7 +1242,7 @@ class LaneRecords(Base):
         far_machine(self.tmp)
         env = self.world("app")
         self.ui(env, "--machine", "box", "start", "a", "--cwd", "/x", "--", "cat")
-        self.ui(env, "close", "box/t9")
+        self.ui(env, "close", "box/t9", "--force")
         self.assertEqual([(r["terminal_id"], r["machine"], r["status"]) for r in self.log("box")], [("t9", "box", "dispatched"), ("t9", "box", "released")])
         self.assertEqual(self.log(), [])
 
@@ -1221,7 +1251,7 @@ class LaneRecords(Base):
         env = self.world("app")
         self.put(machines=[{"name": "big", "target": "box", "state": "connected"}, {"name": "small", "state": "connected"}])
         self.ui(env, "--machine", "big", "start", "a", "--cwd", "/x", "--", "cat")
-        self.ui(env, "close", "big/t9")
+        self.ui(env, "close", "big/t9", "--force")
         self.assertEqual([r["status"] for r in self.log("box")], ["dispatched", "released"])
         for other in ("small", "nobody"):
             self.assertIn("ssh name", self.ui(env, "--machine", other, "start", "a", "--cwd", "/x", "--", "cat", rc=1))
@@ -1379,7 +1409,7 @@ class LaneRecords(Base):
             ui = UI.App()
             ui.trial = trial
             try:
-                ui.close(ui.start("a", ["cat"], self.tmp))
+                ui.close(ui.start("a", ["cat"], self.tmp), force=True)
                 self.assertEqual((len(Path(trial).read_text().splitlines()), self.log()), (2, []))
             finally:
                 self.assertEqual(UI.drop_trials(ui, [None], run_id), 0)

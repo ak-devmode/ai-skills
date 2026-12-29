@@ -234,6 +234,21 @@ class NotTold(Collect):
         self.round(60)
         self.assertEqual(self.store.cards[cid]["delivery"]["result"], "blocked")
 
+    def test_a_report_that_another_run_sends_and_is_refused_is_made_again(self):  # r2-07
+        cid = self.answered()
+        self.put(DRIVER, screen=PROMPT)
+        real, status = self.store.handle, 503
+        self.store.handle = lambda path, body: (status, {"error": {503: "unavailable", 400: "invalid"}[status], "why": "x"}) if path.endswith("/delivery") else real(path, body)
+        self.round()
+        self.due.clear()                                          # a collector that starts again
+        self.round(60)
+        self.assertEqual(len(self.box()), 1)                      # still on its way, so not said twice
+        status = 400
+        self.assertIn("REFUSED", self.card("send"))
+        self.store.handle = real
+        self.round(60)
+        self.assertEqual(self.store.cards[cid]["delivery"]["result"], "blocked")
+
     def test_an_odd_card_does_not_keep_the_others(self):
         ids = [self.answered(), self.raised()]
         self.store.alex(ids[1], option="1")

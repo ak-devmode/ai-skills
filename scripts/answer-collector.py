@@ -79,12 +79,8 @@ def unshown(machine):
 
 
 def round_(due):
-    """One round. `due`: {(card, turn): [next time, times told, why it was last blocked, the id of that report]}. False when the
-    queue does not answer."""
-    sent = card.deliver()
-    for seen in due.values():
-        if sent.get(seen[3], ("",))[0] == "refused":
-            seen[2] = None                        # the card does not show it, so it is said again
+    """One round. `due`: {(card, turn): [next time, times told]}. False when the queue does not answer."""
+    card.deliver()
     machine, now = card.load("herdr-ui").this_machine(), time.time()
     got = card.get("/api/cards", machine=machine, unread=1)
     if got is None:
@@ -93,7 +89,7 @@ def round_(due):
     for key in set(due) - set(waiting):
         del due[key]
     for key, view in waiting.items():
-        seen = due.setdefault(key, [0, 0, (view["delivery"] or {}).get("why"), None])
+        seen = due.setdefault(key, [0, 0])
         if now < seen[0]:
             continue
         try:
@@ -107,15 +103,13 @@ def round_(due):
         else:
             seen[1] += 1
             seen[0] = now + (FIRST if seen[1] == 1 else THEN)
-        if why and why == seen[2]:
-            continue                              # said already
-        seen[2] = why or None
+        # Said already? What the card shows decides, or a later report that is still on its way there, whoever sends it.
+        last = [i["body"] for _, i in card.files("outbox") if i["path"].endswith("/delivery") and (i["card"], i["body"].get("turn")) == key]
+        if why and why == (last[-1] if last else view["delivery"] or {}).get("why"):
+            continue
         print(f"{card.utc()} {view['id']} {view['owner']}: {why or 'told'}", flush=True)
         body = {"id": card.new_id("ev-"), "by": view["owner"], "turn": view["turn"], "result": "blocked" if why else "told", **({"why": why} if why else {})}
-        seen[3] = body["id"]
-        sent = card.deliver(card.item(f"/api/cards/{view['id']}/delivery", body, view["scope"], view["id"], view["owner"]))
-        if sent.get(body["id"], ("",))[0] == "refused":
-            seen[2] = None
+        card.deliver(card.item(f"/api/cards/{view['id']}/delivery", body, view["scope"], view["id"], view["owner"]))
     return True
 
 

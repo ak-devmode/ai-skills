@@ -662,6 +662,8 @@ class App(Ui):
         f = g.get("foreground") or {}
         # Started by a wrapper, an agent keeps its last status while the wrapper runs something else, so it must be in front itself.
         front = [f.get("name") or "", *(os.path.basename(x) for x in (f.get("argv") or [])[:2])]
+        if front[1:] and front[1].lstrip("-") not in {*slots().SHELLS, "node", "bun"}:
+            del front[2:]           # only what runs a script is known by its first argument: `vim claude.js` is no agent
         agent = (self.agent(g) or "").split("-")[0]
         there = agent and any(re.fullmatch(re.escape(agent) + r"(-\w+)*(\.exe|\.js)?", x) for x in front)
         if g["state"] != "live" or self.shell(g) or there and self.state(g) in ("idle", "done"):

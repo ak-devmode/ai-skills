@@ -769,7 +769,7 @@ class Grid(Base):
         claude = {"prog": "claude", "agent": "claude"}
         for now, ends in (({"prog": "vim notes.md"}, False), ({"prog": "sleep 9"}, False), ({**claude, "status": None}, False), ({**claude, "status": "working"}, False),
                           ({**claude, "status": "blocked"}, False), ({**claude, "status": "idle"}, True), ({**claude, "status": "done"}, True), ({"prog": ""}, True),
-                          ({**claude, "status": "idle", "prog": "vim claude.md"}, False), ({**claude, "status": "done", "prog": "vim notes.md"}, False), ({**claude, "status": "idle", "prog": "bash /x/claude-int"}, True)):
+                          ({**claude, "status": "idle", "prog": "vim claude.md"}, False), ({**claude, "status": "done", "prog": "vim /work/claude.js"}, False), ({**claude, "status": "done", "prog": "node /x/claude.js"}, True), ({**claude, "status": "done", "prog": "vim notes.md"}, False), ({**claude, "status": "idle", "prog": "bash /x/claude-int"}, True)):
             with self.subTest(now=now):
                 self.put(**one)
                 self.put(lane, **now)

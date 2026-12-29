@@ -10,10 +10,8 @@ as the write.
 --status driver is the driver registering its OWN pane (Alex 86): a record of kind `driver`,
 --task defaulting to `driver`, machine always this host (placement.this_host — `hostname -s`,
 lowercased) and `session` = this agent session's id (packet.session_id: $CLAUDE_CODE_SESSION_ID,
-$CLAUDE_SESSION_ID, $CODEX_SESSION_ID). packet.py's driver_identity reads this log, and inside
-herdr only a pane whose latest record on this host is that registration, made by the same
-session, is the driver; every other pane is a lane (Alex 97: a pane id reused by a new session
-is not the driver, so a registration nobody closed is harmless). A registration is REFUSED
+$CLAUDE_SESSION_ID, $CODEX_SESSION_ID). packet.py's driver_identity reads it; `/plan` §5.8.2
+says who needs one and what it allows. A registration is REFUSED
 (exit 3, nothing written) when:
   * the pane is a lane's (lane_open, on this host or in a record naming no machine). Whatever
     opens a lane, helper, review or fix terminal claims it here before handing it out (op_lane,

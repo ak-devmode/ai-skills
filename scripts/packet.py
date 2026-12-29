@@ -3,9 +3,8 @@
 
 Approach: every packet is written to an outbox in the lane's own worktree
 (<repo>/.decision-queue/outbox/, self-ignoring) and `PACKET <id>` is printed; that is
-the one path for every lane (Claude, codex, review). Only a DRIVER POSTs — `--driver`, and inside
-herdr only from a pane with an open driver registration on this host in the dispatch log
-(driver_identity, Alex 86) — and only when $DECISION_QUEUE_URL is set: packets to
+the one path for every lane (Claude, codex, review). Only a DRIVER POSTs — `--driver`, from
+where a driver may speak (`/plan` §5.8.2 has the rule, driver_identity decides) — and only when $DECISION_QUEUE_URL is set: packets to
 /packets, events to /events, 3 s timeout, idempotent on the client-generated id. A dead
 queue never fails the caller: the packet is printed with a `Blocked` note, exit 0, and
 `flush` re-sends later. A one-way door still stops the lane — that is a decision, not a
@@ -311,9 +310,8 @@ def driver_registration(pane):
 
 def driver_identity(args):
     """(is_driver, detail) — the one decision of who is the driver, shared by every POST here
-    and by driver-merge.py's merge. --driver is required. Inside herdr ($HERDR_PANE_ID set) ONLY
-    a pane with an open driver registration on this host, made by THIS agent session, is the
-    driver (Alex 86, Alex 97): every other pane — a /concurrency lane, a review or fix pane, a
+    and by driver-merge.py's merge. --driver is required, and `/plan` §5.8.2 has the rule. With $HERDR_PANE_ID set the
+    registration on this host, made by THIS agent session, decides (Alex 86, Alex 97): every other pane — a /concurrency lane, a review or fix pane, a
     helper, a research lane — is a lane, whatever --driver says (lanes run /plan, whose
     documented commands carry --driver). The registration carries the session id
     (session_id()) and this session must match it: a pane id herdr reuses for a new session is

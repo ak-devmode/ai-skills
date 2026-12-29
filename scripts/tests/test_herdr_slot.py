@@ -340,6 +340,18 @@ class TestSlot(unittest.TestCase):
             self.assertEqual(self.go("free", lane, "--machine", name)[0], 0)
         self.assertEqual(self.s.sshed, ["homelab2026"])
 
+    def test_two_names_of_one_machine_share_its_locks_and_claims(self):
+        self.s.machines = [{"id": "m1", "label": "Big", "target": "homelab2026"}]
+        at = lambda name: ("claim", "--scope", "9", "--machine", name, "--workspace", "w1")
+        lane, other = (self.go(*at(name))[1].split()[0] for name in ("m1", "big"))
+        self.assertNotEqual(lane, other)
+        self.assertEqual({k.partition(":")[0] for k in self.m.read_claims()}, {"homelab2026"})
+        with self.m.PaneLock(self.m.Herdr("m1"), lane):
+            rc, _, err = self.go("free", lane, "--machine", "BIG")
+        self.assertEqual((rc, "claimed or freed by someone else" in err), (1, True), err)
+        self.s.machines[0]["target"] = "alex@homelab2026"
+        self.assertEqual((self.m.Herdr("m1").host, self.m.Herdr().host), ("homelab2026", "ak-mba2025"))
+
     def test_a_claim_beside_a_free_takes_another_pane(self):
         """`free` has emptied the pane and has yet to release it: a lane claimed there now would be released with the last one."""
         lane = self.claim("--name", "t")[1].split()[0]

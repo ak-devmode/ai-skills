@@ -40,6 +40,7 @@ Exit: 0 ok · 1 herdr call failed, or refused · 2 usage · 3 no herdr server ·
 import argparse
 import contextlib
 import fcntl
+import functools
 import importlib.util
 import json
 import os
@@ -108,7 +109,20 @@ class Herdr:
     def __init__(self, machine=None):
         self.machine = machine
         self.base = herdr_ui().Tui.cmd(machine)
-        self.host = (machine or socket.gethostname()).split(".")[0].lower()
+
+    @functools.cached_property
+    def there(self):
+        """What ssh calls its machine; None: this one."""
+        ui = herdr_ui()
+        try:
+            return ui.Tui(self.machine, run=sh).ssh(self.machine)
+        except ui.Stop as exc:
+            raise Refused(str(exc))
+
+    @functools.cached_property
+    def host(self):
+        """One name for its machine however the caller spelled it: locks and claims are kept under it."""
+        return (self.there or socket.gethostname().split(".")[0]).rpartition("@")[2].lower()
 
     def call(self, *args, soft=False):
         rc, out, err = sh(self.base + list(args))
@@ -170,7 +184,8 @@ class Lock:
 
 class PaneLock:
     """A pane that is being claimed or freed. Held by the process, so one that dies lets go. Taken without waiting for long: a
-    claim takes it inside Lock, which a `free` that has it needs in order to finish."""
+    claim takes it inside Lock, which a `free` that has it needs in order to finish. It is a file of this computer: two computers
+    can still claim one pane at the same moment (accepted by Alex, 2026-12-29)."""
 
     def __init__(self, h, pane):
         self.pane, self.path = pane, os.path.join(state_dir(), f"slot-{h.host}-{pane.replace(':', '-')}.lock")
@@ -381,18 +396,14 @@ def let_go(a, h):
         raise Refused("that is this session's own pane")
     ui = herdr_ui()
     tui = ui.Tui(a.machine, run=sh)
-    try:
-        there = tui.ssh(a.machine)
-    except ui.Stop as exc:
-        raise Refused(str(exc))
     names, pids, idle = h.foreground(a.pane)
     if not idle:
         if not pids:
             raise Refused(f"cannot read what runs in {a.pane}")
         if not a.force and (p.get("agent_status") in ("working", "blocked") or not p.get("agent")):
             raise Refused(f"{a.pane} still runs {', '.join(names)} ({p.get('agent_status')}); --force to end it")
-        if there:
-            sh(["ssh", "-o", "BatchMode=yes", there, "kill " + " ".join(map(str, pids))])
+        if h.there:
+            sh(["ssh", "-o", "BatchMode=yes", h.there, "kill " + " ".join(map(str, pids))])
         else:
             for pid in pids:
                 try:

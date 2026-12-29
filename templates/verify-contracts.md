@@ -293,11 +293,11 @@ The same scope and run twice is a no-op. Another run of the same scope adds a li
 never counts. The same `lever_id` from a **different scope** is the second sighting: the
 item flips to `BUILD NOW`, once.
 
-4.10 **Run cap.** A unit's fix loop stops at `VERIFY_RUN_CAP` (2) finalized runs, counted from
+4.10 **Run cap.** A unit's fix loop is capped at `VERIFY_RUN_CAP` (2) finalized runs, counted from
 its verdict log's `final` lines in log order. From the 2nd run on, `judge.py report` prints
 `[CONVERGENCE] verify <unit> run <n> of 2: STOP` and writes it under the report's Gate line.
 What `/verify` does then is `verify/SKILL.md` §3.9. Lean and full runs count
-toward the same cap. The cap stops the loop; it never changes a verdict.
+toward the same cap. The cap never changes a verdict.
 
 ---
 
@@ -351,8 +351,8 @@ should-fix by `record` and never forces a round (`review/rules/lenses.md` §7) �
 than the finding's — an earlier review never saw the fix as a fix, review adhoc-05) of the repo
 holding it (the disposition's `repo`, else the finding's) — the fixes are reviewed again (`/plan` §6.8, 5.3-r2-03),
 unless the finding's review lineage (§6.2) has reached round `ROUND_CAP` (3), the lineage's latest review is not
-`SHIP`, and an `acceptance` record follows the disposition: at the cap the loop stops
-(`/review` §5.1), and that acceptance stands in for the re-review — a SHIP round's standing accept never does; an `accepted` disposition (§6.2) never wants one; when any
+`SHIP`, and the user's own `acceptance` record follows the disposition (`/review` §5.1): it stands in
+for the re-review — the session's (`(standing policy)` in its `by`) never does; an `accepted` disposition (§6.2) never wants one; when any
 finding's `fixed <sha>` in its own repo is an ancestor of the head its review saw — the reviewed
 code recorded as its own fix (review adhoc-01); when a `fixed <sha>` has not landed (§5.2.2) in
 the repo holding it — a fix on a branch that never merged (review r2-04); when git cannot count the range (a block,
@@ -509,7 +509,7 @@ stay.
 6.4 **`acceptance`** records — the record of review outcomes: `schema` · `ts` ·
 `by` · `findings` · `fixed` · `rejected` · `deferred` · `accepted` · `reframed`. Written by `review.py accept --by
 <name>` — by the session under the standing policy on a SHIP (`--by "<owner> (standing policy)"`),
-by the user's answer at a stop (`review/SKILL.md` §5.1) — refused while any finding lacks a disposition. Under a table
+otherwise by the user (`review/SKILL.md` §5.1) — refused while any finding lacks a disposition. Under a table
 with an `**Approved:**` line (§3.1.1), the gate blocks (`review-acceptance`) when a
 `finding` or `disposition` record follows the last acceptance — a new round reopens it.
 

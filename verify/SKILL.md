@@ -18,8 +18,7 @@ description: |
   **Lean is the default** (plan 7): the runner and gate are unchanged, and the judge is
   one Sonnet subagent reading one packed bundle (every input inlined, the diff capped at
   1,500 lines), with no codex. `AI_SKILLS_REVIEW_MODE=full` or `--full` restores the codex
-  judge. A unit's fix loop runs to 2 runs on its own; past that it asks, unless only
-  process nits are left (noted as accepted).
+  judge. A unit's fix loop is capped at 2 runs, plus one after a last fix (§3.9).
 allowed-tools:
   - Bash
   - Read
@@ -173,9 +172,9 @@ follows run 1 without asking: fix what the first run found, then run again. At t
   than an hour old, doc wording: note each as accepted in the unit's closing summary and
   accept the gate as reported. Never another run for a nit.
 - **Anything else** — fix a new defect, or reframe where the same check failed twice or a fix
-  raised a new edge case, and run once more. After that run the gate goes into the phase
-  report as it stands, never as passed. The user is asked only for a choice the scope does
-  not answer (`/plan` §6.9).
+  raised a new edge case, and run once more. That third run is the last: its verdict, passed or
+  not, is the unit's and goes into the phase report as it stands. The user is asked only for a
+  choice the scope does not answer (`/plan` §6.9).
 
 Lean and full runs count toward the same cap.
 

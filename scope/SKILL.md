@@ -473,8 +473,9 @@ frontends and all skills are potentially applicable.
 **`/promote` is YES (the agent asks Alex when its time comes, and never starts it: `/promote` §1)
 whenever the scope merges a deployable PR into a repo with a branch ladder**
 (develop → staging → main, or develop → main; Alex, 2026-12-26, scope 11): it takes exactly the
-scope's PRs up the ladder, heals it and proves each deploy. A repo with a single deploy branch
-keeps its merge-and-deploy flow. Chatwoot is the exception (scope 11 D27): its adapter script
+scope's PRs up the ladder, heals it and proves each deploy. A repo that deploys straight from `main`
+has no ladder for it: mark the row N/A, and add the merge to `main` to the Human Steps table, because
+that merge is its promotion to production and Alex makes it himself (`/plan` §6.9). Chatwoot is the exception (scope 11 D27): its adapter script
 promotes the whole tip and prod deploys in the host's cron window, so neither exact picks nor
 deploy proof hold there. `/plan` writes each PR into the scope's PR block, which is what `/promote` reads. The
 built-in `/ship` is not a checklist row: `/promote` hands it a red source PR, and Alex types

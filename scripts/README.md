@@ -95,7 +95,7 @@ by `test_entrypoint.py`'s compile check.
         --evidence. file:line, ADR refs and SHAs go in --evidence too (collapsed on the card).
       - Each option's why is what changes for Alex if he picks it, not how it is built.
       - Every sentence carries a fact or a judgment; cut set-up sentences.
-      - Calls already made go out as their own `--door info` packet, never inside a decision card.
+      - Calls already made go in the hand-back or the phase report, never on a card.
 
     packet_emit.py (importable)   emit(repo, unit, title, options, body, door, blocks, pid) -> id | None
       /review's packet writer (scope 10 §4.2): runs `packet.py new` with cwd = the repo under review,
@@ -110,12 +110,11 @@ by `test_entrypoint.py`'s compile check.
       wait polls driver-merge check and prints `result: merge|review|alex|gave-up|timeout — <why>`
       exit: 0 ready / retry · 1 for Alex · 2 usage or unknown repo · 3 refused, nothing opened
 
-    driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P [--driver --method squash|merge|rebase] [--handoff]
+    driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P [--driver --method squash|merge|rebase]
       stdout: one `[ok]`/`[FAIL]` line per condition, `verdict: ELIGIBLE|REFUSED …`, and who acts next:
-      `next: merge|alex|ship|wait|review — <why>` (unclassified = alex). --handoff: a refusal routed
-      ship / wait / review writes no packet, /promote §3.2 acts on it; merge adds
-      `MERGED <owner/repo>#N <sha>` + `EVENT … merged`, or `PACKET <id>` + `NOT MERGED — <why>`, or
-      `MERGED-ELSEWHERE <owner/repo>#N <sha>` + `PACKET <id>` (merged, but not at the checked head)
+      `next: merge|alex|ship|wait|review — <why>` (unclassified = alex); merge adds
+      `MERGED <owner/repo>#N <sha>` + `EVENT … merged`, or `NOT MERGED — <why>`, or
+      `MERGED-ELSEWHERE <owner/repo>#N <sha>` (merged, but not at the checked head). It raises no card.
       exit: 0 eligible / merged + event written · 1 refused / not merged · 2 usage · 4 merged, event not written
       /plan §6.8 step 3 (scope 10 §4.3). Merges only when ALL hold: caller is a driver
       (packet.py's driver_identity, /plan §5.8.2; an unreadable log refuses — `merge` refuses a non-driver before any
@@ -123,7 +122,7 @@ by `test_entrypoint.py`'s compile check.
       pmg-docs / ai-skills else `develop` (anything else — a code repo's prod `main` — is refused, never
       touched), every check finished green or skipped/neutral with at least one real green run (an empty or
       skipped-only list is vacuous, refused — so a repo with no CI, pmg-docs and ai-skills today, always
-      parks as a two-way packet for a hand merge), the unit's latest review of the repo is SHIP or accepted and
+      waits for a hand merge), the unit's latest review of the repo is SHIP or accepted by the user and
       saw the PR head (later commits plans/-only), every non-plans/ commit in merge-base..head sits in some
       review's base..head for the repo in the unit (else "unreviewed commits", named), verdict-gate.py
       --blocking reads `pass` (advisory, not-judged, predates or unknown = no merge), mergeStateStatus CLEAN/HAS_HOOKS (BLOCKED on
@@ -140,8 +139,7 @@ by `test_entrypoint.py`'s compile check.
       integration_id, by a check run from that app) with EVERY entry of its name SUCCESS or SKIPPED/NEUTRAL —
       head check-runs unreadable is no --admin; unreadable protection is no merge; any other BLOCKED refused).
       `gh pr merge --match-head-commit`, never `--auto`; the merge is read back as MERGED at the checked
-      head before the `merged` event (MERGED at another head is someone else's merge: no event, a packet) (repo, PR, base, sha; degraded review / admin / gate marker flagged). A failed
-      condition writes a two-way packet instead. What the PR changes is never a condition (/plan §6.9).
+      head before the `merged` event (MERGED at another head is someone else's merge: no event) (repo, PR, base, sha; degraded review / admin / gate marker flagged). What the PR changes is never a condition (/plan §6.9).
       Fails closed on every gh/git error, unreadable verdict, or unknown check/merge state. A transport error
       (timeout, reset, EOF, 5xx) is not one yet: reads retry after 2, 5 and 15 s, and the approval, branch update
       and merge repeat only after a read-back shows the lost one did not land.
@@ -215,7 +213,7 @@ by `test_entrypoint.py`'s compile check.
     finish-table.py init --scope DIR --phase N.P[=repo,...]... [--rows F] [--test-plan-owner N.P] [--predates N.P,...] [--evidence PATH]
     finish-table.py add  --scope DIR --rows F --change TEXT [--replace]
       exit: 0 written · 2 usage · 3 refused (exists / missing / would not parse — nothing written)
-    phase-report.py --scope DIR --unit N.P [--plan FILE [--phase N]] [--projects DIR] [--no-write]
+    phase-report.py --scope DIR --unit N.P [--plan FILE [--phase N]] [--changed "screen|data|contract: WHAT"]... [--projects DIR] [--no-write]
       saves phase-report-<unit>.md where the verify report lives (artifacts/, or the private evidence home) and prints it;
       --phase: the end of an earlier `## Phase N` of a file with several; saved as phase-report-<unit>-p<N>.md
       a missing record says so, never zero. exit: 0 printed · 2 usage (no scope folder, or no such plan or earlier phase) · 3 not saved.
@@ -313,7 +311,7 @@ address). Restart it after an update of these scripts: it keeps the code it star
 
 ## UI packets (`--type ui`, plan 10.4 task 4.1)
 
-A lane that changes a screen asks Alex to approve it with both shots in the packet. Payload
+For an open choice about a screen (/plan §6.9; a changed screen by itself asks nothing): both shots go in the packet. Payload
 (`schemas/packet.schema.json` `$defs/payload_ui`, example `scripts/tests/fixtures/packets/valid/ui-two-way.json`):
 `old` and `new` (`{image, label}`), `route`, `viewport {width,height}`, `callouts` (one string per
 behaviour change), `tenant`. Pass it with `packet.py new --type ui --payload-file F`.

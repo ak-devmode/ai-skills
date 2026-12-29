@@ -552,44 +552,44 @@ explicitly: on a direct-to-main repo a branch diff is empty by construction.
 3. **Merge your own PR — drivers only.** Once the unit is verified, a driver (a session Alex
    drives directly, or a `/concurrency` driver) merges each repo's PR for it without asking:
    `~/Projects/ai-skills/scripts/driver-merge.py merge --repo <repo> --pr <n> --scope <scope
-   folder> --unit {N}.{P} --driver --handoff --method merge` (never squash: `/promote` picks each
+   folder> --unit {N}.{P} --driver --method merge` (never squash: `/promote` picks each
    develop PR's merge commit, and `--driver` without `--method` is refused). A PR that is already
    merged, or held for `/closeout` (§11.6.1), needs nothing here.
    Run `check` first if you want the conditions without acting. The script decides, not you: it merges only when CI is green with real runs (no
-   checks, or skipped-only, is not green), the review is SHIP or accepted and saw the PR's
+   checks, or skipped-only, is not green), the review is SHIP or accepted by the user and saw the PR's
    head, every code commit in the PR sits in one of the unit's review ranges, the gate
    (run `--blocking`) reads `pass`, and the base is `develop` (code
-   repos) or `main` (kalpa-docs, pmg-docs, ai-skills). A code repo's `main` is prod: it is
-   refused and stays behind `prod-merge-gate.py`. A degraded review (fallback or lean)
+   repos) or `main` (kalpa-docs, pmg-docs, ai-skills). A code repo's `main` is production: it is
+   refused, also where the repo has no staging, and Alex starts that merge himself (§6.9). A degraded review (fallback or lean)
    still merges, flagged on the ticker; `--admin` is used only when GitHub says a review
    approval is missing (`reviewDecision` REVIEW_REQUIRED), the base's protection is exactly
    the modelled shape — an allowlist (Alex 97): non-strict required checks plus required
    reviews, everything else off; any other setting, strict checks, or a key the script does
    not know refuses it (`--admin` would bypass it unread), and every required check of the base is present on the head with every entry of its name SUCCESS (a required job
    skipped by `if:` counts, as on GitHub; one that never reported does not). Any other
-   BLOCKED is a two-way packet. Each merge posts a `merged` event (repo, PR, sha).
+   BLOCKED is refused. Each merge posts a `merged` event (repo, PR, sha).
    - **Every PR goes in the scope's PR block first** — lane or driver, merged or not:
      `~/Projects/ai-skills/scripts/ship.py prblock add <scope>/progress.md --repo <repo dir
      name> --pr <n> --unit {N}.{P} --title "<PR title>"` (idempotent; never hand-edit the
      block). `/promote` ships exactly the PRs this block lists; a PR missing from it is not
      promoted.
    - **A repo with no CI never auto-merges.** pmg-docs and ai-skills have no workflow
-     today, so their PRs always refuse on vacuous green and park as a two-way packet:
-     Alex merges by hand. That is by design — an empty check list is never green; do not
+     today, so their PRs always refuse on vacuous green: tell Alex in the terminal and the
+     phase report, and Alex merges by hand. That is by design — an empty check list is never green; do not
      work around it.
-   - **`NOT MERGED`** prints why, and `next:` says who acts: only `alex` writes a packet (two-way).
-     Otherwise fix the condition and re-run —
-     except the `driver` condition: a refused pane is a lane, which never merges; stop.
+   - **`NOT MERGED`** prints why, and `next:` says who acts; it raises no card. On `alex`, say in the
+     terminal what he must do. Otherwise fix the condition and re-run — except the `driver` condition: a refused pane is a lane, which never merges; stop.
    - **`MERGED-ELSEWHERE`** means the PR merged, but not at the head this run checked
-     (the head moved, someone else merged): no `merged` event; tell Alex — the packet asks
-     him to review the commits that landed unchecked.
+     (the head moved, someone else merged): no `merged` event. Run `/review` on
+     the commits that landed unchecked, and name them in the phase report.
    - **Exit 4** means the merge landed but the ticker event did not: run `packet.py
      flush --driver`, and tell Alex if it still fails.
    - Only the driver merges (§5.8.2 says who that is); anyone else is refused whatever `--driver`
      says. Nobody turns on GitHub auto-merge.
 4. **Phase report — print it, then move on.** Once the unit is verified (and merged, if it
    merges), run `~/Projects/ai-skills/scripts/phase-report.py --scope <scope folder> --unit
-   {N}.{P} --plan "$PLAN_FILE"`. At an earlier phase end add `--phase <n>`, from its `## Phase <n>`
+   {N}.{P} --plan "$PLAN_FILE"`, with one `--changed "<screen|data|contract>: <what>"` for each screen, data
+   change and contract the phase changed. At an earlier phase end add `--phase <n>`, from its `## Phase <n>`
    heading: the report then says that review and verify are still to come. It saves `phase-report-{N}.{P}.md` beside the unit's verify report (`artifacts/`,
    or the private evidence home, `verify-contracts.md` §7.4; it says where) and prints the same
    text: the outcome in one sentence, what is not covered (weak rows too), what is next, then
@@ -605,19 +605,19 @@ explicitly: on a direct-to-main repo a branch diff is empty by construction.
    | Gate | Does it stop? | Settled when |
    |---|---|---|
    | none, B, C, F | no | - |
-   | A human | yes: one-way packet naming what the user must do | they did it |
-   | D deploy/verify | no, but only if `/verify` recorded its deploy row as passed. Otherwise yes, also where Verify does not run (an earlier phase end, a unit under `**Predates gate:**`, `--skip-verify`) or no row covers the deploy: two-way packet saying what is waiting or what failed | the latest verdict has that row passed; without such a row, the user or a check run after the deploy says it works |
-   | E irreversible | not when the scope already says yes to the step. Otherwise yes: one-way packet naming it | the user said yes |
+   | A human | yes: say in the terminal what the user must do | they did it |
+   | D deploy/verify | only until the deploy works, which is yours to see to: wait for one that is not out, fix one that failed, then check again | the latest verdict has the deploy row passed; where no row covers it or Verify does not run (an earlier phase end, a unit under `**Predates gate:**`, `--skip-verify`), a check run after the deploy says it works |
+   | E irreversible | not when the scope already says yes to the step. Otherwise yes: a card (§6.9) | the user said yes |
 
-   **While it waits**, write: the packet (§6.9, never an inline yes/no); the clock,
-   `phase-clock.py wait "$PLAN_FILE" --card <id>`; the row's status, `⏸ Waiting ({date}) — gate
+   **While it waits**, write: the card, only for a choice §6.9 names (then never an inline yes/no); the
+   clock where it waits for the user, `phase-clock.py wait "$PLAN_FILE" [--card <id>]`; the row's status, `⏸ Waiting ({date}) — gate
    {letter}: <what for>`; both Resume Contexts, saying the same; then publish (§8.5b). Nothing is
    Done yet: not the plan, not its row in the parent scope, and no step of §11 runs. §11.8.4 says
    whether to suggest `/clear`.
    *Why before Done:* Done stops the phase's clock, so a wait opened after it is never counted
    as waiting (review 13.0-r1-09).
 
-   **When the go comes** (the user did it, said yes, or the deploy is out), close the packet and resume the
+   **When the go comes** (the user did it, said yes, or the deploy is out), close the card if there is one, resume the
    clock (§6.9 step 5), then the first line that fits:
    - **Commits were added**, other than bookkeeping (plan files, the evidence home): again from step 1; at
      an earlier phase end, from step 4.
@@ -664,13 +664,15 @@ the scope-10 cutover finishes under the rules it started with (`/review`'s linea
 point here. A card is a packet: `scripts/README.md` has `packet.py`'s contract. Two things raise one:
 - **A choice the scope does not answer**, and the agent is stuck on it. That includes any act that
   cannot be taken back outside the code (spending money, messaging real people, changing who can see
-  patient data) to which the scope does not already say yes. A stopping Gate (§6.8 step 5) and a
-  `GATE-BLOCKED` are this case: the run is stuck on something only he can do or settle.
+  patient data) to which the scope does not already say yes. A stopping Gate or a `GATE-BLOCKED` is
+  not one by itself: a step only he can do is said in the terminal and the phase report, and a deploy
+  that is not out or a failed check is the agent's to wait for or fix.
 - **A promotion to production**, when Alex named production as `/promote`'s target. Where a repo has
-  no staging, its merge to `main` is that promotion. Until that card exists he starts it himself.
+  no staging, its merge to `main` is that promotion. Nothing raises this card yet: he starts the run,
+  or makes that merge, himself. Do not tell him a card is coming.
 
 Nothing else does. A changed screen, a data change or a changed contract is a line in the phase
-report. From a branch to development to staging it just goes: no card, and no check for one. A loop
+report (`--changed`, §6.8 step 4). From a branch to development to staging it just goes: no card, and no check for one. A loop
 limit is no reason either. While Alex and the agent work on a scope together, its questions stay in
 the terminal.
 1. **One-way** (the run cannot go on without the answer, or acting on a guess could not be
@@ -682,13 +684,13 @@ the terminal.
    "change","columns":[{"name","before","after","changed"}]}]}` — the payload only, not a whole
    packet; `change` is added, changed, removed or unchanged). Print
    `PACKET <id>` (the script does) and `PARKED <id>`, then stop that line of work. When the
-   phase cannot go on without the answer, a stopping Gate (§6.8 step 5) included, run `~/Projects/ai-skills/scripts/phase-clock.py wait
+   phase cannot go on without the answer, run `~/Projects/ai-skills/scripts/phase-clock.py wait
    "$PLAN_FILE" --card <id>`: that time counts as waiting for Alex, not as work.
    **While parked, commit nothing outside `plans/` in that repo** — progress and ledger
    writes are fine; a code commit makes `check-reply` refuse the answer, and the only
    way out is `packet.py stale <id>` and a new packet.
-2. **`GATE-BLOCKED`** is a one-way packet: emit it as above, print `GATE-BLOCKED <task> —
-   <what> (PACKET <id>)`, then `PARKED <id>`.
+2. **`GATE-BLOCKED`** on such a choice: emit the packet as above, print `GATE-BLOCKED <task> —
+   <what> (PACKET <id>)`, then `PARKED <id>`. On anything else the line alone, without a packet.
 3. **Two-way** (such a choice, but cheap to undo): `packet.py new --door two-way …`, leave the
    card in the pane, continue. After each later commit, `packet.py touch <id>` refreshes its
    reversal cost.

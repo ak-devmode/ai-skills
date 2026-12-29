@@ -441,8 +441,8 @@ def run_cap_line(log, unit, run_id):
     n = finals.index(run_id) + 1
     if n < vl.VERIFY_RUN_CAP:
         return ""
-    return (f"[CONVERGENCE] verify {unit} run {n} of {vl.VERIFY_RUN_CAP}: STOP — ask the user only "
-            "for a choice the scope does not answer (verify/SKILL.md §3.9)")
+    return (f"[CONVERGENCE] verify {unit} run {n} of {vl.VERIFY_RUN_CAP}: STOP — "
+            + ("one more run, after a fix" if n == vl.VERIFY_RUN_CAP else "this verdict stands") + " (verify/SKILL.md §3.9)")
 
 
 def cmd_report(a):

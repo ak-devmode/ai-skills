@@ -133,11 +133,11 @@ PR-block row whose PR is still OPEN.
      → STOP: `#<n> (<repo>): no checkout at <headRefOid[:12]> and none could be made — <the
      error>`. Do not merge it, do not launch the run.
 
-      Every call pins the outbox to `<primary>`, so a packet or `merged` event outlives a
+      Every call pins the outbox to `<primary>`, so a `merged` event outlives a
       removed worktree (the 11.1-r6-02 loss):
 
 ```
-PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <checkout at the PR head> --pr <n> --scope <scope folder> --unit <unit> --driver --method merge --handoff
+PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <checkout at the PR head> --pr <n> --scope <scope folder> --unit <unit> --driver --method merge
 ```
 
 - [ ] **A refusal follows its `next:` line** — driver-merge classifies it; never re-judge it from

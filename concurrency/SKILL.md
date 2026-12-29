@@ -317,7 +317,7 @@ panes. Workers never `SendMessage` the supervisor.
 > counter productive." The pane read was the primary channel all along.
 
 - **Markers** (one line each, printed verbatim): `GATE-PASSED <task> — <evidence>`
-  · `GATE-BLOCKED <task> — <what Alex must do>` (emits a packet, then parks — §7.2.1)
+  · `GATE-BLOCKED <task> — <what Alex must do>` (a packet only for a choice `/plan` §6.9 names — §7.2.1)
   · `PACKET <id>` (printed by `packet.py new`, with its card) · `PARKED <id>` (stopped
   on a one-way packet) · `FIX-DONE <task>
   <ids> <shas>` · `REVIEW-DONE <task> — <verdict>, <N findings>, <report path>` ·
@@ -361,9 +361,9 @@ A lane's question to Alex is a packet, not prose in a pane. `scripts/README.md` 
   rules): one decision per packet — two questions are two packets; the title is the
   question; `--context` is the situation in plain words; each option's why says what
   changes for Alex. Task ids, doc section numbers, finding ids, file:line and SHAs go in
-  `--evidence` only. Calls already made go out as a separate `--door info` packet.
-- **`GATE-BLOCKED`** is a one-way packet: emit as above, print `GATE-BLOCKED <task> —
-  <what> (PACKET <id>)`, then `PARKED <id>`.
+  `--evidence` only. Calls already made go in the hand-back.
+- **`GATE-BLOCKED`**: with or without a packet as `/plan` §6.9 step 2 says. Without one the driver acts
+  on the line itself, and tells Alex in the terminal when it is a step only he can do.
 - **Two-way call**: `packet.py new --door two-way …`, leave the card
   it prints in the pane, keep working. After each later commit, `packet.py touch <id>`
   refreshes the card's reversal cost (commits stacked since).

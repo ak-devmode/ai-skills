@@ -12,8 +12,8 @@ description: |
   that touches it, rejected with a reason, accepted as a non-blocking process nit, or — past
   a lineage's round 3, non-blocking — deferred to a written TO-DO item). Loops run under a
   standing policy: fix and re-review through round 3, SHIP proceeds to /verify with the
-  outcomes recorded by `accept`; the user is asked only on a design decision, a repeat, no
-  SHIP by round 3, or an edge-case cascade ([CONVERGENCE] / [CASCADE] signals). When codex cannot run, a Claude pass (gstack's engine + the same rules) is the
+  outcomes recorded by `accept`; the user is asked only for a choice the scope does not
+  answer, never for a limit ([CONVERGENCE] / [CASCADE] signals). When codex cannot run, a Claude pass (gstack's engine + the same rules) is the
   fallback, and the report says so in its header.
 
   **Lean is the default** (plan 7): one packed bundle — the diff capped at 1,500 lines,
@@ -249,7 +249,7 @@ an affirmative claim's clause that resolves (here or in a repo beside it) — a 
 fixed` gets no line, nor a SHA cited for anything else;
 it writes nothing — fill each `--off-anchor` reason yourself, then re-`accept`. When every ID has one, the outcomes are recorded with
 `$RV accept --scope $SCOPE --unit $UNIT --by "<name>"` (`verify-contracts.md` §6.4) — by
-the session, under the §5.1 standing policy. `verdict-gate.py` refuses Done while any ID lacks one, and `/verify`
+the session on a SHIP, under the §5.1 standing policy, otherwise by the user. `verdict-gate.py` refuses Done while any ID lacks one, and `/verify`
 audits whether each rejection was *right*. Nothing silently dismissed, nothing silently
 dropped.
 
@@ -306,9 +306,10 @@ only for a choice the scope does not answer (`/plan` §6.9).
    replace it, narrow what it promises, or cut it. Findings that argue opposite sides
    (fixing one reopens another) are this too: take the side the scope supports.
 3. **No SHIP by round 3** — `record` prints `[CONVERGENCE] <repo> round 3 of 3: STOP`.
-   Disposition every finding; a blocking one is fixed, or the unit is not done. Then `accept`
-   ends the loop: the gate lets it stand in for the re-review of fixes disposed before it
-   (`verify-contracts.md` §5.2.1). List those fixes in the phase report as not reviewed again.
+   Disposition every finding, then run one last review, of the fix commits only. If that is no
+   SHIP either, the loop ends: the unit is not done, and the phase report says what blocks it.
+   Only the user's own `accept` stands in for a re-review (`verify-contracts.md` §5.2.1); the
+   session's never does.
 4. **An edge-case cascade** — a fix for one edge case raises another, sequential or net
    new. `record` prints `[CASCADE] <file>` when a new finding lands on a line an earlier
    finding's fix commit in the unit last changed. That is a local maximum: a better way to
@@ -342,7 +343,7 @@ primary checkout, worktrees included. **A lineage keeps the rules it started und
 findings budget, the `reopens` chain stop, the effort trial) apply only to lineages whose root
 was recorded at version 2 or later (`verify-contracts.md` §6.0).
 
-**Round cap.** Past round 3 of a lineage (only when the user asks for another round), only
+**Round cap.** Past round 3 of a lineage (stop 3's last review, or a round the user asks for), only
 `blocking` findings are fixed in the loop. `should-fix` and `note` go to the project's
 `TO-DO.md` and are recorded `dispose --deferred "<TO-DO item>"` — never `--rejected`,
 because a deferral is not a claim that the finding is wrong. Write the item first, carrying
@@ -394,35 +395,26 @@ verdict is a `reframe-verdict` record with a one-line reason. What each verdict 
   new lineage.
 - **Accepted, but it overturns a recorded decision** (`overturns`): bring it to the user
   before anything is built.
-- **Rejected:** keep fixing the findings. A reframe the reviewer proposes again after a
-  rejection is judged against that rejection, and is the user's call if it recurs.
+- **Rejected:** keep fixing the findings. The same reframe proposed again after a
+  rejection stays rejected (≥ 0.85 similarity within the lineage): `record` says so, `reframe-prepare`
+  refuses a re-judge (exit 1), and an accept recorded anyway is not taken.
 - **Not judged** (`--judge "none <reason>"`, codex unavailable): the reframe is not taken.
   Fix the findings.
 
 The same judge lists findings that re-open a recorded decision (`[DECISION] <id> re-opens
 …`). Handle each as stop 1 (a design decision), not as a fix.
 
-**Packets — the two cases that need the user.** Each writes one one-way `generic` packet
-(`scripts/packet_emit.py` → `packet.py new`, outbox in the repo under review; the driver POSTs
-it; ids are stable per review and case, so a re-run re-sends and never duplicates). The body
-names the finding ids, the lineage, the options and a recommendation. `record` or
-`reframe-record` prints `PACKET <id>` and a `[PACKET]` / `[REFRAME]` line; the inline numbered
-question stays the path when `DECISION_QUEUE_URL` is unset (the packet is still in the outbox).
-A packet that cannot be written only warns on stderr — the review never stops for it.
-Whether a reframe is the user's call is decided in one place, `verify_lib.reframe_call`, and
-every consumer (the `[REFRAME]` lines, `reframe-prepare`, `dispose --by judge`, the gate)
-asks it: it reads each reframe's latest verdict only, holds a repeat even after a later accept,
-and holds anything it cannot decide.
+**The one packet from review: an accepted reframe that overturns a recorded decision.**
+`reframe-record` prints "do not build until answered" in place of "build it", then writes one one-way
+`generic` packet (`scripts/packet_emit.py`, outbox in the repo under review; the driver POSTs it; a
+re-run re-sends it) with the finding ids, the lineage, the options and a recommendation. With
+`DECISION_QUEUE_URL` unset, or when the packet cannot be written (a warning on stderr), ask the
+printed question inline. `dispose --reframed --by judge` refuses it: it is `--by user`.
 
-1. **An accepted reframe that overturns a recorded decision.**
-   Emitted by `reframe-record`. The call is decided before anything prints: stdout says "do not build until answered" in place of "build it"
-   whether or not the packet was written, and `dispose --reframed --by judge` refuses it (it is
-   `--by user`).
-2. **A rejected reframe proposed again** — the new proposal matches (≥ 0.85 similarity) one the
-   judge already rejected in the lineage. Emitted by `record`, which prints the hold in place
-   of the judge-it line; `reframe-prepare` refuses it (exit 1) — a re-judge is never the path,
-   and an accept recorded anyway is still held (`reframe-record` emits this packet, `dispose --by
-   judge` refuses). A repeat check that cannot run is held the same way.
+Whether a reframe is the user's call is decided in one place, `verify_lib.reframe_call`, and every
+consumer (the `[REFRAME]` lines, `reframe-prepare`, `dispose --by judge`, the gate) asks it. It reads
+each reframe's latest verdict, keeps a hold for the user that an earlier one recorded, and holds
+anything it cannot decide.
 
 ---
 

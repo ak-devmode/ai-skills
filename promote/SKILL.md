@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.7.4
+version: 0.8.0
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -99,8 +99,8 @@ by run …` is not a STOP: another run is writing that level, and this one will 
 does for each unit (D43, Alex 67/68). The engine never merges a source PR: it STOPs on a
 PR-block row whose PR is still OPEN.
 
-- [ ] **Be the driver.** If this session is not yet the registered driver, register it per
-      `/plan` §5.8.2 (`dispatch-log.py --scope <scope> --status driver --pane "$HERDR_PANE_ID"`).
+- [ ] **Be the driver** (`/plan` §5.8.2). In the terminal version, register if this session is not yet
+      (`dispatch-log.py --scope <scope> --status driver --pane "$HERDR_PANE_ID"`).
       Exit 3 is a STOP: tell Alex what it said; a lane, helper or review pane never merges.
 - [ ] **One call per OPEN source PR.** The open ones are the `plan develop <repo> #<pr> needs
       its develop merge` lines from §3.1; the unit is that row's in `ship.py prblock show
@@ -163,33 +163,32 @@ only from a line a person types, so never send `/ship` into a pane yourself (`pa
       --pane <id> --worktree <dir> --pr <n> --scope <scope folder> --unit <unit>`. Its last line is
       `result: …`: `merge` → retry §3.2's call with `--repo <dir>`; `review` → as `next: review`,
       then retry; `alex`, `gave-up` or `timeout` → STOP, quoting the line.
-- [ ] **After the merge**, free the pane (`~/Projects/ai-skills/scripts/herdr-slot.py free <id>`), then remove `<tmp>` if you made
+- [ ] **After the merge**, close the pane (`herdr-ui.py close <id>`), then remove `<tmp>` if you made
       it. `worktree remove` refuses only a dirty tree, not unpushed commits, so check both first:
       `git -C <tmp> status --porcelain` and `git -C <tmp> log --oneline origin/<headRefName>..HEAD` must
       print nothing; anything they print is work /ship did not push, so tell Alex and keep `<tmp>`.
       Then `git -C <primary> worktree remove <tmp>`. A merge ends the watch.
 
 3.3 Launch the run in a visible pane. **`--to staging`** runs as below. **`--to main`** is one run
-for the whole ladder, and it is Alex's to start (Alex 72): once §3.2 is clear, open the helper
-pane and print the one line for him to type there himself. It asks for the `yes` at once, then
+for the whole ladder, and it is Alex's to start (Alex 72): once §3.2 is clear, open a pane
+(`herdr-ui.py start "<scope> main" -- zsh`) and print the one line for him to type there himself. It asks for the `yes` at once, then
 does staging, main and the after script with nobody present —
 
 ```
 python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to main <scope>...
 ```
 
-— never through `herdr pane run`, `send-keys` or this skill's Bash tool. Its TTY intent-hash
+— never through `herdr-ui.py start` or `send`, `send-keys` or this skill's Bash tool. Its TTY intent-hash
 `yes` is the prod gate. Reading that pane to relay events (§3.4) is fine; writing to it is not.
-Watch it with the `wait-output` line below and report its `DONE` or `STOP`. A staging-only run:
+Watch it with the `wait` line below and report its `DONE` or `STOP`. A staging-only run:
 
 ```
-PANE=$(~/Projects/ai-skills/scripts/herdr-pane.sh helper)
-herdr pane run "$PANE" "python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to staging <scope>..."
-herdr pane wait-output "$PANE" --regex '^(DONE|STOP)[ :]|^Traceback' --timeout 7200000
-herdr pane read "$PANE" --lines 60
+~/Projects/ai-skills/scripts/herdr-ui.py start "<scope> promote" -- python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to staging <scope>...
+herdr-ui.py wait <id> --output '^(DONE|STOP)[ :]|^Traceback' --timeout 7200
+herdr-ui.py read <id> --lines 60
 ```
 
-If `wait-output` times out while the pane's last line is a `wait` (§3.4), run it again: the queue
+If `wait` times out (exit 1) while the pane's last line is a `wait` (§3.4), run it again: the queue
 may last longer than one call.
 
 Flags: `--fast` drops the per-tier deploy waits; `--whole-tip` promotes the lower branch's

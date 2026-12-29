@@ -256,7 +256,7 @@ graphs.
 |---|---|---|
 | `plan` | 3.25.0 | How a phase ends is stated once, in §6.8, with what runs again when a Gate settles. Each phase ends in a saved report (`--phase N` for an earlier phase of one file); its Gate is settled before Done (§6.8); a checkpoint before a `## Phase` heading or at the end of the file ends a phase (§6.5); closeout is asked only at the scope's end; time per phase kept by `phase-clock.py`. Review + verify per unit, Done through the gate; self-heal with `Predates gate`; ledger `--repo` bases; finish table approved by standing policy, never asked (scope 10.5). Review outcomes run on the standing policy (WellMed 171): a SHIP proceeds to `/verify`, stops only for design, repeats, no SHIP by round 3, or a cascade. |
 | `scope` | 3.17.1 | Expected time per phase from `phase-clock.py estimate`; index rows read "Phase N — Title: summary". Step 0.9 folds matching TO-DOs it judges in straight into the plan and asks only about the ones it would leave out. Step 5.10 writes `finish-conditions.md`, §5.10.1 approved by standing policy, rows read later in the phase report; stubs carry Review/Verify tasks. |
-| `closeout` | 1.8.4 | Step 3a verdict (`--all`), lever candidates, feature-map handoff, clean-scope count. |
+| `closeout` | 1.8.5 | Step 3a verdict (`--all`), lever candidates, feature-map handoff, clean-scope count. |
 | `closeout-extended` | 1.0.1 | |
 | `cross-repo-init` | 1.5.0 | Branch survey = `repo-survey.sh`; CLAUDE template no longer writes memory paths. |
 | `markdown-style` | 1.5.0 | Only a phase-ending checkpoint carries a Gate (§8.7.1). Child plans have no own progress file; Draft→Ready is the go signal; stub deepening lands in progress.md. |

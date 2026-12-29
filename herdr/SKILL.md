@@ -1,6 +1,6 @@
 ---
 name: herdr
-version: 0.7.2
+version: 0.8.0
 description: |
   Alex's herdr WORKFLOW layer — the single source of truth for how we drive
   herdr (terminal workspace manager for AI agents) for agent work: naming, the
@@ -34,17 +34,16 @@ DAG partitioner and the dispatch gate are `/concurrency`'s; the scope→plan→
 closeout sequencing is those skills'. What lives here is *how to drive herdr
 correctly* once a skill has decided *what* to do.
 
-**Raw-CLI authority:** run `herdr --skill` and follow it for pane/workspace/
-worktree/agent mechanics (split syntax, IDs, `agent wait`, etc.). This file
-never duplicates that — it references it.
+**Two Herdrs, one command.** Agents run in the Herdr app (`$HC_TERMINAL_ID` is set; addresses `t7`,
+`machine/t7`) or in the terminal version (`$HERDR_PANE_ID`; `w1:p2`). `scripts/herdr-ui.py` starts,
+names, lists, reads, sends to, waits for and closes a lane in whichever this is (`--help`). Every
+`herdr …` command below, `herdr-slot.py` and `herdr-pane.sh` are the terminal version only; for its
+raw CLI follow `herdr --skill`, which this file never copies.
 
 ## 1. Preconditions (check before driving herdr)
 
-- herdr server answers: `herdr workspace list` exits 0. If not, report and stop —
-  **never** `brew services start` on Alex's behalf mid-skill.
-- Inside a pane: `test "${HERDR_ENV:-}" = 1`. The socket works from outside, but
-  pane-context (`$HERDR_PANE_ID`, `$HERDR_WORKSPACE_ID`) is absent and herdr's
-  own guidance is to control from within. If outside, say so and ask first.
+- `herdr-ui.py list` exits 0. Exit 3: this is in neither Herdr, so say so and ask first. Anything
+  else: report and stop, and never start or restart a Herdr server on Alex's behalf.
 - `herdr worktree list` only works from a cwd **inside a git work tree** — it
   errors `not_git_worktree` otherwise. Query worktree state per-workspace
   (`herdr workspace get <id>` / `worktree list` from the repo), not globally.
@@ -59,23 +58,14 @@ level *lies* about every other seat in it (learned live: a codex pane displayed
 `@opus`). So:
 
 - **Workspace** = the run / scope, never a seat (e.g. `57.3 run`).
-- **Tab.** The workspace's main tab is Alex's: he typically runs **two drivers** there.
-  Never split it or put agents in it. Dispatched agents go in a **new tab** the
-  dispatching skill creates in the driver's workspace, labelled for the run (e.g.
-  `153.3 lanes`), at most **3x2 = 6 panes**; a seventh agent opens the next tab
-  (`153.3 lanes 2`). This holds whatever worktree each pane's cwd is in (§5).
+- **Tab.** The main tab is Alex's, with his drivers. Never split it or put agents in it. Agents
+  open in tabs of their own beside it, `<scope> lanes`, then `<scope> lanes 2` (§5).
 - **Pane** = the task, nothing else: `<task>` for a lane, `<task> review` for its
-  review, `<task> fix` for a fix writer. No scope (the workspace and tab carry it), no
-  seat (row 2 shows the model). Row 1 truncates, so shorter is better. Set with
-  `herdr pane rename` **plus** `herdr pane report-metadata --display-agent`, both in
-  one call, read back: `~/Projects/ai-skills/scripts/herdr-pane.sh name <pane> "<name>" --source <skill>`.
-- **Driver** (a `/plan` session's own agent): `herdr agent rename $HERDR_PANE_ID driver`
-  (a label), after the registration that makes it the driver (`/plan` §5.8.2, every herdr
-  driver at Phase 0; bound to the session, refused for a pane `/concurrency` logged as a lane).
-  Lanes never register. Then run
-  `herdr-agent-view ensure`, so the attention view picks up this driver's pane at once (its 60 s
-  timer is only the backstop).
-- Auto-name from context when inside a pane via `$HERDR_PANE_ID` / `$HERDR_WORKSPACE_ID`.
+  review, `<task> fix` for a fix writer. Row 1 truncates, so shorter is better. `herdr-ui.py start`
+  sets it; `herdr-ui.py name <lane> "<name>"` changes it.
+- **Driver** (a `/plan` session's own agent): only in the terminal version, after the registration of
+  `/plan` §5.8.2: `herdr agent rename $HERDR_PANE_ID driver`, then `herdr-agent-view ensure`, so the
+  attention view picks the pane up at once. Lanes never register.
 
 ## 3. Worktree-per-scope lifecycle (model B)
 
@@ -89,13 +79,10 @@ isolation) and opt-in for a solo `/plan`. herdr manages the checkout path under
   detaches it afterwards. Trust is per exact folder (§4), so six fixed folders trusted once by
   `scripts/pretrust.py` (Alex runs it per repo per machine) end the trust-dialog stalls. The
   herdr-managed worktree below is for a solo `/plan` only. A seventh concurrent writer, or a repo
-  not yet pre-trusted, gets a plain worktree and a claimed pane:
-  ```
-  git -C <repo> worktree add <repo>.lanes/<task> -b <branch> origin/<trunk>
-  herdr-slot.py claim --scope <scope> --name <task> --cwd <repo>.lanes/<task>
-  ```
-  Teardown: `herdr-slot.py free <pane>`, then `git -C <repo> worktree remove <repo>.lanes/<task>`.
-  **Never move a pane into the lanes tab:** only a claim (§5) makes a pane a lane's, and an
+  not yet pre-trusted, gets a plain worktree, `git -C <repo> worktree add <repo>.lanes/<task>
+  -b <branch> origin/<trunk>`, started in like any slot (§5) and removed with `git -C <repo>
+  worktree remove` once its lane is closed.
+  **Never move a pane into the lanes tab:** only a start (§5) makes a pane a lane's, and an
   unclaimed one can register as a driver.
 
 - **Create + bind** (the space *is* the worktree-workspace, born that way — do
@@ -113,7 +100,7 @@ isolation) and opt-in for a solo `/plan`. herdr manages the checkout path under
   together** (he accepts a phase's verification or review, approves a merge, or closes a
   scope or wave), take that as the signal and tear that work down without pinging him
   again: he has looked at what he wanted to. Free the finished lane and review panes from
-  the driver's pane (`herdr-slot.py free <pane>`, §5; never from inside the pane or a script),
+  the driver's pane (`herdr-ui.py close <lane>`, §5; never from inside the pane or a script),
   and run the scope's teardown script for merged worktrees and branches (`/concurrency`
   §8). If auto mode refuses a step, hand him the single `bash ~/cc/<scope>-teardown.sh`
   line in the same reply, not as a new question. Live or unmerged lanes are never
@@ -162,9 +149,8 @@ permission prompt (the auto-mode classifier blocks it, correctly). Fix it at
 
 ## 5. Default concurrency pane layout
 
-Alex, 2026-10-05 (replaces the 2026-08-30 "driver left, workers right in one tab,
-no tabs" layout). The main tab holds Alex's drivers (usually two) and nothing else.
-Agents go in their own tab:
+Alex, 2026-10-05; the same in the app since 2026-12-29. The main tab holds Alex's drivers and
+nothing else. Agents go in their own tab:
 
 ```
 main tab (Alex's)          "<scope> lanes" tab (the skill's)
@@ -176,41 +162,34 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
                             3x2 max; a7 opens "<scope> lanes 2"
 ```
 
-- **Get every agent pane from `~/Projects/ai-skills/scripts/herdr-slot.py claim --scope <scope>
-  --name "<task>" --cwd <checkout> [--machine HOST --workspace ID]`** (Alex, 2026-12-24) — lanes,
-  reviews, fix writers and helpers alike. It prints `<pane> <a1..a6> <tab label>`: the next empty
-  pane, else a hole it refills, else a new tab of six. It prints a pane only once its shell is in
-  `--cwd` and the dispatch log of the pane's own machine says it is a lane's, so nothing run there
-  can register as a driver. On another machine it refuses while the ai-skills clone there is behind
-  origin/main, and prints the command for Alex; never pull that clone yourself (`/concurrency`
-  §5.1 step 3). Never run `herdr pane split`, `tab create`
-  or `workspace create` for an agent.
-- **Finished pane: `herdr-slot.py free <pane>`, never `herdr pane close`.** `free` ends the idle
-  agent, releases it (only this does; a `done` record leaves it a lane's) and keeps the pane. Closing one lets its neighbours grow into the hole, which is how a
-  tab ends up with three uneven panes. Close the whole tab once every slot in it is free.
-- `herdr-slot.py status [--machine HOST]` lists each slot and how many agents are working.
+- **Open every agent with one command,** lanes, reviews, fix writers and helpers alike:
+  ```
+  ~/Projects/ai-skills/scripts/herdr-ui.py [--machine HOST] start "<task>" --scope <scope> --cwd <checkout> -- <command>
+  ```
+  It takes the next empty place, else refills a hole, else opens a new tab of six, and prints the
+  lane's address. Before the command runs, the shell is in `--cwd` and the dispatch log of the lane's
+  own machine says it is a lane's, so nothing there can register as a driver. A start that fails
+  prints no address: read its reason before trying again. Variables go behind `env`:
+  `-- env CLAUDE_CODE_DISABLE_1M_CONTEXT=1 claude-int --model opus … "<prompt>"`. Never run
+  `herdr pane split`, `tab create` or `workspace create` for an agent.
+- **On another machine** it refuses while the ai-skills clone there is behind origin/main, and prints
+  the command for Alex; never pull that clone yourself (`/concurrency` §5.1 step 3). The terminal
+  version also wants `--workspace <id there>`. The app shows no other machine's terminal in a tab
+  here: that lane has no place in the grid and nests under its driver in the sidebar.
+- **Finished: `herdr-ui.py close <lane>`, never `herdr pane close`** or closing it by hand. It ends the
+  idle agent, releases the terminal (only this does; a `done` record leaves it a lane's) and keeps
+  the place, so its neighbours do not grow into the hole. The app closes a tab with its last lane; in the
+  terminal version close the tab once every slot is free.
 - **How many (Alex, 2026-12-24):** 4-6 working agents on the MBA is normal, across all
-  workspaces. 7-8 is a stopgap and prints a warning. Past 8 `claim` exits 4: ask Alex, then pass
-  `--over`, or place the lane on homelab2026, which has no limit here.
-- `claim` builds new tabs with `~/Projects/ai-skills/scripts/herdr-pane.sh grid "<label>" [--workspace ID]
-  [--cwd DIR] [--machine HOST]`** — it applies the order below and prints the six pane ids.
-- **Columns first, then rows.** A split divides only the pane it is given, so splitting
-  a1 down before cutting the columns gives a2 the full width (hit live 2026-11-15: a
-  full-width bottom pane with five small ones above). Build the three columns, then
-  halve each one: a3 splits a1 **right** `--ratio 0.333`; a5 splits a3 **right**
-  `--ratio 0.5`; then a2 splits a1 **down**, a4 splits a3 **down**, a6 splits a5
-  **down**, each `--ratio 0.5`. `--ratio` is the share the split pane keeps, so these
-  give an even 3x2 (read back: six panes of equal `stty size`). Slots stay numbered
-  column by column (a1/a2 left, a3/a4 middle, a5/a6 right). Use `--cwd <that lane's
-  checkout>` and `--no-focus` on every split, so the driver keeps focus.
+  workspaces and both Herdrs. 7-8 is a stopgap and prints a warning. Past 8 `start` exits 4: ask Alex,
+  then pass `--over`, or place the lane on homelab2026, which has no limit here. A lane opening its own
+  helper or review always passes `--over`: it never waits for that yes.
+- **Columns first, then rows,** if you ever build a grid by hand: a split divides only the pane it is
+  given. `herdr-pane.sh grid` does it for the terminal version. Slots count column by column (a1/a2
+  left, a3/a4 middle, a5/a6 right).
 - **Never reuse a loop variable across helpers in a launch script.** A `for i` inside a
   start-with-retry helper clobbered the caller's slot counter, and five lanes were sent
   to one pane (2026-11-15). Use `local` or distinct names.
-- **Names:** each pane carries its task name (§2). The tab label names the run, so
-  Alex can find a lane from its pane name without hunting through workspaces.
-- A helper pane a worker opens takes the next slot too
-  (`~/Projects/ai-skills/scripts/herdr-pane.sh helper`, which prints the pane id). Never the
-  main tab, never a new workspace, never a split of its own pane.
 
 ## 6. Model routing table
 
@@ -242,13 +221,13 @@ not an account, so it keeps its row unchanged. Which account and machine a lane 
 homelab2026 is a saved herdr machine (`herdr machine list`); its spaces show in the
 MBA's sidebar beside the local ones. Driving it from the MBA:
 
-- **Every command for a box pane carries `herdr --machine homelab2026 …`**, discovery
-  and every later call alike. Without it the command hits the local server, even while
-  the TUI has the box selected. Never combine it with `--session` / `--remote`.
+- **`herdr-ui.py --machine homelab2026 …` for every box lane**; a raw `herdr` command carries
+  `--machine homelab2026` too, or it hits the local server even while the TUI has the box selected.
+  Never combine it with `--session` / `--remote`.
 - **Ids are per server.** The box has its own `w1:p1` and its own agent names: read
   them from that server's JSON, never reuse a local id, and never `--current`.
 - **Worktrees on the box:** `ssh homelab2026 'git -C ~/Projects/<repo> worktree add
-  ~/Projects/<repo>.lanes/<task> -b <branch> <base>'`, then a claim with `--machine` (§3) — `<base>` is the commit
+  ~/Projects/<repo>.lanes/<task> -b <branch> <base>'`, then a start with `--machine` (§5) — `<base>` is the commit
   `placement.py check-base` passed, named so the box can resolve it: `origin/<trunk>`
   for a fresh lane, the pushed `origin/<branch>` or a SHA on origin when the lane needs
   more; remote paths must be `~/`-relative or absolute. Fetch the box's clone first, quoted so `~` expands on
@@ -260,8 +239,6 @@ MBA's sidebar beside the local ones. Driving it from the MBA:
   so Alex answered it in the pane. A second herdr worktree of the same repo then opened
   with no dialog. Assume one approval per repo only for herdr-created worktrees; expect
   the dialog again for a new repo or a plain `git worktree add` path (§4).
-- **Naming a box pane:** `scripts/herdr-pane.sh name <pane> "<name>" --machine
-  homelab2026` (§2 — the same two calls, against the box's server).
 - **Routing rule.** A lane goes to the box only when its base is on origin
   (`placement.py check-base`); its branch comes back to the MBA by `placement.py
   fetch-back` (git fetch over ssh), never by a worker push. Usage headroom, job size and
@@ -358,11 +335,10 @@ curl both endpoint styles before touching account settings.
   `~/Projects/ai-skills/scripts/lane-signal.py` — `run` wraps a headless lane (its exit writes
   the file), `done` is an interactive lane's last tool call, `wait` is the driver's watcher
   (`DONE` / `BLOCKED` / `IDLE-NO-SIGNAL` / `TIMEOUT`). A regex on a printed done-marker missed
-  paraphrased endings and fired on markers quoted in prompts. `herdr pane wait-output <pane>
-  --match "<marker>"` stays for content markers only. Which states a finished agent reports, and
-  how to wait on them: `/concurrency` §7.1.
+  paraphrased endings and fired on markers quoted in prompts. `herdr-ui.py wait <lane> --output
+  "<regex>"` is for content markers only. Which states a finished agent reports: `/concurrency` §7.1.
   A lane parked on a decision packet prints `PARKED <id>` and never reaches its
-  done-marker until answered, so wait on both: `--regex "PARTITION-DONE|PARKED "`
-  (`/concurrency` §7.2.1). herdr's `blocked` state does not cover a parked lane.
+  done-marker until answered, so wait on both: `--output "PARTITION-DONE|PARKED "`
+  (`/concurrency` §7.2.1). The `blocked` state does not cover a parked lane.
 - `pane.report_agent` states: `idle | working | blocked | done | unknown`.
   `unknown` is not proof of completion; `blocked` = an approval/question UI.

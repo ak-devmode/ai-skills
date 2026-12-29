@@ -7,11 +7,11 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 <!-- plans-index:begin -->
 | # | Status | Folder | Description | Created by |
 |---|---|---|---|---|
-| 12 | 🔄 In progress (2026-12-25) — 12.1 done, 12.2 merged and in use | `12-heavy-work-queue/` | Adds one command, `heavy`, that runs any big test or build on homelab2026 with the caller's exact files and returns its output and exit code, so the MBA stops slowing down when several agents work at once. Each run gets its own throwaway Postgres and RabbitMQ. When Alex asks, or homelab is full or unreachable, an AWS machine starts after a yes, deletes itself when idle, and stays under a monthly cap kept in private config. `/verify` then runs its checks through the same queue. It starts by fixing the `verdict-gate.py` memory growth that once starved homelab. | Alex |
-| 12.1 | ✅ Done (2026-12-25) — growth already fixed by #34/#35; evidence and regression test added | `12-heavy-work-queue/` | Phase 1 — verdict-gate.py stops eating memory: cause, bound and a regression test. | Alex |
-| 12.2 | ✅ Done (2026-12-28) — merged, in use and measured; Alex accepted the final check with two small gaps left, both in TO-DO.md ⚠ verify advisory: 7 blocked — see artifacts/verify-12.2-report.md | `12-heavy-work-queue/` | Phase 2 — heavy on homelab: queue, limits, reattach, own database per run, MBA fallback; sessions told to use it, then measured. | Alex |
-| 12.3 | ✅ Done (2026-12-28) — merged and live; Alex accepted that a machine frozen within seconds of a job's end loses that result ⚠ verify advisory: 1 blocked — see artifacts/verify-12.3-report.md | `12-heavy-work-queue/` | Phase 3 — AWS on demand: ask first, delete when idle, monthly cap, settings in private config. | Alex |
-| 12.4 | ✅ Done (2026-12-28) — merged (#74); /verify tests a clean copy, long checks go through heavy | `12-heavy-work-queue/` | Phase 4 — /verify through the queue, always on a clean copy of the reviewed commit. | Alex |
+| 12 | ✅ Done (2026-12-28) ⚠ verify failed p2-scope-deliverables, heavy-tests, heavy-db-tests, heavy-week-1, database-trial, slots-measured, p3-scope-deliverables, review:ai-skills — accepted by Alex, see TO-DO.md | `archive/12-heavy-work-queue/` | Adds one command, `heavy`, that runs any big test or build on homelab2026 with the caller's exact files and returns its output and exit code, so the MBA stops slowing down when several agents work at once. Each run gets its own throwaway Postgres and RabbitMQ. When Alex asks, or homelab is full or unreachable, an AWS machine starts after a yes, deletes itself when idle, and stays under a monthly cap kept in private config. `/verify` then runs its checks through the same queue. It starts by fixing the `verdict-gate.py` memory growth that once starved homelab. | Alex |
+| 12.1 | ✅ Done (2026-12-25) — growth already fixed by #34/#35; evidence and regression test added | `archive/12-heavy-work-queue/` | Phase 1 — verdict-gate.py stops eating memory: cause, bound and a regression test. | Alex |
+| 12.2 | ✅ Done (2026-12-28) — merged, in use and measured; Alex accepted the final check with two small gaps left, both in TO-DO.md ⚠ verify advisory: 7 blocked — see artifacts/verify-12.2-report.md | `archive/12-heavy-work-queue/` | Phase 2 — heavy on homelab: queue, limits, reattach, own database per run, MBA fallback; sessions told to use it, then measured. | Alex |
+| 12.3 | ✅ Done (2026-12-28) — merged and live; Alex accepted that a machine frozen within seconds of a job's end loses that result ⚠ verify advisory: 1 blocked — see artifacts/verify-12.3-report.md | `archive/12-heavy-work-queue/` | Phase 3 — AWS on demand: ask first, delete when idle, monthly cap, settings in private config. | Alex |
+| 12.4 | ✅ Done (2026-12-28) — merged (#74); /verify tests a clean copy, long checks go through heavy | `archive/12-heavy-work-queue/` | Phase 4 — /verify through the queue, always on a clean copy of the reviewed commit. | Alex |
 <!-- plans-index:end -->
 
 ## Operating Contract (pinned — survives compaction; re-read on every resume)
@@ -29,7 +29,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 ## Resume Context
 **Scope:** ~/Projects/ai-skills/plans/12-heavy-work-queue/scope.md
 **Last action:** All four plans complete; Alex accepted 12.2's final check as reported (2026-12-28)
-**Next action:** none; `/closeout` archives the scope
+**Next action:** none; archived by `/closeout` 2026-12-28
 **Open blockers:** none
 **Key files changed:** scripts/heavy.py, scripts/snapshot_lib.py, scripts/port-driver.py (merged to `main`, PR #60)
 
@@ -66,6 +66,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 2026-12-28 | /plan | Done | 12.3-heavy-work-queue-PLAN.md complete — merged and live (ai-skills #73, dev-workbench #19) |
 | 2026-12-28 | /plan | Done | 12.4-heavy-work-queue-PLAN.md complete — merged (#74) |
 | 2026-12-28 | /plan | Done | 12.2-heavy-work-queue-PLAN.md complete — merged, in use and measured (#60, #76, dev-workbench #12); final check accepted by Alex with 7 blocks. TODOs extracted to TO-DO.md |
+| 2026-12-28 | /closeout | Done | ARCHITECTURE.md and CLAUDE.md updated, open checks and four evidence gaps in TO-DO.md, scope archived. 12.1's and 12.2's "never reviewed" blocks are other work on `main`; not carried over. Full suite on homelab2026: 1101 run, 2 failed, both pass alone; in TO-DO.md |
 
 ---
 

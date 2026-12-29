@@ -402,6 +402,18 @@ Touches: scripts/{resolve-identifiers,verdict-gate,finish-table,lever-candidates
 - [ ] **`external-announcement-receipt`** — Attach a dated link or delivery receipt for the sent team announcement to the scope artifacts. · gap: The rollout announcement's delivery cannot be checked from the repository artifacts.
       Touches: ai-skills · p3-scope-deliverables
       Sighting: ai-skills/5-verify-lever · run 5.3-20260929T065028-d319 · 2026-09-29
+- [ ] **`reproducible-usage-report`** — Retain the bounded queue/session inputs and an aggregation script reproducing the report's window, totals and classifications. · gap: Only the local queue portion could be independently checked.
+      Touches: ai-skills · heavy-week-1
+      Sighting: ai-skills/12-heavy-work-queue · run 12.2-20261228T122710-a249 · 2026-12-28
+- [ ] **`service-cleanup-kill-matrix`** — Run a --db --mq job, cancel or kill it, and assert both labeled services are absent. · gap: No kill test starts RabbitMQ.
+      Touches: ai-skills · heavy-db-tests
+      Sighting: ai-skills/12-heavy-work-queue · run 12.2-20261228T122710-a249 · 2026-12-28
+- [ ] **`retained-suite-receipts`** — Attach both heavy job records with start/end times, reviewed commits, exit codes and suite output. · gap: Successful results and concurrent execution are supported only by a summary.
+      Touches: ai-skills · database-trial
+      Sighting: ai-skills/12-heavy-work-queue · run 12.2-20261228T122710-a249 · 2026-12-28
+- [ ] **`retained-capacity-receipts`** — Retain each round's runner configuration, job records and timestamped resource/probe samples. · gap: The three-slot and four-slot measurements lack inspectable underlying records.
+      Touches: ai-skills · slots-measured
+      Sighting: ai-skills/12-heavy-work-queue · run 12.2-20261228T122710-a249 · 2026-12-28
 
 
 ## /verify + the verification lever — scope closeout (Scope 5)
@@ -525,7 +537,7 @@ Touches: scripts/repo-graph-check.py · scripts/packet.py · /plan §5.6.1
 - [ ] **`packet.py`'s one-way staleness check hard-codes `plans/` as the bookkeeping path** (line 811). In kalpa-iris the plans dir is `iris-docs/plans/`, so every progress or index commit while a lane is parked counts as "paths outside plans/ moved" and refuses the packet as stale. Fix: take the plans dir from `resolve-plans-dir.sh` (relative to the repo root) instead of the literal.
 
 ## heavy work queue (Plan 12.2)
-Source: plans/12-heavy-work-queue/progress.md
+Source: plans/archive/12-heavy-work-queue/progress.md
 Touches: ai-skills, dev-workbench · scripts/heavy.py · config/heavy/heavy.toml
 
 - [x] About 2026-12-31: measure the first days of `heavy` and run `/verify 12.2`. — Done 2026-12-28: artifacts/heavy-week-1.md; final check accepted by Alex. What is left is in "Heavy work queue (Plan 12.2)" below.
@@ -544,7 +556,7 @@ Touches: scripts/resolve-identifiers.py · templates/verify-contracts.md
 - [ ] **/verify can't isolate a unit merged to main alongside other scopes.** The judge takes one `base..head` per repo. 11.2 merged through #59 and #63 between scope 12, `pha-handover` and #54, so every range that holds 11.2's work also holds theirs. The judge then failed `p2-no-overbuild` and `p2-scope-deliverables` on #54's footprint follow, and the gate wanted reviews of other PRs' commits. Fix: let a unit's range be the union of its review lineages' ranges from `review-<unit>.jsonl`, not a span on trunk.
 
 ## Heavy work queue (Plan 12.2)
-Source: plans/12-heavy-work-queue/progress.md
+Source: plans/archive/12-heavy-work-queue/progress.md
 Touches: ai-skills, dev-workbench · scripts/snapshot_lib.py, scripts/heavy.py, scripts/port-driver.py
 
 - [ ] [review 12.2-r8-01] `is_secret` in scripts/snapshot_lib.py treats only `secrets/` as a secret folder, so `credentials/token.json` is not recognized. Ignored: `heavy` leaves it behind without naming it. Not ignored: `heavy` and `port-driver.py` send it to homelab2026. Widen the shared rule and test both tools. Alex, 2026-12-28: later, not a blocker.
@@ -552,3 +564,16 @@ Touches: ai-skills, dev-workbench · scripts/snapshot_lib.py, scripts/heavy.py, 
 - [ ] Test that a killed `heavy` job's RabbitMQ is cleaned up. `test_killed_with_a_database` and `test_killed_supervisor_with_a_database` in scripts/tests/test_heavy_services.py start Postgres only. (/verify 12.2, 2026-12-28.)
 - [ ] `port-driver.py` moves a repo with submodules or Git LFS without their contents and does not say so. `heavy.py` refuses such a repo (`refuse_partial()`); use the same check.
 - [ ] In a `heavy` job, `docker build` runs in Docker's own process group, outside the job's memory limit, and networks and volumes that the job creates are not removed.
+- [ ] `test_large_scope_stays_under_the_ceilings` (scripts/tests/test_verdict_gate_limits.py) fails in a full run on homelab2026 (155 MB, ceiling 150) and passes alone, 3 of 3. The gate is not the cause: on Linux `ru_maxrss` of a child starts from the memory of the process that launched it, here the whole test runner (`true` launched from a 200 MB runner reports 412 MB). Launch the gate from a small fresh process, or read its own peak. (Closeout, 2026-12-28.)
+- [ ] `test_slow_drip_server_cannot_hold_the_caller_past_the_deadline` (scripts/tests/test_packet.py, scope 10) failed once in a full run on homelab2026: no `Blocked` note in the output. Passes alone, 3 of 3; cause not found. (Closeout, 2026-12-28.)
+
+## ai-skills/12-heavy-work-queue
+
+- [ ] verify failed: p2-scope-deliverables (12.2) — one missing warning; the `left_behind()` item under "Heavy work queue (Plan 12.2)" is the fix
+- [ ] verify failed: heavy-tests (12.2) — same cause: no test for a named file inside an ignored folder; all 36 tests pass
+- [ ] verify failed: heavy-db-tests (12.2) — no RabbitMQ kill test; the item under "Heavy work queue (Plan 12.2)" is the fix
+- [ ] verify failed: heavy-week-1 (12.2) — evidence only: the second judge could not reach homelab2026; the first read the records and passed it
+- [ ] verify failed: database-trial (12.2) — evidence only, as heavy-week-1
+- [ ] verify failed: slots-measured (12.2) — evidence only, as heavy-week-1
+- [ ] verify failed: p3-scope-deliverables (12.3) — accepted by Alex 2026-12-28: a machine frozen within seconds of a job ending loses that result; reopen only if it happens
+

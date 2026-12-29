@@ -181,7 +181,8 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
 - **Finished: `herdr-ui.py close <lane>`, never `herdr pane close`** or closing it by hand. It ends the
   idle agent, releases the terminal (only this does; a `done` record leaves it a lane's) and keeps
   the place, so its neighbours do not grow into the hole. Without `--force` it refuses anything but an idle
-  agent, an idle shell or a program that has ended. No tab closes by itself: at the end of the run
+  agent, an idle shell or a program that has ended. The app drops a lanes tab once all
+  six lanes in it have ended by themselves; every other one stays: at the end of the run
   `herdr-ui.py close-tabs --scope <scope>` closes the app's lanes tabs without a lane; in the terminal
   version close the tab once every slot is free.
 - **How many (Alex, 2026-12-24):** 4-6 working agents on the MBA is normal, across all

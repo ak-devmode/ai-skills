@@ -1206,7 +1206,8 @@ class App(Ui):
             return f"what nobody can say now ({exc})"
 
     def close_tabs(self, scope=None, workspace=None):
-        """Close this driver's lanes tabs that hold nothing but empty places: [(name, "" or why it is still open)]."""
+        """Close this driver's lanes tabs that hold nothing but empty places: [(name, "" or why it is still open)]. One whose
+        six lanes ended by themselves holds nothing, and the app has dropped it."""
         driver, _, space, scope = self.whose(scope, workspace)
         if not space:
             raise Stop("no space here shows this driver, so it has no lanes tabs")

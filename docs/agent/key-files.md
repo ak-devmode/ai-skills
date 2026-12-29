@@ -48,6 +48,7 @@ scripts/ledger-init.sh          — /plan §5.13 closeout-prep.md bootstrap / ph
 scripts/dispatch-log.py         — /concurrency JSONL dispatch log, read-back verified
 scripts/placement.py            — /concurrency §5.1 facts: headroom per machine × account × seat, box base check, fetch-back
 scripts/herdr-pane.sh           — herdr pane identity (rename + metadata) + grid builder
+scripts/herdr-ui.py             — the one way scripts reach Herdr: the app or the terminal version
 scripts/herdr-slot.py           — claim / free / status for the panes of the 3x2 lanes grid
 scripts/heavy.py                — run a big test or build on another machine, queued (/plan §6.3.1)
 scripts/heavy_vm.py             — its AWS machine on demand: heavy-vm.yaml (stack), heavy-vm-setup.sh (tools), heavy-vm-gate.py (the yes)

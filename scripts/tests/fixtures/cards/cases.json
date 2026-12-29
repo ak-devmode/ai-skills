@@ -132,6 +132,9 @@
 {"name": "replaced with a turn", "set": {"id": "ev-0123456789ab", "by": "mac/t2", "why": "its contents changed", "turn": "ev-0123456789aa", "replaced_by": "cd-0123456789ac"}, "drop": [], "def": "expire", "valid": false},
 {"name": "next phase of another scope", "set": {"id": "ev-0123456789ab", "by": "mac/t2", "turn": "ev-0123456789aa", "phase": "7.2", "next_phase": "8.1"}, "drop": [], "def": "phase_end", "valid": false},
 {"name": "image that is only a PNG signature", "set": {"detail": {"story": "s", "images": [{"caption": "x", "png": "data:image/png;base64,iVBORw0KGgo="}]}}, "drop": [], "def": null, "valid": false},
-{"name": "image cut off", "set": {"detail": {"story": "s", "images": [{"caption": "x", "png": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAA"}]}}, "drop": [], "def": null, "valid": false}
+{"name": "image cut off", "set": {"detail": {"story": "s", "images": [{"caption": "x", "png": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAA"}]}}, "drop": [], "def": null, "valid": false},
+{"name": "image without image data", "set": {"detail": {"story": "s", "images": [{"caption": "x", "png": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAAElFTkSuQmCC"}]}}, "drop": [], "def": null, "valid": false},
+{"name": "alarm that asks", "set": {"kind": "alarm", "alert": "production_broken", "environment": "production", "question": "Should we turn off access?!"}, "drop": ["options", "recommended"], "def": null, "valid": false},
+{"name": "alarm that asks, full-width mark", "set": {"kind": "alarm", "alert": "production_broken", "environment": "production", "question": "Turn off access\uff1f"}, "drop": ["options", "recommended"], "def": null, "valid": false}
 ]
 }

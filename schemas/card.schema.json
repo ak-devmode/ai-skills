@@ -38,7 +38,7 @@
     {"if": {"properties": {"kind": {"const": "decision"}}, "required": ["kind"]}, "then": {"required": ["options"], "properties": {"pr": {"enum": []}, "promotion": {"enum": []}}}},
     {"if": {"properties": {"kind": {"const": "merge"}}, "required": ["kind"]}, "then": {"required": ["options", "pr"], "properties": {"promotion": {"enum": []}}}},
     {"if": {"properties": {"kind": {"const": "promotion"}}, "required": ["kind"]}, "then": {"required": ["promotion"], "properties": {"options": {"enum": []}, "recommended": {"enum": []}, "pr": {"enum": []}, "ruling": {"enum": []}, "door": {"const": "one-way"}, "environment": {"const": "production"}}}},
-    {"if": {"properties": {"kind": {"const": "alarm"}}, "required": ["kind"]}, "then": {"properties": {"options": {"enum": []}, "recommended": {"enum": []}, "pr": {"enum": []}, "promotion": {"enum": []}, "ruling": {"enum": []}, "pattern": {"enum": []}, "door": {"const": "two-way"}}}},
+    {"if": {"properties": {"kind": {"const": "alarm"}}, "required": ["kind"]}, "then": {"properties": {"options": {"enum": []}, "recommended": {"enum": []}, "pr": {"enum": []}, "promotion": {"enum": []}, "ruling": {"enum": []}, "pattern": {"enum": []}, "door": {"const": "two-way"}, "question": {"$comment": "a headline, not a question", "pattern": "^[^?\\uff1f]*(?![\\s\\S])"}}}},
     {"$comment": "production is always Alex's yes", "if": {"properties": {"environment": {"const": "production"}, "kind": {"enum": ["decision", "merge", "promotion"]}}, "required": ["environment", "kind"]}, "then": {"properties": {"door": {"const": "one-way"}}}},
     {"$comment": "a ruling never answers a one-way door", "if": {"required": ["ruling"]}, "then": {"properties": {"door": {"const": "two-way"}}}}
   ],

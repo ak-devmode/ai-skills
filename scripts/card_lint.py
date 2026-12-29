@@ -7,7 +7,7 @@ consequence, option labels and their consequences. Three refusals:
   acronym      two or more capitals in a row, not explained in the summary itself as
                `Full Words (FW)` or `FW (full words)`, not an everyday one, not in the names file
   label        a name only an agent uses: task, finding and card numbers, commits, paths, flags,
-               code names, `repo#12`, this card's own phase number
+               code names, `repo#12`, this card's own phase in brackets
   consequence  missing, a placeholder, or the question or label said again word for word
 
 It cannot judge whether a sentence is clear; it catches what is never clear. The names file
@@ -35,7 +35,7 @@ import schema_check  # noqa: E402
 SCHEMA = schema_check.SCHEMA_PATH.with_name("card.schema.json")
 WORDS = "~/.config/decision-queue/words"
 EVERYDAY = set("AI AM PM OK ID IT PDF SMS USB VPN QR PR TV PC KB MB GB TB UK US EU".split())
-ACRONYM = re.compile(r"(?<!\w)(?:[A-Za-z]*[A-Z]{2,}[A-Za-z]*\d*(?![\w])|(?:[A-Z]\.){2,})")
+ACRONYM = re.compile(r"(?<!\w)(?:[A-Za-z]*[A-Z]{2,}[A-Za-z]*\d*(?![\w])|[A-Z](?:\.[A-Z])+\.?(?!\w))")
 LABELS = [(what, re.compile(rx, flags)) for what, rx, flags in (
     ("a task, phase or finding number",
      r"\b(?:task|scope|unit|finding)s? \d+(?:\.\w+)*|\b(?:phase|round|gate|step|stage|item)s? \d+\.\d+(?:\.\w+)*", re.I),
@@ -80,8 +80,7 @@ def lint(card, known=()):
     errs, fields = [], parts(card)
     summary = "\n".join(t for _, t in fields)
     known_rx = [re.compile(rf"(?<!\w){re.escape(k)}(?!\w)") for k in known if k.strip()]
-    phase = re.escape(card.get("phase") or "")
-    own = [re.compile(rf"(?<![\w.]){phase}(?![\w%])" if "." in phase else rf"\[{phase}\]")] if phase else []
+    own = [re.compile(rf"\[{re.escape(card['phase'])}\]")] if card.get("phase") else []
     for field, text in fields:
         for rx in known_rx:
             text = rx.sub("it", text)
@@ -95,8 +94,6 @@ def lint(card, known=()):
                 errs.append(f"{field}: {a} is not explained: write it out, or put a name Alex knows in {WORDS}")
     if card["kind"] in ("decision", "merge") and not card["question"].rstrip().endswith("?"):
         errs.append("question: ask it as a question, ending in ?")
-    if card["kind"] == "alarm" and card["question"].rstrip().endswith("?"):
-        errs.append("question: an alarm says what is broken, not a question")
     labels = {f"option {o['id']} consequence": o["label"] for o in card.get("options") or []}
     labels["consequence"] = card.get("question") or ""
     for field, text in fields:
@@ -119,10 +116,10 @@ def exists(at):
 
 
 def is_png(uri):
-    """From its header to its end mark, so not a cut-off one; the pixels are not read."""
+    """With header, image data and end mark, so not a cut-off one; the pixels are not read."""
     try:
         raw = base64.b64decode(uri.split(",", 1)[1], validate=True)
-        return raw.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") and raw.endswith(b"\0\0\0\0IEND\xaeB`\x82")
+        return b"IDAT" in raw and raw.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") and raw.endswith(b"\0\0\0\0IEND\xaeB`\x82")
     except ValueError:
         return False
 

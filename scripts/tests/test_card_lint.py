@@ -48,7 +48,7 @@ class Lint(unittest.TestCase):
 
     def test_acronyms(self):
         for q in ("Should the HMAC change?", "Drop the gRPC route?", "Which RPCs stay?", "Keep the SKU2 list?",
-                  "Keep the HMAC (old format)?", "Keep the HMAC (for now)?", "Drop the pre-HMAC check?", "Keep the F.D.Q.?"):
+                  "Keep the HMAC (old format)?", "Keep the HMAC (for now)?", "Drop the pre-HMAC check?", "Keep the F.D.Q.?", "Keep the I.D.X?"):
             with self.subTest(q):
                 self.refused("not explained", question=q)
         self.passes(question="Send the summary as a PDF?")
@@ -71,7 +71,7 @@ class Lint(unittest.TestCase):
     def test_internal_labels(self):
         for q in ("Accept finding 3 as it is?", "Start Task 2.1 now?", "Accept r2-03 as it is?", "Follow ADR-007 here?",
                   "Take H1 or not?", "Go back to 0123abcd?", "Merge repo#56 by hand?", "Change queue/decision/app.py?",
-                  "Change app.py?", "Rename visit_note?", "Pass --force?", "Is 7.2 allowed to start?",
+                  "Change app.py?", "Rename visit_note?", "Pass --force?",
                   "Rework it off the floor path?", "Close cd-0123456789ab?", "Follow § 4?",
                   "Is phase 13.2 done?", "Change ~/.config by hand?"):
             with self.subTest(q):
@@ -80,6 +80,10 @@ class Lint(unittest.TestCase):
                   "Send it to 1234567 patients?", "Start phase 2 of enrollment?"):
             with self.subTest(q):
                 self.passes(question=q)
+
+    def test_a_price_that_looks_like_the_phase(self):
+        self.passes(phase="7.50", question="Charge 7.50 for a visit?")
+        self.refused("own number", question="[7.2] Keep the list?")
 
     def test_consequence(self):
         for text in ("TBD", "n/a", "None.", "See below", "Needs a decision", "..."):
@@ -94,7 +98,6 @@ class Lint(unittest.TestCase):
         self.refused("ending in ?", question="Phone number on the visit summary")
         alarm = card(kind="alarm", question="Nobody can sign in", options=None, recommended=None)
         self.assertEqual(lint.lint(alarm), [])
-        self.assertIn("not a question", lint.lint(dict(alarm, question="Can nobody sign in?"))[0])
 
     def test_only_the_summary_is_read(self):
         self.passes(detail={"story": "Finding r2-03 in app.py: HMAC."})

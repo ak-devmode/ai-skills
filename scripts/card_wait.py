@@ -42,6 +42,9 @@ def plan_of(scope, phase):
     for r in sorted(found, key=lambda r: (len(r), r)):
         for index in sorted(glob.glob(os.path.join(glob.escape(r), "plans", "PLANS-INDEX.md"))
                             + glob.glob(os.path.join(glob.escape(r), "*", "plans", "PLANS-INDEX.md"))):
+            home = os.path.dirname(os.path.dirname(index))
+            if home != r and os.path.exists(os.path.join(home, ".git")):
+                continue                     # a checkout of another repo that lies inside this one
             plan = pc.plan_files(os.path.dirname(index)).get(phase)
             if plan:
                 return os.path.realpath(plan)
@@ -61,11 +64,11 @@ def one(card_id, plan, wait):
 
 
 def record(cards):
-    for card in cards:
+    for n, card in enumerate(cards, 1):
         try:
             for wait in card["waits"]:
                 plan = wait["to"] and plan_of(card["scope"], wait["phase"])
                 if plan:
                     one(card["id"], plan, wait)
         except (vl.ContractError, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
-            print(f"card_wait: waiting time not saved for {card['id']}: {' '.join(str(exc).split())}", file=sys.stderr)
+            print(f"card_wait: waiting time of card {n} of {len(cards)} not saved: {' '.join(str(exc).split())}", file=sys.stderr)

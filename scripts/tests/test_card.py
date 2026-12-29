@@ -108,6 +108,18 @@ class WaitingTime(ClockBase):
         self.assertEqual(self.said(view(("9.1", T0, T0 + H), scope="elsewhere/9"), view(("9.2", T0, T0 + H))), [])
         self.assertEqual(self.events(), ["start"])
 
+    def test_a_checkout_inside_the_plans_repo_is_another_repo(self):
+        inner = os.path.join(os.path.dirname(self.plans), "aaa")
+        os.makedirs(os.path.join(inner, "plans/9-other"))
+        self.git(inner, "init", "-q")
+        for name in ("PLANS-INDEX.md", "9-other/9.2-x-PLAN.md"):
+            open(os.path.join(inner, "plans", name), "w").close()
+        self.assertIsNone(wait.plan_of("docs/9", "9.2"))
+
+    def test_a_damaged_view_does_not_stop_the_others(self):
+        self.assertEqual(len(self.said({}, None, view(("9.1", T0 + H, T0 + 2 * H)))), 2)
+        self.assertEqual(self.hours(T0 + 9 * H), 1)
+
     def test_a_failure_is_one_line_and_the_next_call_saves_it(self):
         card = view(("9.1", T0 + H, T0 + 3 * H))
         with mock.patch.object(wait.pc, "save", side_effect=OSError("disk full")):

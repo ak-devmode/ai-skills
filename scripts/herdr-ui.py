@@ -551,10 +551,11 @@ class Grid:
 
     @staticmethod
     def fair(nodes):
-        """Whether the nodes share their room evenly. No weight on any means equal; on some only, nobody can say."""
-        w = [(n.get("size") or {}).get("weight") for n in nodes]
-        if w == [None] * len(w):
+        """Whether the nodes share their room evenly. No size on any means equal; on some only, or in pixels, nobody can say."""
+        sizes = [n.get("size") or {} for n in nodes]
+        if not any(sizes):
             return True
+        w = [s.get("weight") for s in sizes]
         return all(type(x) in (int, float) and x > 0 for x in w) and all(abs(x / sum(w) - 1 / len(w)) <= 1 / 32 for x in w)
 
     @property

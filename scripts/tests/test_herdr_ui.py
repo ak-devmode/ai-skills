@@ -617,6 +617,10 @@ class Grid(Base):
                     self.assertEqual(self.tree("13 lanes"), before)
                     self.assertIn("'13 lanes'", said)
 
+    def test_sizes_in_pixels_are_not_even(self):
+        for sizes, even in (([None, None], True), ([{"weight": 1}, {"weight": 1}], True), ([{"px": 300}, {"px": 800}], False), ([{"px": 300}, None], False)):
+            self.assertEqual(UI.Grid.fair([{"size": s} for s in sizes]), even, sizes)
+
     def test_a_tab_with_anything_else_in_it_is_never_used_or_closed(self):
         env = self.cockpit()
         first = self.lane(env, "l0")

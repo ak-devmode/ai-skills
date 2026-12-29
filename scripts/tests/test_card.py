@@ -13,10 +13,12 @@ import json
 import os
 import re
 import socket
+import struct
 import subprocess
 import threading
 import time
 import unittest
+import zlib
 from unittest import mock
 
 from _helpers import REPO, load
@@ -351,10 +353,19 @@ class Raise(CardBase):
         self.raised(business="acme")
 
     def test_an_image_from_a_file(self):
-        png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR....IDAT....\0\0\0\0IEND\xaeB`\x82"
-        with open(self.tmp + "/a.png", "wb") as f:
+        chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
+               + chunk(b"IDAT", zlib.compress(b"\0\xff")) + chunk(b"IEND", b""))          # one white pixel
+        name = self.tmp + "/a.png"
+        card = {"detail": {"story": "s", "images": [{"caption": "Now", "png": name}]}}
+        for cut in (png[:-1], png[:20], b""):                                      # r1-15: a file that is still being written
+            with open(name, "wb") as f:
+                f.write(cut)
+            self.card("raise", self.file(**card), rc=1)
+        self.assertEqual((self.posts(), self.box()), ([], []))
+        with open(name, "wb") as f:
             f.write(png)
-        cid = self.raised(detail={"story": "s", "images": [{"caption": "Now", "png": f.name}]})
+        cid = self.raised(**card)
         self.assertTrue(self.store.cards[cid]["content"]["detail"]["images"][0]["png"].startswith("data:image/png;base64,iVBOR"))
 
     def test_what_alex_cannot_read_cold_never_leaves(self):

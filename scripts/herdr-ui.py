@@ -21,7 +21,8 @@ Where a lane opens. Terminal version: a slot of the lanes grid (herdr-slot.py). 
 `<scope> lanes 2` of the driver's space, never in the driver's own tab. An empty place of it is a notice, not a shell: nothing
 can be typed into it or started in it. It carries a mark with its driver and scope, and that mark, not the tab's name, makes a
 tab a driver's grid; a tab with anything else in it is left alone. A lane is a fresh terminal that waits at a gate until it is
-labelled, claimed and in the place of a notice. Closing one puts a notice back; `close-tabs` alone closes the tabs with no lane
+labelled, claimed and in the place of a notice, and that says itself, in the label `started`, whether it could start the
+command. Once let go, a lane is never ended here for how its start looked. Closing one puts a notice back; `close-tabs` alone closes the tabs with no lane
 left. A grid with a hole (a lane that ended by itself takes its pane along) is put right by the next start.
 The app shows no other machine's terminal in a tab of this one, so a lane there has no pane: its driver label nests it under
 its driver in the sidebar, which opens it. The same goes for a caller that no space shows.
@@ -65,7 +66,7 @@ TERMINAL = re.compile(r"(?:([\w.-]+)/)?(t[0-9a-z]{1,8})")
 LANE_LABEL = "lane"      # on every terminal of the app made for a lane; packet.lane_refusal looks for it
 PLACES = 6               # a lanes tab is three columns of two
 SHOW_WAIT = 10           # seconds the app gets to show in its layout what was done; it answers a command before that
-LAUNCH_WAIT = 10         # seconds a command gets to take the place of its gate
+LAUNCH_WAIT = 10         # seconds a gate gets to say whether it started its command
 LANE_TAG = re.compile(r"\s*\[lane ([^/\]\[\n]+)/([^/\]\[\n]+)/([^/\]\[\n]+) [A-Za-z0-9_-]{8,64}\]")
 
 
@@ -74,7 +75,7 @@ class Unclear(Stop):
 
 
 class NotStarted(Stop):
-    """No lane was started: its command was never let go."""
+    """No lane was started: its command was never let go, or its gate could not start it."""
 
 
 class Full(NotStarted):
@@ -606,7 +607,21 @@ class App(Ui):
     kind, PROGRAM = "app", "hc"
     # Holds a new lane's command until it is claimed: it waits for one word, and runs nothing when it reads another. A command
     # that is not known yet comes behind the word. -icanon: a terminal cuts a longer line at 1024 characters without it.
-    GATE = 'stty -echo -icanon; IFS= read -r go; stty echo icanon; case "$go" in "$0") exec "$@";; "$0 "*) eval "exec ${go#* }";; *) exit 126;; esac'
+    # Then it says itself whether the command took its place, in the label `started`: a process of its own, no child of the command,
+    # reads a pipe that closes by itself when the command starts, and gets the reason when it cannot start. `env NAME=value` in front
+    # is done here, so that what is reported on is the command. A shell cannot do this: bash 3.2 tells no trap of a failed exec.
+    LAUNCH = r'''use POSIX (); pipe my $r, my $w; my $kid = fork;
+if (defined $kid && !$kid) {
+  POSIX::setsid(); POSIX::_exit(0) if fork; close $w;
+  open STDIN, "<", "/dev/null"; open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null";
+  local $/; my $said = <$r>; $said =~ s/^go// or POSIX::_exit(1);
+  exec "hc", "label", $ENV{HC_TERMINAL_ID}, "started=" . ($said || "yes"); POSIX::_exit(1) }
+waitpid $kid, 0 if $kid; close $r;
+if ($ARGV[0] eq "env") { shift; while (@ARGV && $ARGV[0] =~ /^([^=]+)=(.*)$/s) { $ENV{$1} = $2; shift } }
+syswrite $w, "go"; exec { $ARGV[0] } @ARGV;
+my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDERR "$why\n"; exit 127'''
+    GATE = ('stty -echo -icanon; IFS= read -r go; stty echo icanon; case "$go" in "$0");; "$0 "*) eval "set -- ${go#* }";; *) exit 126;; esac; '
+            f"exec perl -e '{LAUNCH}' -- \"$@\"")
     STATES = {"idle": "idle", "working": "working", "blocked": "blocked", "done": "done", "error": "blocked"}  # an error needs someone
 
     def __init__(self, machine=None, run=None):
@@ -733,7 +748,7 @@ class App(Ui):
             raise
         except Stop as exc:
             raise NotStarted(f"{name} was not started: {exc}")
-        self.launch(lane, argv[0])
+        self.launch(lane, name)
         if argv[0] == "claude":
             err = self.ready(lane)
             if err:
@@ -742,6 +757,8 @@ class App(Ui):
 
     def prepare(self, name, argv, cwd, scope, workspace, labels, over):
         cwd = self.folder(cwd)
+        if argv[0] == "env" and next((x for x in argv[1:] if "=" not in x), "-").startswith("-"):
+            raise Stop("behind `env` come variables and then a program, no options")
         s = slots()
         self.may_place()
         driver, up, space, scope = self.whose(scope, workspace)
@@ -796,50 +813,27 @@ class App(Ui):
         return lane
 
     def launch(self, lane, what, argv=()):
-        """Let a gated lane go, and return only when its command is seen to run or to have run. `argv`: the command, when the gate
-        was made without one. Ended is only what is known to run nothing: a lane still at its gate, or one that has ended itself."""
+        """Let a gated lane go, and return only when its gate says that it started the command. `argv`: the command, when the gate was
+        made without one. The lane stays, whatever comes of it: what it shows may be needed, and what is not known may be running."""
         line = " ".join([self.gates.pop(lane), *([shlex.join(argv)] if argv else [])])
-        why, sent = "its command has more than one line" if "\n" in line else "", ""
-        if not why:
-            try:
-                run_json(["hc", "send", "--json", lane, line])
-            except Stop as exc:         # it may have gone in all the same
-                sent = f"{exc}; "
-            try:
-                why = self.began(lane)
-            except Stop as exc:
-                raise Stop(f"whether {what} started is not known ({sent}{exc}). Its terminal {lane} is STILL OPEN: look at it, then close it")
-        if not why:
-            return
-        why = sent + why
-        why += "".join(f" | {x}" for x in self.screen(lane).splitlines()[-3:])
+        if "\n" in line:
+            raise NotStarted(f"{what} was not started: its command has more than one line. Its terminal {lane} waits at its gate: close it")
+        unclear, end = "", time.time() + LAUNCH_WAIT
         try:
-            self.close(lane, force=True)
-        except Stop as left:
-            raise Stop(f"{what} was not seen to start ({why}), and its terminal {lane} is STILL OPEN: {left}")
-        raise Stop(f"{what} was not seen to start: {why}. Its terminal {lane} was ended")
-
-    def began(self, lane):
-        """"" once the gate has made way for the command, else why it did not. Raises when the last look failed."""
-        end = time.time() + LAUNCH_WAIT
+            run_json(["hc", "send", "--json", lane, line])
+        except Stop as exc:         # it may have gone in all the same
+            unclear = f"{exc}; "
         while True:
             try:
-                g = self.get(lane)
-            except Stop:
-                if time.time() >= end:
-                    raise
-                time.sleep(0.2)
-                continue
-            f = g.get("foreground") or {}
-            if g["state"] != "live":
-                code = g.get("exit_code")
-                return "" if type(code) is int and code not in (126, 127) else f"it ended with exit code {code}"
-            if f.get("argv") and self.GATE not in f["argv"] and f.get("name") not in ("stty", "env"):       # env only makes way for the command
-                return ""
+                said, why = (self.get(lane).get("labels") or {}).get("started"), "its gate has not said so"
+            except Stop as exc:
+                said, why = None, str(exc)
+            if said == "yes":
+                return
+            if said:
+                raise NotStarted(f"{what} was not started: {said[4:]}. Its terminal {lane} is still there: look at it, then close it")
             if time.time() >= end:
-                if self.GATE in (f.get("argv") or []):
-                    return "the gate still has it"
-                raise Stop(f"what runs in it is not known ({f.get('name') or 'no program is shown'})")
+                raise Stop(f"whether {what} started is not known ({unclear}{why}). Its terminal {lane} is STILL OPEN: look at it, then close it")
             time.sleep(0.2)
 
     def driver(self):

@@ -169,9 +169,10 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
   It takes the next empty place, else puts a broken grid right, else opens a new tab of six, and prints the
   lane's address. Before the command runs, it is in `--cwd` and the dispatch log of the lane's
   own machine says it is a lane's, so nothing there can register as a driver. A start that fails
-  prints no address: read its reason before trying again. In the app an empty place is a notice, not a
+  prints no address: read its reason before trying again. If it names a terminal, that one is still there:
+  look at it, then close it. In the app an empty place is a notice, not a
   shell: nothing can be typed or started in it. A lanes tab resized by hand is left alone; the next lane
-  opens another one. Variables go behind `env`:
+  opens another one. Variables go behind `env`, without options:
   `-- env CLAUDE_CODE_DISABLE_1M_CONTEXT=1 claude-int --model opus … "<prompt>"`. **Never a secret:** your
   shell would put its value on the command line. The `glm` line of §6 goes whole, in single quotes, behind
   `-- zsh -c '…'`: the lane's own shell then reads the Keychain. Never run

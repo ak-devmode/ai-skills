@@ -75,9 +75,12 @@ def claude(t):
     t.update(agent="claude", status="idle", prog="claude")
     t["screen"] += "\n\u276f \n"
 def launch(t, argv):
+    """The gate starts it, and says so in a label, or why it could not."""
     if argv[0] == "env": argv = [x for x in argv[1:] if "=" not in x]
+    if not st["mum"]: t["labels"]["started"] = "no: nosuch: No such file or directory" if argv[0] == "nosuch" else "yes"
     if argv[0] == "claude": claude(t)
     elif argv[0] in ("true", "nosuch"): ended(t, {"true": 0, "nosuch": 127}[argv[0]])
+    elif argv[:2] == ["sh", "-c"] and argv[2].startswith("exit "): ended(t, int(argv[2][5:]))
     else: t["prog"] = " ".join(argv)
 def ended(t, code=None):
     """A program that ends takes its pane along; what it was stays readable."""
@@ -385,7 +388,7 @@ class Base(unittest.TestCase):
                        "labels": {}, "meta": {}, "agent_name": None, "ws": "w1", "tab": "w1:t1"}
         with open(self.state, "w") as f:
             json.dump({"calls": [], "n": 20, "busy": False, "stuck": False, "dies": False, "behind": 0, "late": False, "linger": 0, "hold": 0, "moved": {}, "shown": {}, "lanes": "x lanes", "mute": False, "nolabel": "",
-                       "runs": [], "deaf": False, "blind": False, "immortal": False, "breaks": "", "skip": 0, "window": None,
+                       "runs": [], "deaf": False, "mum": False, "blind": False, "immortal": False, "breaks": "", "skip": 0, "window": None,
                        "machines": [{"id": "m1", "label": "box", "name": "box", "target": "box", "state": "connected"}], "s": {"w1": {"name": "x"}} if kind == "tui" else {},
                        "t": {"w1:p1": {**row(), "prog": "claude", "agent": "claude", "status": "idle"}, "w1:p2": row()} if kind == "tui" else {"t1": row()}}, f)
         base = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HC_"))}
@@ -726,48 +729,49 @@ class Grid(Base):
                 self.put(breaks="", blind=False, immortal=False)
                 self.lane(env, "l2")
 
-    def test_a_launch_that_is_not_seen_is_no_launch(self):
-        for argv, state, says in ((["sleep", "9"], {"deaf": True}, "the gate still has it"), (["nosuch"], {}, "exit code 127"), (["sleep", "9"], {"deaf": True, "immortal": True}, "STILL OPEN")):
+    def test_a_launch_is_what_the_gate_says_it_is(self):
+        """Never the program in front or an exit code: a program that ends with 126 or 127 was started. Whatever is said, a lane let go is never ended."""
+        for argv, state, says, now in (
+                (["sleep", "9"], {}, "", "live"), (["true"], {}, "", "finished"), (["sh", "-c", "exit 127"], {}, "", "finished"), (["sh", "-c", "exit 126"], {}, "", "finished"),
+                (["nosuch"], {}, "was not started: nosuch: No such file or directory", "finished"), (["env", "A=1", "nosuch"], {}, "was not started: nosuch", "finished"),
+                (["sleep", "9"], {"deaf": True}, "is not known", "live"), (["sleep", "9"], {"mum": True}, "is not known", "live"),
+                (["sh", "-c", "exit 127"], {"mum": True}, "is not known", "finished"), (["sleep", "9"], {"mute": True}, "is not known", "live")):
             with self.subTest(argv=argv, state=state):
                 env = self.cockpit(**state)
-                said = self.lane(env, "l0", rc=1, argv=argv)
-                self.assertIn("was not seen to start", said)
+                said = self.lane(env, "l0", rc=1 if says else 0, argv=argv)
+                (lane,) = set(self.now()["t"]) - {"t1"}
                 self.assertIn(says, said)
-                self.assertEqual(len(self.now()["t"]), 2 if "immortal" in state else 1)
-        env = self.cockpit()
-        self.assertEqual(self.now(self.lane(env, "l0", argv=["true"]))["state"], "finished", "one that has already ended did start")
+                self.assertIn(lane, said, "its address")
+                self.assertEqual(self.now(lane)["state"], now)
+                self.assertFalse([c for c in self.calls("hc") if c[1] in ("kill", "rm")])
 
-    def began(self, *looks):
-        """What began() makes of these looks at the terminal, the last one repeated."""
-        looks = list(looks)
+    def test_one_failed_look_is_not_the_answer(self):
+        env, looks, real = self.cockpit(), [], UI.App.get
 
         def get(ui, lane):
-            g = looks.pop(0) if len(looks) > 1 else looks[0]
-            if isinstance(g, Exception):
-                raise g
-            return g
+            if ui.gates.get(lane) is None and lane != "t1" and not looks:
+                looks.append(lane)
+                raise UI.Stop("timed out")
+            return real(ui, lane)
         with unittest.mock.patch.object(UI.App, "get", get):
-            return UI.App(None).began("t9")
+            self.lane(env, "l0")
+        self.assertTrue(looks)
 
-    def test_a_lane_that_may_be_running_is_never_ended(self):
-        """One failed look after the word went in once ended a lane at work."""
-        fine = {"state": "live", "foreground": {"pid": 7, "name": "sleep", "argv": ["sleep", "9"]}}
-        self.assertEqual(self.began(UI.Stop("timed out"), fine), "")
-        for unclear in ({"state": "live"}, {"state": "live", "foreground": None}, {"state": "live", "foreground": {"pid": 7, "name": "env", "argv": ["env", "x"]}}):
-            with self.assertRaisesRegex(UI.Stop, "not known"):
-                self.began(unclear)
-        env = self.cockpit()
-        with unittest.mock.patch.object(UI.App, "began", side_effect=UI.Stop("timed out")):
-            said = self.lane(env, "l0", rc=1)
-        self.assertIn("STILL OPEN", said)
-        (lane,) = set(self.now()["t"]) - {"t1"}
-        self.assertIn(lane, said)
-        self.assertEqual((self.now(lane)["state"], self.now(lane)["prog"]), ("live", "sleep 9"))
+    def test_env_with_options_is_refused_before_anything_is_made(self):
+        """The gate sets the variables itself, so that what it reports on is the program and not `env`."""
+        for argv in (["env", "-i", "sleep", "9"], ["env", "A=1", "-u", "B", "sleep", "9"], ["env", "A=1"], ["env"]):
+            with self.subTest(argv=argv):
+                env = self.cockpit()
+                self.assertIn("was not started", self.lane(env, "l0", rc=1, argv=argv))
+                self.assertEqual(list(self.now()["t"]), ["t1"])
 
-    def test_env_in_front_is_not_yet_the_command(self):
-        env = {"state": "live", "foreground": {"pid": 7, "name": "env", "argv": ["env", "nosuch"]}}
-        self.assertIn("127", self.began(env, {"state": "finished", "exit_code": 127}))
-        self.assertEqual(self.began(env, {"state": "live", "foreground": {"pid": 7, "name": "sleep", "argv": ["sleep", "9"]}}), "")
+    def test_a_command_of_two_lines_stays_at_the_gate(self):
+        with unittest.mock.patch.dict(os.environ, self.cockpit(), clear=True):
+            ui = UI.App()
+            ui.gates["t1"] = "w0rd"
+            with self.assertRaisesRegex(UI.NotStarted, "more than one line.*t1"):
+                ui.launch("t1", "claude", ["claude", "a\nb"])
+        self.assertFalse([c for c in self.calls("hc") if c[1] in ("send", "kill", "rm")])
 
     def test_a_lane_that_ended_can_still_be_read_and_closed(self):
         env = self.cockpit()
@@ -1469,23 +1473,53 @@ class LaneRecords(Base):
         (call,) = [c for c in self.calls("hc") if c[1] == "run"]
         self.assertIn("lane=1", call[:call.index("--")], "from its first moment")
 
-    def test_the_gate_runs_the_command_for_its_word_only(self):
-        """The real one, in a real terminal: that is what stty needs."""
+    def gate(self, said, argv):
+        """What the real gate does in a real terminal, which is what stty needs: (its output, its exit code, what it said of the start)."""
         import pty
+        box = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(box, "hc"), "w") as f:
+            f.write('#!/bin/sh\nprintf "%s|" "$@" > "$SAID.part"; mv "$SAID.part" "$SAID"\n')
+        os.chmod(os.path.join(box, "hc"), 0o755)
+        note = os.path.join(box, "said")
+        pid, fd = pty.fork()
+        if not pid:
+            os.environ.update(PATH=box + os.pathsep + os.environ["PATH"], SAID=note, HC_TERMINAL_ID="t9")
+            os.execvp("sh", ["sh", "-c", UI.App.GATE, "w0rd", *argv])
+        time.sleep(0.3)
+        os.write(fd, said.encode() + b"\n")
+        out = b""
+        with contextlib.suppress(OSError):               # how Linux says that the other end is closed
+            while part := os.read(fd, 4096):
+                out += part
+        code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+        os.close(fd)
+        end = time.time() + (5 if said.startswith("w0rd") else 0.5)
+        while not os.path.exists(note) and time.time() < end:
+            time.sleep(0.05)
+        return out, code, Path(note).read_text() if os.path.exists(note) else None
+
+    def test_the_gate_runs_the_command_for_its_word_only(self):
         for said, want in (("w0rd", True), ("other", False), ("", False)):
-            pid, fd = pty.fork()
-            if not pid:
-                os.execvp("sh", ["sh", "-c", UI.App.GATE, "w0rd", "sh", "-c", 'echo ran "$0"; stty -a', "a b"])
-            time.sleep(0.3)
-            os.write(fd, said.encode() + b"\n")
-            out = b""
-            with contextlib.suppress(OSError):               # how Linux says that the other end is closed
-                while part := os.read(fd, 4096):
-                    out += part
-            os.waitpid(pid, 0)
-            os.close(fd)
+            out, _, told = self.gate(said, ["sh", "-c", 'echo ran "$0"; stty -a', "a b"])
             self.assertEqual((b"ran a b" in out, b"w0rd" in out), (want, False), (said, out))
             self.assertEqual(bool(re.search(rb"(?<!-)\becho\b", out.replace(b"ran", b""))), want, out)
+            self.assertEqual(told, "label|t9|started=yes|" if want else None)
+
+    def test_the_gate_says_whether_it_started_the_program(self):
+        flat = os.path.join(self.tmp, "flat")
+        Path(flat).write_text("no program\n")
+        os.chmod(flat, 0o644)
+        for argv, code, told, shown in (
+                (["sh", "-c", "echo out; exit 127"], 127, "started=yes", b"out"), (["sh", "-c", "exit 126"], 126, "started=yes", b""),
+                (["env", "A=b  c", "B=x=y", "sh", "-c", 'echo "$A,$B"'], 0, "started=yes", b"b  c,x=y"),
+                (["nosuch-program"], 127, "started=no: nosuch-program: No such file or directory", b"nosuch-program: No such file"),
+                (["env", "A=1", "nosuch-program"], 127, "started=no: nosuch-program: No such file or directory", b"nosuch-program"),
+                ([flat], 127, f"started=no: {flat}: Permission denied", b"Permission denied")):
+            for word, behind in (("w0rd", argv), ("w0rd " + UI.shlex.join(argv), [])):
+                with self.subTest(argv=argv, word=word):
+                    out, rc, said = self.gate(word, behind)
+                    self.assertEqual((rc, said), (code, f"label|t9|{told}|"), out)
+                    self.assertIn(shown, out)
 
     def test_a_closed_space_releases_its_lanes(self):
         for kind in ("app", "tui"):

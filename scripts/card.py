@@ -427,7 +427,7 @@ def settle(card, chosen, ask):
     if chosen:
         it = next((r for r in rulings if r["id"] == chosen), None)
         plain = lambda t: " ".join(re.findall(r"\w+", t.lower()))
-        if it and all(plain(r["answer"]) == plain(it["answer"]) for r in rulings if plain(r["pattern"]) == plain(it["pattern"])):
+        if it and all(r["answer"] == it["answer"] for r in rulings if plain(r["pattern"]) == plain(it["pattern"])):
             return it
         print("That ruling does not settle it (gone, or another one disagrees, or the queue does not answer): Alex is asked")
     elif rulings and not ask:

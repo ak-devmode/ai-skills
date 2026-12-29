@@ -402,6 +402,11 @@ class Rulings(CardBase):
         self.assertEqual(self.stands(self.raised("--ruling", rid, **self.P)), "open")
         self.assertNotIn("ruling", self.posts("/cards")[-1])
 
+    def test_any_other_word_disagrees(self):  # r1-09
+        rid = self.ruling("+1")
+        self.ruling("-1")
+        self.assertEqual(self.stands(self.raised("--ruling", rid, **self.P)), "open")
+
     def test_only_for_the_same_use(self):
         self.ruling()
         self.assertEqual(self.stands(self.raised(environment="staging")), "open")       # none there: not even shown

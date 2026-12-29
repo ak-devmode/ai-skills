@@ -48,10 +48,11 @@ class Lint(unittest.TestCase):
 
     def test_acronyms(self):
         for q in ("Should the HMAC change?", "Drop the gRPC route?", "Which RPCs stay?", "Keep the SKU2 list?",
-                  "Keep the HMAC (old format)?", "Keep the HMAC (for now)?", "Drop the pre-HMAC check?"):
+                  "Keep the HMAC (old format)?", "Keep the HMAC (for now)?", "Drop the pre-HMAC check?", "Keep the F.D.Q.?"):
             with self.subTest(q):
                 self.refused("not explained", question=q)
         self.passes(question="Send the summary as a PDF?")
+        self.passes(question="Send it to the U.S. list?")
         self.passes(question="Keep the Front Desk Queue (FDQ)?")
         self.passes(question="Keep the FDQ (front desk queue)?")
         self.passes(question="Keep the FDQ?", consequence="The front desk queue (FDQ) stays as it is.")
@@ -70,12 +71,12 @@ class Lint(unittest.TestCase):
     def test_internal_labels(self):
         for q in ("Accept finding 3 as it is?", "Start Task 2.1 now?", "Accept r2-03 as it is?", "Follow ADR-007 here?",
                   "Take H1 or not?", "Go back to 0123abcd?", "Merge repo#56 by hand?", "Change queue/decision/app.py?",
-                  "Change app.py?", "Rename visit_note?", "Pass --force?", "Is 7.3 allowed to start?",
+                  "Change app.py?", "Rename visit_note?", "Pass --force?", "Is 7.2 allowed to start?",
                   "Rework it off the floor path?", "Close cd-0123456789ab?", "Follow § 4?",
                   "Is phase 13.2 done?", "Change ~/.config by hand?"):
             with self.subTest(q):
                 self.refused("say what it is", question=q)
-        for q in ("Wait 7.5% longer?", "Spend 1.5 hours more?", "Move 2026 visits to the new list?", "Keep the and/or wording?",
+        for q in ("Wait 7.5% longer?", "Spend 1.5 hours more?", "Charge 7.50 for a visit?", "Move 2026 visits to the new list?", "Keep the and/or wording?",
                   "Send it to 1234567 patients?", "Start phase 2 of enrollment?"):
             with self.subTest(q):
                 self.passes(question=q)
@@ -93,6 +94,7 @@ class Lint(unittest.TestCase):
         self.refused("ending in ?", question="Phone number on the visit summary")
         alarm = card(kind="alarm", question="Nobody can sign in", options=None, recommended=None)
         self.assertEqual(lint.lint(alarm), [])
+        self.assertIn("not a question", lint.lint(dict(alarm, question="Can nobody sign in?"))[0])
 
     def test_only_the_summary_is_read(self):
         self.passes(detail={"story": "Finding r2-03 in app.py: HMAC."})

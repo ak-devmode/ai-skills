@@ -23,12 +23,12 @@ from _helpers import REPO, SCRIPTS, far_machine, load, run
 UI = load("herdr-ui.py")
 FAKE = "#!" + sys.executable + r''' -IS
 # What each answers is copied from the real programs (herdr --skill, hc --help, and calls tried on throwaway terminals).
-import json, os, re, socket, sys, time
+import json, os, re, sys, time
 me, a = os.path.basename(sys.argv[0]), sys.argv[1:]
 path = os.environ["FAKE_STATE"]
 st = json.load(open(path))
 st["calls"].append([me] + a)
-T, S, HOST = st["t"], st["s"], socket.gethostname().split(".")[0].lower()
+T, S, HOST = st["t"], st["s"], "ak-mba2025"
 out, rc = {}, 0
 def done():
     json.dump(st, open(path, "w"))
@@ -236,10 +236,15 @@ class Base(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = os.path.realpath(tmp.name)
         self.state = os.path.join(self.tmp, "state.json")
-        for name in ("herdr", "hc", "herdr-app"):
+        for name in ("herdr", "hc", "herdr-app", "hostname"):
             with open(os.path.join(self.tmp, name), "w") as f:
-                f.write(FAKE)
+                f.write(FAKE if name != "hostname" else "#!/bin/sh\necho ak-mba2025\n")       # wherever this runs, homelab2026 included
             os.chmod(f.name, 0o755)
+        host = unittest.mock.patch.object(UI.socket, "gethostname", return_value="ak-mba2025.local")
+        path = unittest.mock.patch.dict(os.environ, PATH=os.pathsep.join([self.tmp, os.environ["PATH"]]))
+        for p in (host, path):
+            p.start()
+            self.addCleanup(p.stop)
 
     def world(self, kind):
         """A fresh fake: the caller's own terminal and, in the terminal version, one empty slot of the grid beside it."""
@@ -932,7 +937,8 @@ class LaneRecords(Base):
                 self.assertEqual(run("dispatch-log.py", "--scope", "9", "--status", "driver", "--pane", "", env=env).returncode, 0 if want else 3)
 
     def test_the_selftests_lanes_stay_out_of_the_real_log(self):
-        trial = UI.trial_log("0123abcd")
+        run_id = os.urandom(4).hex()             # another run of this test may share the machine
+        trial = UI.trial_log(run_id)
         env = self.world("app")
         with unittest.mock.patch.dict(os.environ, env, clear=True):
             ui = UI.App()
@@ -941,7 +947,7 @@ class LaneRecords(Base):
                 ui.close(ui.start("a", ["cat"], self.tmp))
                 self.assertEqual((len(Path(trial).read_text().splitlines()), self.log()), (2, []))
             finally:
-                self.assertEqual(UI.drop_trials(ui, [None], "0123abcd"), 0)
+                self.assertEqual(UI.drop_trials(ui, [None], run_id), 0)
         self.assertFalse(os.path.exists(trial))
 
 

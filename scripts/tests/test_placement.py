@@ -277,8 +277,22 @@ class Clone(unittest.TestCase):
             f.write("#!/bin/sh\necho no route >&2; exit 255\n")
         self.assertIn("no route", self.m.clone_refusal("box"))
         self.assertIn("not a machine", self.m.clone_refusal("-oProxyCommand=x"))
-        for here in (None, self.m.this_host(), self.m.this_host().upper()):
-            self.assertEqual(self.m.clone_refusal(here), "", "this machine runs the clone it is asked from")
+
+    def test_a_lane_host_is_asked_by_its_own_driver_too(self):
+        no_ssh = os.path.join(self.home, "box-bin/ssh")
+        with open(no_ssh, "w") as f:
+            f.write("#!/bin/sh\necho ssh was started >&2; exit 255\n")
+        with mock.patch.dict(os.environ, HOME=os.path.join(self.home, "box")):
+            for name, lane_host in (("homelab2026", True), ("ak-mba2025", False)):
+                with mock.patch.object(self.m, "this_host", return_value=name):
+                    here = (None, name, name.upper())
+                    self.assertEqual([self.m.clone_refusal(x) for x in here], ["", "", ""])
+                    self.git("seed", "commit", "-q", "--allow-empty", "-m", "more")
+                    self.git("seed", "push", "-q", "origin", "HEAD:main")
+                    for x in here:
+                        why = self.m.clone_refusal(x)
+                        self.assertEqual("Fix: git -C ~/Projects/ai-skills pull" in why, lane_host, why)
+                    self.git(self.clone, "pull", "-q", "origin", "main")
 
 
 class Git(unittest.TestCase):

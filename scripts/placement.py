@@ -15,7 +15,7 @@ it is reachable and whether the account's login there is live.
               passed since the last fetch) or older than --max-age is not evidence of
               headroom: it counts as unknown and says why. An unreachable machine, a
               dead login or an exhausted seat (0% left) is listed, never recommended.
-              So is another machine whose ai-skills clone is behind origin/main, or
+              So is a machine other than Alex's own whose ai-skills clone is behind origin/main, or
               cannot be checked (clone_refusal; a slot claimed there asks the same).
               Ties go to the account's home machine (accounts.tsv default=yes).
   check-base  box placement needs the lane's base commit on origin, because the box
@@ -65,7 +65,9 @@ def this_host():
     return host_name()        # same key the accounts map and launchers use
 
 
-# Run in the other machine's shell. Origin is asked, not the clone's own origin/main, which is as old as its last fetch.
+LANE_HOSTS = {"homelab2026"}      # their clone only follows origin/main, so it can be old for a driver that runs there as well
+
+# Run in the lane's machine's shell. Origin is asked, not the clone's own origin/main, which is as old as its last fetch.
 # Behind is a commit the clone does not have, or has outside HEAD (both exit 1); any other failure of git proves nothing.
 CLONE_CHECK = """cd ~/Projects/ai-skills 2>/dev/null && [ "$(git rev-parse --show-toplevel 2>/dev/null)" = "$(pwd -P)" ] || { echo no-clone; exit 0; }
 got=$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' git ls-remote origin refs/heads/main 2>/dev/null) || { echo no-origin; exit 0; }
@@ -78,12 +80,14 @@ case $? in 0) echo current;; 1) echo behind;; *) echo no-git;; esac"""
 def clone_refusal(host, timeout=30):
     """"" when a lane may be placed on `host`, else why not and the command that fixes it. Its lanes run that machine's own
     ai-skills clone, so one that lacks a commit of origin/main runs old rules. Never pulls: a session may be using the clone.
-    This machine is not asked: its lanes run the clone the driver itself runs."""
-    if not host or host.split(".")[0].lower() == this_host():
+    A driver's own machine is asked too when it is a LANE_HOST, and without ssh; Alex's own is where that clone is worked on."""
+    here = not host or host.lower() == this_host()
+    if here and this_host() not in LANE_HOSTS:
         return ""
+    host = this_host() if here else host
     try:
-        there = f"ssh {ssh_place(host)}"
-        rc, out, err = sh(ssh_argv(host, CLONE_CHECK), timeout)
+        fix_at = "{}" if here else f"ssh {ssh_place(host)} '{{}}'"
+        rc, out, err = sh(["bash", "-c", CLONE_CHECK] if here else ssh_argv(host, CLONE_CHECK), timeout)
     except Stop as exc:
         return str(exc)
     said = out.strip() if rc == 0 else ""        # the whole answer: any word more was not said by CLONE_CHECK
@@ -91,12 +95,12 @@ def clone_refusal(host, timeout=30):
         return ""
     if said == "behind":
         return (f"{host}'s ai-skills clone is behind origin/main, so a lane there would run old rules. Fix: "
-                f"{there} 'git -C ~/Projects/ai-skills pull --ff-only origin main'")
+                + fix_at.format("git -C ~/Projects/ai-skills pull --ff-only origin main"))
     why, fix = {"no-clone": ("it has no clone at ~/Projects/ai-skills", "git clone https://github.com/ak-devmode/ai-skills ~/Projects/ai-skills"),
                 "no-git": ("git cannot compare it with origin/main there", "git -C ~/Projects/ai-skills fsck --connectivity-only"),
                 "no-origin": ("origin does not answer there", "git -C ~/Projects/ai-skills ls-remote origin refs/heads/main")}.get(
-        said, (f"ssh gave no answer of the check (rc {rc}{': ' + (err or out).strip()[:120] if (err or out).strip() else ''})", "git -C ~/Projects/ai-skills status"))
-    return f"{host}'s ai-skills clone cannot be checked: {why}. Fix, starting with: {there} '{fix}'"
+        said, (f"no answer of the check (rc {rc}{': ' + (err or out).strip()[:120] if (err or out).strip() else ''})", "git -C ~/Projects/ai-skills status"))
+    return f"{host}'s ai-skills clone cannot be checked: {why}. Fix, starting with: {fix_at.format(fix)}"
 
 
 def read_accounts(path):

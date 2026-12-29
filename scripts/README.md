@@ -288,14 +288,14 @@ The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent si
 
     card.py raise FILE [--ruling ID | --ask] · read ID · decide ID "DECISION" [--words "HIS WORDS"] · decide ID --merged
     card.py said ID "HIS WORDS" · expire ID "WHY" · take-over REPO/N · phase-end REPO/N PHASE NEXT|none
-    card.py list [REPO/N] · send [--wait SECONDS] · clear ID          (`card.py --help` has the rest)
+    card.py list [REPO/N] · send [--wait SECONDS] · clear ID          (the head of card.py has the rest)
       exit: 0 done, or kept in the outbox and said so · 1 refused · 2 usage · 3 (raise) a ruling may fit: use it or --ask
       State: ~/.local/state/decision-queue/ (mode 700): outbox/, refused/, unshown/ (words fetched, not yet printed), turns/
       Queue address: $DECISION_QUEUE_URL, else ~/.config/decision-queue/url
     answer-collector.py [--once]
     card-hook.py             the event on stdin; any failure is silence and exit 0
 
-A one-way card closes only by Alex, or when GitHub says that its pull request is merged and the card is two-way.
+Only Alex closes a one-way card. A two-way merge card also closes when GitHub says that its pull request is merged.
 Answers are read with `card.py read`, never taken from terminal text.
 
 The login item runs the collector from `~/Projects/ai-skills`. It needs `~/.config/decision-queue/url` (one line, the queue's

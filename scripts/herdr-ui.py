@@ -800,7 +800,11 @@ class App(Ui):
             print("herdr-ui: no HC_TERMINAL_ID here, so the lane is nested under no driver", file=sys.stderr)
             return None, {}
         labels = App(None, self.run).get(own).get("labels") or {}
-        return (labels.get(LANE_LABEL) == "1" and labels.get("driver") or full(own)), labels
+        if labels.get(LANE_LABEL) != "1":
+            return full(own), labels
+        if not labels.get("driver"):
+            print(f"herdr-ui: {own} is a lane whose driver is not known, so what it starts is nested under no driver", file=sys.stderr)
+        return labels.get("driver") or None, labels
 
     def shown(self):
         """Every (space, tab, pane) of the window. Nothing where there is known to be none, as on homelab2026; raise when that cannot be said."""

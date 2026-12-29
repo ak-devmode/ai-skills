@@ -399,6 +399,7 @@ class Base(unittest.TestCase):
                 got = UI.main(list(args))
             except SystemExit as exc:          # argparse
                 got = exc.code
+        self.warned = err.getvalue()
         self.assertEqual(got, rc, out.getvalue() + err.getvalue())
         return (out if rc == 0 else err).getvalue().strip()
 
@@ -772,6 +773,16 @@ class Grid(Base):
                 self.assertTrue(slot.room("ak-mba2025", None, {}, over=True))
                 self.assertTrue(slot.room("ak-mba2025", None, {}, ask=False))
                 self.assertTrue(slot.room("homelab2026", None, {}))
+
+    def test_a_lane_that_does_not_know_its_driver_is_not_one(self):
+        env = self.cockpit()
+        lane = self.lane(env, "l0")
+        self.put(lane, labels={k: v for k, v in self.now(lane)["labels"].items() if k != "driver"})
+        tabs = self.tabs()
+        helper = self.now(self.lane({**env, "HC_TERMINAL_ID": lane}, "l0 review", "--over"))
+        self.assertIn("driver is not known", self.warned)
+        self.assertEqual((helper["labels"].get("driver"), helper["labels"]["lane"], helper["labels"]["scope"], self.tabs()), (None, "1", "13", tabs))
+        self.assertIn("is not known", self.lane({**env, "HC_TERMINAL_ID": lane}, "l0 fix", "--over", "--workspace", "sp1", rc=1))
 
     def test_a_lane_no_space_here_can_show(self):
         """On another machine, or from a terminal that is in no space: nested by its driver label alone."""

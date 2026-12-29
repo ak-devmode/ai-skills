@@ -201,7 +201,8 @@ backmerge, downpick, script, after). `downpick` = a hotfix the heal would drop, 
 One line has no PR: `<env> <repo> wait <run>` = that run holds the level, printed once when the wait starts. Do not summarise them into prose. The prod prompt is the
 first thing a `--to main` run prints; if Alex has not answered it, say so, then wait again.
 
-3.5 Resume is the same command shape: `ship.py resume <run>` in the same pane. The engine
+3.5 Resume is the same command shape: `ship.py resume <run>` in the same pane; a run the app opened (§3.2) has ended with its terminal, so
+start the resume in a new lane and keep the old one to read. The engine
 re-observes the world, so a resume after a crash or a STOP never repeats a done action. A `--to main` run is resumed the same way it was launched: hand Alex the `resume` line.
 
 3.5.1 **After main.** `[after.main] script` in ship.toml runs once every main deploy is proven, given

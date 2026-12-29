@@ -96,12 +96,13 @@ def session():
 
 
 def queue_url():
+    """The address, '' when none is set. OSError when the file that names it cannot be read."""
     url = (os.environ.get("DECISION_QUEUE_URL") or "").strip()
     if not url:
         try:
             with open(os.path.expanduser("~/.config/decision-queue/url"), encoding="utf-8") as fh:
                 url = fh.readline().strip()
-        except OSError:
+        except FileNotFoundError:
             pass
     return url.rstrip("/") if url.startswith(("http://", "https://")) else ""
 
@@ -187,10 +188,14 @@ def drop(path):
 
 def call(method, path, body=None, timeout=TIMEOUT):
     """(status, reply). Status 0: no usable reply, so whether it arrived is unknown. A redirect is not followed."""
-    url = urllib.parse.urlsplit(queue_url())
-    if not url.hostname:
-        return 0, {"why": "the queue's address is not set"}
-    conn = (http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection)(url.hostname, url.port, timeout=timeout)
+    try:
+        url = urllib.parse.urlsplit(queue_url())
+        if not url.hostname:
+            return 0, {"why": "its address is not set, or is not one"}
+        kind = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        conn = kind(url.hostname, url.port, timeout=timeout)
+    except (OSError, ValueError) as exc:
+        return 0, {"why": f"its address cannot be used: {exc}"}
     try:
         conn.request(method, url.path + path, None if body is None else json.dumps(body).encode(), {"Content-Type": "application/json"})
         r = conn.getresponse()
@@ -233,7 +238,8 @@ def item(path, body, scope, card, by):
 
 
 def deliver(own=None):
-    """Send the outbox, oldest first, `own` (just written) included: {id: (ok|refused, reply)}. What is missing there still waits.
+    """Send the outbox, oldest first, `own` (just written) included: {id: (ok|refused|queued, reply)}. What is missing there was
+    not tried: it waits behind another.
     A refused write goes to refused/, except `own`: its command says so at once. So does the collector for a delivery report."""
     out, scopes, cards = {}, set(), set()
     box = folder("outbox")
@@ -259,6 +265,7 @@ def deliver(own=None):
                 how, reply = "refused", {"error": "no_card", "why": "its card did not arrive within 24 hours"}
             if how in ("scope", "card"):
                 (scopes.add(it["scope"]) if how == "scope" else cards.add(it["card"]))
+                out[first] = "queued", reply
                 continue
             out[first] = how, reply
             name = os.path.basename(path)
@@ -282,6 +289,13 @@ def explain(reply):
             }.get(error, " ".join(filter(None, [str(error or ""), str(reply.get("why") or "")])) or "no reason given")
 
 
+def unsent(reply):
+    """Why a write still waits."""
+    if reply.get("error") == "no_card":
+        return "its card has not reached the queue"
+    return "the queue does not answer" + (f" ({reply['why']})" if reply.get("why") else "")
+
+
 def post(name, path, scope, card, **body):
     """Check a body, send it by way of the outbox: (ok|refused|queued, reply)."""
     me = address()
@@ -297,7 +311,7 @@ def told(result, done):
     how, reply = result
     if how == "refused":
         raise Refuse(explain(reply))
-    print(done if how == "ok" else "QUEUED, not sent yet: the queue does not answer. It goes out by itself; you are not done until it has")
+    print(done if how == "ok" else f"QUEUED, not sent yet: {unsent(reply)}. It goes out by itself; you are not done until it has")
     return 0
 
 
@@ -618,12 +632,12 @@ def cmd_send(a):
     while True:
         out = deliver()
         for i, (how, reply) in out.items():
-            print(f"{i}  {'sent' if how == 'ok' else 'REFUSED: ' + explain(reply)}")
+            print(f"{i}  " + ("sent" if how == "ok" else f"waits: {unsent(reply)}" if how == "queued" else f"REFUSED: {explain(reply)}"))
         left = mine("outbox")
         if not left or time.time() >= end:
             break
         time.sleep(min(10, max(0, end - time.time())))
-    print(f"{len(left)} writes of yours still wait: the queue does not answer" if left else "Nothing of yours is waiting")
+    print(f"{len(left)} writes of yours still wait" if left else "Nothing of yours is waiting")
     return 1 if left else 0
 
 

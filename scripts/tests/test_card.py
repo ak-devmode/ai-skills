@@ -592,6 +592,15 @@ class Outbox(CardBase):
         self.raised()
         self.assertEqual(len(self.box()), 1)
 
+    def test_an_address_that_cannot_be_used(self):  # r1-18
+        self.env["DECISION_QUEUE_URL"] = "http://localhost:bad"
+        self.assertRegex(self.card("raise", self.file(pattern="Show closed cards in a list?")), "QUEUED.*address cannot be used.*bad")
+        del self.env["DECISION_QUEUE_URL"]
+        os.makedirs(self.tmp + "/.config/decision-queue/url")                 # there, and not readable as a file
+        self.assertRegex(self.card("raise", self.file()), "QUEUED")
+        self.assertRegex(self.card("send", rc=1), "waits.*address cannot be used.*directory")
+        self.assertEqual(len(self.box()), 2)
+
     def test_the_address_from_the_file(self):
         url = self.env.pop("DECISION_QUEUE_URL")
         self.assertIn("QUEUED", self.card("raise", self.file()))

@@ -2,19 +2,13 @@
 """card_wait.py: a card its phase cannot go on without counts as waiting time (scope 13.2, Task 2.1).
 
 Approach: the queue says when a card waited (`waits` in its view: [{"phase", "from", "to"}], `to`
-null while it lasts). This finds the phase's plan and calls phase-clock.py's `wait` and `resume`,
-then reads the clock's file back. Nothing is kept here: every call works from what the clock
-already has, so any call may be repeated, on any machine, in any order.
+null while it lasts). `record(cards)` writes each wait that is over into the phase's times.jsonl
+beside its plan, start and end in one append, in the form phase-clock.py reads. What is already
+there is not written again, and one saved twice still counts once, as the clock counts overlaps once.
 
-  record(view)     every wait of a card as the queue shows it. The collector calls it for each card
-                   that waits or has changed; card-contract.md section 9
-  start(card)      when raised, before the queue has it
-  stop(card, at)   when the queue refused the raise
-
-All return True when there is nothing left to do, False (and one printed line) when the same call
-has to be made again. They never raise for a clock or a file that fails. A phase whose clock does
-not run on this machine is skipped: another machine times it, or it has not started, and a card
-that still waits comes round again. A wait counts from the clock's start at the earliest.
+It is a rough figure on a chart. So `record` returns nothing and never raises: a failure is one
+printed line, and the next call tries again. A phase whose clock has not started on this machine,
+or has finished, is left alone. Called by `card.py`: queue contract, section 9.
 """
 import datetime
 import glob
@@ -28,8 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import verify_lib as vl  # noqa: E402
 
-CLOCK = os.path.join(HERE, "phase-clock.py")
-_spec = importlib.util.spec_from_file_location("phase_clock", CLOCK)
+_spec = importlib.util.spec_from_file_location("phase_clock", os.path.join(HERE, "phase-clock.py"))
 pc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pc)
 
@@ -55,62 +48,24 @@ def plan_of(scope, phase):
     return None
 
 
-def records(plan, phase):
-    return [r for r in pc.read(os.path.dirname(plan)) if r["unit"] == phase]
-
-
-def clock(cmd, plan, phase, card_id, at):
-    """Run the clock and read back that it saved: it also exits 0 when it did not."""
-    def count():
-        return sum(r["event"] == cmd and r.get("card") == card_id for r in records(plan, phase))
-    before = count()
-    p = subprocess.run([sys.executable, CLOCK, cmd, plan, "--card", card_id, "--now", str(at)],
-                       capture_output=True, text=True, timeout=60)
-    if p.returncode or count() == before:
-        raise OSError((p.stderr.strip() or p.stdout.strip() or f"exit {p.returncode}").splitlines()[-1])
-
-
 def one(card_id, plan, wait):
-    phase, begin, end = wait["phase"], epoch(wait["from"]), wait["to"] and epoch(wait["to"])
-    recs = records(plan, phase)
+    scope, phase = os.path.dirname(plan), wait["phase"]
+    recs = pc.read(scope)
     st = pc.state(recs, phase)
-    if not st or not st["began"]:
+    if not st or not st["began"] or st["ended"] \
+            or any(r["unit"] == phase and r["event"] == "wait" and r.get("card") == card_id for r in recs):
         return
-    had = any(r["event"] == "wait" and r.get("card") == card_id for r in recs)
-    begin = max([begin] + [r["at"] for r in recs if r["event"] == "start"])
-    if st["ended"]:            # finishing closed what was open; its hours are written and stay
-        if not had and begin < min(end or st["ended"], st["ended"]):
-            print(f"card_wait: {card_id} waited in {phase}, which finished before that was recorded: not counted",
-                  file=sys.stderr)
-        return
-    if card_id not in st["open"]:
-        if end is not None and (had or end <= begin):
-            return
-        clock("wait", plan, phase, card_id, begin)      # also again, when the phase was finished and started again
-        st = pc.state(records(plan, phase), phase)
-    if end is not None:
-        clock("resume", plan, phase, card_id, max(end, st["open"][card_id]))
+    begin, end = max(epoch(wait["from"]), st["began"]), epoch(wait["to"])
+    if begin < end:
+        pc.save(scope, [{"event": ev, "unit": phase, "at": at, "card": card_id} for ev, at in (("wait", begin), ("resume", end))])
 
 
-def record(view):
-    ok = True
-    for wait in view["waits"]:
+def record(cards):
+    for card in cards:
         try:
-            plan = plan_of(view["scope"], wait["phase"])
-            if plan:
-                with vl.locked(os.path.join(os.path.dirname(plan), "card_wait")):     # agent and collector at once
-                    one(view["id"], plan, wait)
+            for wait in card["waits"]:
+                plan = wait["to"] and plan_of(card["scope"], wait["phase"])
+                if plan:
+                    one(card["id"], plan, wait)
         except (vl.ContractError, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
-            print(f"card_wait: waiting time not saved for {view['id']}: {' '.join(str(exc).split())}", file=sys.stderr)
-            ok = False
-    return ok
-
-
-def start(card, to=None):
-    waiting = card["blocks_phase"] and "ruling" not in card        # a ruling answers it at once
-    return record({"id": card["id"], "scope": card["scope"],
-                   "waits": [{"phase": card["phase"], "from": card["created_at"], "to": to}] if waiting else []})
-
-
-def stop(card, at):
-    return start(card, at)
+            print(f"card_wait: waiting time not saved for {card['id']}: {' '.join(str(exc).split())}", file=sys.stderr)

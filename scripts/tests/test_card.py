@@ -33,8 +33,7 @@ def view(*waits, id=ID, scope="docs/9"):
 class WaitingTime(ClockBase):
     def setUp(self):
         super().setUp()
-        for patch in (mock.patch.dict(os.environ, VERIFY_PROJECTS=self.top, VERIFY_LOCK_DIR=self.top + "/locks"),
-                      mock.patch.object(wait.vl, "PROJECTS", self.top)):
+        for patch in (mock.patch.dict(os.environ, VERIFY_PROJECTS=self.top), mock.patch.object(wait.vl, "PROJECTS", self.top)):
             patch.start()
             self.addCleanup(patch.stop)
         self.clock("start", self.plan, now=T0)
@@ -43,111 +42,86 @@ class WaitingTime(ClockBase):
         shown = self.clock("show", "--scope", os.path.dirname(self.plan), "--unit", unit, "--json", now=at)
         return json.loads(shown)[0]["waiting_hours"]
 
-    def said(self, step, ok):
-        """The lines `step` prints; it must return `ok`."""
+    def events(self, folder="9-thing"):
+        return [r["event"] for r in self.records(folder)]
+
+    def said(self, *cards):
+        """The lines `record` prints. It returns nothing and never raises, so no card waits for it."""
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            self.assertIs(step(), ok)
+            self.assertIsNone(wait.record(cards))
         return err.getvalue().splitlines()
 
-    def test_starts_when_raised_and_stops_when_answered(self):
-        card = {"id": ID, "scope": "docs/9", "phase": "9.1", "blocks_phase": True, "created_at": iso(T0 + H)}
-        self.assertTrue(wait.start(card))
-        self.assertEqual(self.hours(T0 + 3 * H), 2)                 # while it is still open
+    def test_it_starts_when_raised_and_stops_when_answered(self):
+        self.said(view(("9.1", T0 + H, None)))                      # still open: the map draws it from the queue
+        self.assertEqual(self.events(), ["start"])
         answered = view(("9.1", T0 + H, T0 + 4 * H))
         answered["waits"][0]["to"] = iso(T0 + 4 * H).replace("Z", ".5Z")
-        self.assertTrue(wait.record(answered))
+        self.assertEqual(self.said(answered), [])
         self.assertEqual(self.hours(T0 + 9 * H), 3)
 
-    def test_a_card_that_does_not_hold_up_its_phase_is_not_waiting(self):
-        card = {"id": ID, "scope": "docs/9", "phase": "9.1", "created_at": iso(T0 + H)}
-        self.assertTrue(wait.start(dict(card, blocks_phase=False)))
-        self.assertTrue(wait.start(dict(card, blocks_phase=True, ruling="ru-0123456789ab")))
-        self.assertEqual(self.hours(T0 + 5 * H), 0)
-
-    def test_a_refused_raise_stops_it(self):
-        card = {"id": ID, "scope": "docs/9", "phase": "9.1", "blocks_phase": True, "created_at": iso(T0 + H)}
-        wait.start(card)
-        self.assertTrue(wait.stop(card, iso(T0 + 2 * H)))
-        self.assertEqual(self.hours(T0 + 9 * H), 1)
+    def test_a_card_without_waits_is_not_waiting(self):
+        self.assertEqual(self.said(view()), [])
+        self.assertEqual(self.events(), ["start"])
 
     def test_two_cards_at_once_count_once(self):
-        wait.record(view(("9.1", T0 + H, None)))
-        wait.record(view(("9.1", T0 + 2 * H, None), id=OTHER))
-        wait.record(view(("9.1", T0 + H, T0 + 3 * H)))
-        self.assertEqual(self.hours(T0 + 4 * H), 3)
-        wait.record(view(("9.1", T0 + 2 * H, T0 + 5 * H), id=OTHER))
+        self.said(view(("9.1", T0 + H, T0 + 3 * H)), view(("9.1", T0 + 2 * H, T0 + 5 * H), id=OTHER))
         self.assertEqual(self.hours(T0 + 9 * H), 4)
 
-    def test_repeats_change_nothing(self):
-        for seen in ((None,) * 2 + (T0 + 2 * H,) * 2):
-            wait.record(view(("9.1", T0 + H, seen)))
+    def test_repeats_and_an_old_list_change_nothing(self):
+        for to in (T0 + 2 * H, T0 + 2 * H, None):
+            self.said(view(("9.1", T0 + H, to)))
+        self.assertEqual(self.events(), ["start", "wait", "resume"])
         self.assertEqual(self.hours(T0 + 9 * H), 1)
-        self.assertEqual([r["event"] for r in self.records()], ["start", "wait", "resume"])
 
-    def test_a_wait_first_seen_when_it_was_over_counts(self):
-        self.assertTrue(wait.record(view(("9.1", T0 + H, T0 + 3 * H))))
-        self.assertEqual(self.hours(T0 + 9 * H), 2)
+    def test_saved_twice_still_counts_once(self):
+        self.said(view(("9.1", T0 + H, T0 + 2 * H)))
+        path = os.path.join(self.plans, "9-thing/times.jsonl")      # as when two machines' records are merged by git
+        with open(path) as fh:
+            both = fh.readlines()[1:]
+        with open(path, "a") as fh:
+            fh.writelines(both)
+        self.assertEqual(self.hours(T0 + 9 * H), 1)
 
-    def test_a_carried_card_waits_in_the_next_phase_once_that_runs(self):
-        wait.record(view(("9.1", T0 + H, None)))
-        self.clock("finish", self.plan, now=T0 + 2 * H)
+    def test_a_carried_card_waits_in_each_phase(self):
         following = self.make_plan("9.2", 2)
-        carried = view(("9.1", T0 + H, T0 + 2 * H), ("9.2", T0 + 2 * H, None))
-        self.assertTrue(wait.record(carried))                       # 9.2 has not started
         self.clock("start", following, now=T0 + 4 * H)
-        self.commits("9.2", T0 + 4 * H + 60)                        # its lead-in reaches back before the start
-        self.assertTrue(wait.record(carried))
-        carried["waits"][1]["to"] = iso(T0 + 5 * H)
-        self.assertTrue(wait.record(carried))
-        self.assertEqual([self.hours(T0 + 9 * H, u) for u in ("9.1", "9.2")], [1, 1])
+        self.said(view(("9.1", T0 + H, T0 + 2 * H), ("9.2", T0 + 2 * H, T0 + 5 * H)))
+        self.assertEqual([self.hours(T0 + 9 * H, u) for u in ("9.1", "9.2")], [1, 1])      # 9.2 from its start on
 
     def test_a_wait_over_before_the_phase_began_is_none(self):
-        self.assertTrue(wait.record(view(("9.1", T0 - 3 * H, T0 - H))))
-        self.assertEqual([r["event"] for r in self.records()], ["start"])
+        self.said(view(("9.1", T0 - 3 * H, T0 - H)))
+        self.assertEqual(self.events(), ["start"])
 
-    def test_a_phase_started_again_goes_on_waiting(self):
-        still = view(("9.1", T0 + H, None))
-        wait.record(still)
-        self.clock("finish", self.plan, now=T0 + 2 * H)
-        self.assertEqual(self.said(lambda: wait.record(still), True), [])
-        self.clock("start", self.plan, now=T0 + 5 * H)
-        wait.record(still)
-        self.assertEqual(self.hours(T0 + 6 * H), 2)
-
-    def test_a_phase_that_finished_first_stays_as_it_was_and_says_so(self):
+    def test_a_finished_phase_stays_as_it_was(self):
         self.clock("finish", self.plan, now=T0 + 4 * H)
-        [line] = self.said(lambda: wait.record(view(("9.1", T0 + H, T0 + 2 * H))), True)
-        self.assertIn("not counted", line)
-        self.assertEqual(self.records()[-1]["event"], "finish")
+        self.said(view(("9.1", T0 + H, T0 + 2 * H)))
+        self.assertEqual(self.events(), ["start", "finish"])
 
     def test_a_plan_without_phases(self):
         self.clock("start", self.make_plan("8", 2, "8-alone"), now=T0)
-        self.assertTrue(wait.record(view(("8", T0 + H, T0 + 2 * H), scope="docs/8")))
-        self.assertEqual([r["event"] for r in self.records("8-alone")], ["start", "wait", "resume"])
+        self.said(view(("8", T0 + H, T0 + 2 * H), scope="docs/8"))
+        self.assertEqual(self.events("8-alone"), ["start", "wait", "resume"])
 
-    def test_no_plan_on_this_machine_is_nothing_to_do(self):
-        self.assertEqual(self.said(lambda: wait.record(view(("9.1", T0, None), scope="elsewhere/9")), True), [])
+    def test_no_plan_and_no_clock_are_nothing_to_do(self):
+        self.make_plan("9.2", 2)
+        self.assertEqual(self.said(view(("9.1", T0, T0 + H), scope="elsewhere/9"), view(("9.2", T0, T0 + H))), [])
+        self.assertEqual(self.events(), ["start"])
 
-    def test_a_clock_that_did_not_save_is_one_line_and_asked_again(self):
-        again = lambda: wait.record(view(("9.1", T0 + H, None)))  # noqa: E731
-        silent = subprocess.CompletedProcess([], 0, "9.1: the clock is not running, nothing to do\n", "")
-        for broken in ({"return_value": silent}, {"side_effect": OSError("disk full")},
-                       {"side_effect": subprocess.TimeoutExpired("clock", 60)}):
-            with self.subTest(broken), mock.patch.object(wait.subprocess, "run", **broken), \
-                    mock.patch.object(wait, "plan_of", return_value=self.plan):
-                self.assertEqual(len(self.said(again, False)), 1)
-        self.assertTrue(again())
-        self.assertEqual(self.hours(T0 + 3 * H), 2)
-
-    def test_a_damaged_or_unreadable_record_is_asked_again(self):
+    def test_a_failure_is_one_line_and_the_next_call_saves_it(self):
+        card = view(("9.1", T0 + H, T0 + 3 * H))
+        with mock.patch.object(wait.pc, "save", side_effect=OSError("disk full")):
+            self.assertEqual(len(self.said(card)), 1)
         path = os.path.join(self.plans, "9-thing/times.jsonl")
+        with open(path) as fh:
+            good = fh.read()
         with open(path, "a") as fh:
             fh.write("{\n")
-        self.assertEqual(len(self.said(lambda: wait.record(view(("9.1", T0, None))), False)), 1)
-        os.chmod(path, 0)
-        self.addCleanup(os.chmod, path, 0o600)
-        self.assertEqual(len(self.said(lambda: wait.record(view(("9.1", T0, None))), False)), 1)
+        self.assertEqual(len(self.said(card)), 1)
+        with open(path, "w") as fh:
+            fh.write(good)
+        self.assertEqual(self.said(card), [])
+        self.assertEqual(self.hours(T0 + 9 * H), 2)
 
 
 class NoAnswerFromAnAgent(unittest.TestCase):

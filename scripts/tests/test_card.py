@@ -621,6 +621,14 @@ class TakeOver(CardBase):
         self.assertIn("already drive", self.card("take-over", self.SCOPE))
         self.assertEqual(self.box("claims"), [])
 
+    def test_another_runs_claim_outlives_already_drive(self):  # r3-02
+        self.owned()
+        with self.as_(DRIVER):
+            path = CARD.turn_file(self.SCOPE, "claims")
+            CARD.write(path, {"id": "ev-" + "1" * 16, "by": AT[DRIVER], "from": None})
+        self.assertIn("already drive", self.card("take-over", self.SCOPE))
+        self.assertTrue(os.path.exists(path))
+
     def test_a_claim_that_cannot_be_read_is_not_made_anew(self):  # r2-05
         with self.as_(DRIVER):
             path = CARD.turn_file(self.SCOPE, "claims")

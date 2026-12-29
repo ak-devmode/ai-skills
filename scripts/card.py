@@ -652,13 +652,15 @@ def cmd_take_over(a):
         raise Refuse("no take-over: the queue does not answer. Try again")
     register(scope)
     claim, path = turn_file(scope, "claims"), f"/api/scopes/{scope}/owner"
+    bad = []
+    kept = next((c for p, c in files("claims", bad) if p == claim), None)
     if seen["turn"] and seen["turn"] == turn_of(scope):
-        drop(claim)                                      # of a run that was stopped just before it did this itself
+        if kept and kept["id"] == seen["turn"]:
+            drop(claim)                                  # of a run that was stopped just before it did this itself; any other is not known yet
         print(f"You already drive {scope}")
         return 0
     # The same body again until it is known what became of it, by the next take-over too: a new one would push out whoever came between.
-    bad = []
-    body = next((c for p, c in files("claims", bad) if p == claim), None) or {"id": new_id("ev-"), "by": address(), "from": seen["turn"]}
+    body = kept or {"id": new_id("ev-"), "by": address(), "from": seen["turn"]}
     if claim in bad:
         raise Refuse(f"no take-over: an earlier try is kept in {claim}, which cannot be read. Tell Alex: a new one could push out who came since")
     write(claim, body)

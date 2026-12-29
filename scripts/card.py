@@ -30,9 +30,11 @@ Usage:
 Exit: 0 done, or waiting in the outbox (it says so) · 1 refused or failed · 2 usage · 3 rulings to look at first
 """
 import argparse
-import datetime
-import glob
 import base64
+import contextlib
+import datetime
+import fcntl
+import glob
 import http.client
 import json
 import os
@@ -46,7 +48,6 @@ import urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import card_lint  # noqa: E402
-import verify_lib as vl  # noqa: E402
 
 SCOPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/(0|[1-9][0-9]*)")
 CARD = re.compile(r"cd-[0-9a-f]{12,40}")
@@ -125,6 +126,14 @@ def folder(name):
         os.makedirs(d, mode=0o700, exist_ok=True)
         os.chmod(d, 0o700)
     return path
+
+
+@contextlib.contextmanager
+def locked():
+    """One at a time over the outbox. The lock lies beside it, so whoever shares the one shares the other."""
+    with open(os.path.join(os.path.dirname(folder("outbox")), "lock"), "a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
 
 
 def write(path, doc):
@@ -228,7 +237,7 @@ def deliver(own=None):
     A refused write goes to refused/, except `own`: its command says so at once. So does the collector for a delivery report."""
     out, scopes, cards = {}, set(), set()
     box = folder("outbox")
-    with vl.locked(box):
+    with locked():
         if own:
             write(os.path.join(box, f"{time.time_ns():020d}-{own['body']['id']}.json"), own)
         dead = {i["card"] for _, i in files("refused") if i["path"] == "/api/cards"}
@@ -656,7 +665,7 @@ def main(argv):
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
-    except (Refuse, vl.ContractError, OSError, subprocess.SubprocessError) as exc:
+    except (Refuse, OSError, subprocess.SubprocessError) as exc:
         print(f"card.py: {exc}", file=sys.stderr)
         return 1
 

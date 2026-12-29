@@ -13,6 +13,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import unittest
 from unittest import mock
 
@@ -167,7 +168,7 @@ class CardBase(HerdrBase):
         self.github("OPEN")
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.repo)
-        projects = mock.patch.object(CARD.vl, "PROJECTS", self.tmp + "/Projects")
+        projects = mock.patch.object(wait.vl, "PROJECTS", self.tmp + "/Projects")
         projects.start()
         self.addCleanup(projects.stop)
 
@@ -498,6 +499,18 @@ class Outbox(CardBase):
         self.assertEqual((self.stands(cid), self.box()), ("decided", []))
         self.assertEqual(self.store.scope(self.SCOPE)["ended"], ["9.1"])
         self.assertEqual(os.stat(self.tmp + "/.local/state/decision-queue/outbox").st_mode & 0o777, 0o700)
+
+    def test_one_lock_whatever_the_environment_says(self):  # r1-13
+        out = []
+        with self.as_(DRIVER):
+            with CARD.locked():
+                os.environ["VERIFY_LOCK_DIR"] = self.tmp + "/other-locks"
+                t = threading.Thread(target=lambda: out.append(CARD.deliver()))
+                t.start()
+                t.join(0.5)
+                self.assertEqual(out, [])
+            t.join(10)
+        self.assertEqual(out, [{}])
 
     def test_a_lost_reply_is_the_same_write_again(self):
         self.store.lose = 1

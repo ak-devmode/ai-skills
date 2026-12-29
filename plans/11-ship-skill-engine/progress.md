@@ -12,7 +12,6 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 11.2 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 2 — live proof: backbone lint-timeout fix to main, a multi-tier Kalpa run, one PMG run; then retire promote-train and flip the /ship N/A rule. | Alex |
 | 11.3 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 3 — delete the fleet promote workflow, 13 caller stubs, refactor-pause and the draft-promote CI skip, shipped via /ship. | Alex |
 | 11.4 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 4 — per-package Go test cache in the fleet's shared CI (rolling GOCACHE, saved only on protected-branch pushes), piloted on backbone; runs alongside 11.1, lands before 11.2. | Alex |
-| 11.5 | 📝 Draft (2026-12-28) | `11-ship-skill-engine/` | Phase 5 — /hotfix: land a one-service fix at staging or main, test it once, stamp the same commit back to the lower branches at once, then hand a person the by-hand footprint deploy when a customer needs it now. Starts after 11.2. | Alex |
 <!-- plans-index:end -->
 
 ## Operating Contract (pinned — survives compaction; re-read on every resume)
@@ -91,6 +90,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-23) Alex: per-level locks — "if one scope is finishing up a merge to main why would another on the same repo not be able to merge in to dev?" Lane 11.2-locks: one lock per (repo, level), held only while writing it; a busy level queues (`wait` line, ship.toml `lock_wait_minutes`, default 180) instead of STOP. ai-skills #51.
 - (2026-12-24) ai-skills #52: run/resume hold `caffeinate -is -w <pid>` on macOS (subprocess timeouts use a clock that stops in sleep); a partial landing whose files an unlisted develop PR touched first names that PR ("needs #123 … add its scope"; satu-sehat #124 needed scope 246); the prerequisite lookup no longer passes a pathspec to `git log --first-parent`, which hid PR merges TREESAME to their feature side. The 247 session fixed false partial landings from shared lockfile lines and files the target lacks (4531d75).
 - (2026-12-26) Task 2.4 cleanup: promote-train retired; /scope makes /promote YES for a deployable scope and drops the /ship-always-N/A rule; /concurrency §8 and README name /promote; global CLAUDE.md lines (dev-workbench #10); the waterfall memory points at /promote. 250 and 246 are being trialled by Alex in another pane.
+- (2026-12-29) 11.3 promote run 20261228-193456-b0d5 DONE 16:15 (main proven on every repo, Padma follow-up ran). 11.5 /hotfix split to its own scope 14 (14.1) so scope 11 can close with the engine proven (Alex). ai-skills #77: prod yes asked first and kept in the journal across resumes, desktop notification on STOP/DONE, update waits keyed by head SHA.
 
 ---
 
@@ -122,7 +122,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 | 11.2 | 11.2-ship-skill-engine-PLAN.md | Phase 2 — Live proof | Draft | |
 | 11.3 | 11.3-ship-skill-engine-PLAN.md | Phase 3 — Retire fleet promote workflow | Draft | |
 | 11.4 | 11.4-ship-skill-engine-PLAN.md | Phase 4 — Per-package Go test cache | Draft | alongside 11.1; before 11.2 |
-| 11.5 | 11.5-ship-skill-engine-PLAN.md | Phase 5 — Hotfix skill | Draft | added 2026-12-28 (Alex); after 11.2 |
+| 11.5 | moved | Phase 5 — Hotfix skill | Moved | split to scope 14 as 14.1 (2026-12-29, Alex) |
 
 ---
 

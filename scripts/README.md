@@ -20,6 +20,9 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `context-gather.sh` | Step-0 bash blocks copied into two skills — /prd's cat'ed both indexes whole | /scope Step 0, /prd Step 0 |
 | `stamp-executed-by.sh` | "derive the name, write the header" prose | /plan §3.1 |
 | `card_lint.py` | raising a decision card Alex could not read cold: unexplained acronym, internal label, no consequence; also checks `schemas/card.schema.json` | `card.py raise` (scope 13.2) |
+| `card.py` | a decision put to Alex in prose or lost in a terminal: raise, read, decide, close; take a scope over, end a phase; writes wait on this machine while the queue is down | agents (scope 13.2); not yet named by the skills |
+| `answer-collector.py` | an agent finding out by itself that Alex answered: a login item that types `card <id> was answered` at its input line | `login/`, below |
+| `card-hook.py` | an agent forgetting its open cards, a scope it lost or a refused write (SessionStart, UserPromptSubmit, Stop; Claude and Codex) | dev-workbench `settings.json`, `~/.codex/hooks.json` |
 | `card_wait.py` | telling the phase's clock how long a card held it up; saves the waits the queue shows as over, never holds up a card | `card.py` (scope 13.2) |
 | `phase-clock.py` | an agent guessing how long a phase takes, or remembering to time it — started by `stamp-executed-by.sh`, stopped by `plans-index.py status` at Done | /scope (`estimate`), /plan §3.1, §6.9, §11.4 (scope 13.0) |
 | `plan-ready.py` | "if it's Draft, stop" prose: a pushed plan run by its own author is ready | /plan §5.3 |
@@ -278,6 +281,37 @@ a row it was not asked to touch.
 Canonical row shape (decided 2026-08-09):
 
     | # | Status | Folder | Description | Created by |
+
+## Decision cards (scope 13.2)
+
+The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent side.
+
+    card.py raise FILE [--ruling ID | --ask] · read ID · decide ID "DECISION" [--words "HIS WORDS"] · decide ID --merged
+    card.py said ID "HIS WORDS" · expire ID "WHY" · take-over REPO/N · phase-end REPO/N PHASE NEXT|none
+    card.py list [REPO/N] · send [--wait SECONDS] · clear ID          (`card.py --help` has the rest)
+      exit: 0 done, or kept in the outbox and said so · 1 refused · 2 usage · 3 (raise) a ruling may fit: use it or --ask
+      State: ~/.local/state/decision-queue/ (mode 700): outbox/, refused/, unshown/ (words fetched, not yet printed), turns/
+      Queue address: $DECISION_QUEUE_URL, else ~/.config/decision-queue/url
+    answer-collector.py [--once]
+    card-hook.py             the event on stdin; any failure is silence and exit 0
+
+A one-way card closes only by Alex, or when GitHub says that its pull request is merged and the card is two-way.
+Answers are read with `card.py read`, never taken from terminal text.
+
+The login item runs the collector from `~/Projects/ai-skills`. It needs `~/.config/decision-queue/url` (one line, the queue's
+address). Restart it after an update of these scripts: it keeps the code it started with.
+
+    Mac      cp ~/Projects/ai-skills/scripts/login/answer-collector.plist ~/Library/LaunchAgents/
+             launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/answer-collector.plist
+      again  launchctl kickstart -k gui/$(id -u)/ai-skills.answer-collector
+      undo   launchctl bootout gui/$(id -u)/ai-skills.answer-collector
+      log    ~/Library/Logs/answer-collector.log
+    Linux    cp ~/Projects/ai-skills/scripts/login/answer-collector.service ~/.config/systemd/user/
+             systemctl --user daemon-reload
+             systemctl --user enable --now answer-collector      (once per machine: loginctl enable-linger)
+      again  systemctl --user restart answer-collector
+      undo   systemctl --user disable --now answer-collector
+      log    journalctl --user -u answer-collector
 
 ## UI packets (`--type ui`, plan 10.4 task 4.1)
 

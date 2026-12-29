@@ -241,7 +241,10 @@ class Base(unittest.TestCase):
                 f.write(FAKE if name != "hostname" else "#!/bin/sh\necho ak-mba2025\n")       # wherever this runs, homelab2026 included
             os.chmod(f.name, 0o755)
         host = unittest.mock.patch.object(UI.socket, "gethostname", return_value="ak-mba2025.local")
-        path = unittest.mock.patch.dict(os.environ, PATH=os.pathsep.join([self.tmp, os.environ["PATH"]]))
+        pin = Path(self.tmp, "pin", "sitecustomize.py")      # the same name for the scripts a test starts: Python reads this file first
+        pin.parent.mkdir()
+        pin.write_text('import socket\nsocket.gethostname = lambda: "ak-mba2025.local"\n')
+        path = unittest.mock.patch.dict(os.environ, PATH=os.pathsep.join([self.tmp, os.environ["PATH"]]), PYTHONPATH=str(pin.parent))
         for p in (host, path):
             p.start()
             self.addCleanup(p.stop)

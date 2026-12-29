@@ -234,7 +234,7 @@ MBA's sidebar beside the local ones. Driving it from the MBA:
   ~/Projects/<repo>.lanes/<task> -b <branch> <base>'`, then a start with `--machine` (§5) — `<base>` is the commit
   `placement.py check-base` passed, named so the box can resolve it: `origin/<trunk>`
   for a fresh lane, the pushed `origin/<branch>` or a SHA on origin when the lane needs
-  more; remote paths must be `~/`-relative or absolute. Fetch the box's clone first, quoted so `~` expands on
+  more; a start's `--cwd` is the whole path there. Fetch the box's clone first, quoted so `~` expands on
   the box (`ssh homelab2026 'git -C ~/Projects/<repo> fetch -q origin'`); it never sees a
   commit that is not on origin.
 - **Trust on the box (one observation, 2026-10-03, dev-workbench):** the first herdr

@@ -257,7 +257,7 @@ Per partition, in this order:
 point — `herdr` skill §6.1 has the mechanics:
 - every `herdr-ui.py` command carries `--machine <host>`, and every address comes from its output
   (ids are per server: the box has its own `w1:p1`);
-- `--cwd ~/<repo path under $HOME>` (remote worktree paths must start with `~/`) and
+- `--cwd` = the checkout's whole path on the box (`~` would be this machine's home) and
   `--base` = the origin ref §5.1 step 3 checked, not always `origin/<trunk>`;
 - step 3b's record goes to the box's own log (`ssh <host>
   ~/Projects/ai-skills/scripts/dispatch-log.py …`, same flags), where the start claimed the lane;

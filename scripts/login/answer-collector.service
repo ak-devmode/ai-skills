@@ -1,0 +1,12 @@
+# Linux login item of scripts/answer-collector.py (systemd user unit). Install and undo: scripts/README.md, "Decision cards".
+[Unit]
+Description=Tells agents that Alex answered a decision card
+
+[Service]
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env python3 %h/Projects/ai-skills/scripts/answer-collector.py
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

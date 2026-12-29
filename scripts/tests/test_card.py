@@ -464,6 +464,28 @@ class Rulings(CardBase):
         self.card("send")
         self.assertEqual((self.stands(new), self.box() + self.box("refused")), ("open", []))
 
+    def test_undone_and_the_reply_to_the_new_one_names_no_card(self):  # r2-01
+        real = self.store.handle
+        for id in ({}, {"id": OTHER}):
+            with self.subTest(id=id):
+                rid = self.ruling()
+                bare = {"state": "open", "phase": "9.1", "owner": None, "turn": None, **id}
+
+                def handle(path, body):
+                    if path == "/api/cards" and body and "ruling" in body:
+                        self.store.rulings.clear()               # taken back in between
+                    elif path == "/api/cards" and body:
+                        return 201, bare                         # and what comes back is not the queue's receipt for this card
+                    return real(path, body)
+                self.store.handle = handle
+                out = self.card("raise", self.file(**self.P), "--ruling", rid)
+                self.store.handle = real
+                new = self.posts("/cards")[-1]["id"]
+                self.assertRegex(out, f"(?s)QUEUED.*card {new}")
+                self.assertEqual([i["card"] for i in self.box()], [new])
+                self.card("send")
+                self.assertEqual((self.stands(new), self.box()), ("open", []))
+
     def test_undone_while_the_raise_waited(self):  # r1-07
         """Its id is known already, so what became of it is said, and a run that is stopped half way asks Alex once,
         whichever of the two files comes first after that."""
@@ -678,6 +700,17 @@ class Outbox(CardBase):
         del self.store.handle
         self.card("send")
         self.assertEqual((len(self.store.cards), self.box()), (2, []))
+
+    def test_a_receipt_for_another_card_is_none(self):  # r2-01
+        real = self.store.handle
+        self.store.handle = lambda path, body: real(path, body) if body is None else (201, {"id": OTHER, "state": "open", "phase": "9.1", "owner": None, "turn": None})
+        out = self.card("raise", self.file())
+        self.store.handle = real
+        cid = self.box()[0]["card"]
+        self.assertRegex(out, f"(?s)QUEUED.*card {cid}")
+        self.assertNotRegex(out, f"{OTHER}|ruling")
+        self.card("send")
+        self.assertEqual((self.stands(cid), self.box()), ("open", []))
 
     def test_a_card_that_never_came_holds_up_only_itself(self):
         self.owned()

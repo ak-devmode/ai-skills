@@ -243,6 +243,15 @@ def verdict(path, status, reply):
     return "scope"
 
 
+def send(path, body):
+    """One POST: (its verdict, the reply). A reply about another card than the one raised is no receipt for it."""
+    status, reply = call("POST", path, body)
+    how = verdict(path, status, reply)
+    if how == "ok" and path == "/api/cards" and reply["id"] != body["id"]:
+        return "scope", {"why": "its reply is about another card"}
+    return how, reply
+
+
 def new_id(kind):
     return kind + secrets.token_hex(8)
 
@@ -280,8 +289,7 @@ def deliver(own=None):
             if it["card"] in dead:
                 how, reply = "refused", {"why": dead[it["card"]] if it["path"] == "/api/cards" else "its card was refused"}
             else:
-                status, reply = call("POST", it["path"], it["body"])
-                how = verdict(it["path"], status, reply)
+                how, reply = send(it["path"], it["body"])
             if how == "refused" and reply.get("error") == "ruling_invalid" and "ruling" in it["body"]:
                 # Its id is made from the old one, so a run that is stopped in here and starts over asks Alex once. Same place in the row.
                 new, was, old = "cd-" + hashlib.sha256(first.encode()).hexdigest()[:16], path, it
@@ -294,9 +302,8 @@ def deliver(own=None):
                     out[first] = "refused", {"why": f"the ruling no longer counts, so Alex is asked as {new}. What you wrote about {first} did not count"}
                     refuse(was, old, out[first][1])
                     first = new
-                status, reply = call("POST", it["path"], it["body"])
-                reply = {**reply, "id": new}
-                how = verdict(it["path"], status, reply)
+                how, reply = send(it["path"], it["body"])
+                reply = {**reply, "id": new}                 # for the caller, whatever became of it
             if how == "card" and time.time() - it["at"] > DAY:
                 how, reply = "refused", {"error": "no_card", "why": "its card did not arrive within 24 hours"}
             if how in ("scope", "card"):
@@ -518,8 +525,7 @@ def cmd_read(a):
         how, reply = deliver(item(path, body, scope, a.id, me)).get(body["id"], ("queued", {}))
     kept = [p for p, i in files("unshown") if i["body"]["id"] == body["id"]]
     if how == "queued" and kept:                         # sent earlier, by the collector, or its words never printed: the same again
-        status, reply = call("POST", path, body)
-        how = verdict(path, status, reply)
+        how, reply = send(path, body)
     if how == "refused":
         for p in kept:
             drop(p)
@@ -618,8 +624,7 @@ def cmd_take_over(a):
     body = next((c for p, c in files("claims") if p == claim), None) or {"id": new_id("ev-"), "by": address(), "from": seen["turn"]}
     write(claim, body)
     for _ in range(3):
-        status, reply = call("POST", path, body)
-        how = verdict(path, status, reply)
+        how, reply = send(path, body)
         if how in ("ok", "refused"):
             drop(claim)
             break

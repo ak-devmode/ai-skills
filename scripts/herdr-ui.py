@@ -814,7 +814,7 @@ class App(Ui):
     def shown(self):
         """Every (space, tab, pane) of the window. Nothing where there is known to be none, as on homelab2026; raise when that cannot be said."""
         rc, out, err = self.run(["herdr-app", "ls"])
-        if rc and (missing("herdr-app", err) or "no Herdr window at" in err):
+        if rc and (missing("herdr-app", err) or re.search(r"no Herdr window at .*\(os error (2|61|111)\)", err)):      # no socket, or nobody behind it
             return []
         try:
             if rc:

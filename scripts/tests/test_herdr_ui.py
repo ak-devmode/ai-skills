@@ -648,7 +648,9 @@ class Grid(Base):
 
     def test_a_window_that_cannot_be_read_is_not_an_absent_one(self):
         """The lane would open with no pane, unseen by its driver, and be called started."""
-        for window, starts in (([2, "", "herdr-app: no Herdr window at /tmp/x.sock: No such file or directory"], True), ([1, "", "herdr-app: it broke"], False),
+        for window, starts in (([2, "", "herdr-app: no Herdr window at /tmp/x.sock: No such file or directory (os error 2)"], True),
+                               ([2, "", "herdr-app: no Herdr window at /tmp/x.sock: Connection refused (os error 61)"], True),
+                               ([2, "", "herdr-app: no Herdr window at /tmp/x.sock: Operation not permitted (os error 1)"], False), ([1, "", "herdr-app: it broke"], False),
                                ([0, "", ""], False), ([0, "[]", ""], False), ([0, '{"spaces": null}', ""], False), ([0, '{"spaces": [{"id": "sp1"}]}', ""], False),
                                ([1, '{"spaces": []}', ""], False)):
             with self.subTest(window=window):

@@ -482,6 +482,8 @@ def fill(card):
 
 def settle(card, chosen, ask):
     """Alex's ruling that answers this card, or None: ask him. SystemExit(3) after listing the ones the agent has to look at."""
+    if ask:
+        return None
     got = get("/api/rulings", business=card["business"], environment=card["environment"])
     rulings = got["rulings"] if got else []
     if chosen:
@@ -490,7 +492,7 @@ def settle(card, chosen, ask):
         if it and all(r["answer"] == it["answer"] for r in rulings if plain(r["pattern"]) == plain(it["pattern"])):
             return it
         print("That ruling does not settle it (gone, or another one disagrees, or the queue does not answer): Alex is asked")
-    elif rulings and not ask:
+    elif rulings:
         print("Alex has ruled before. If one of these answers your question, raise it again with --ruling ID. If none does, or two disagree: --ask")
         for r in rulings:
             print(f"  {r['id']}  {r['created_at'][:10]}  {r['pattern']}\n      {r['answer']}")

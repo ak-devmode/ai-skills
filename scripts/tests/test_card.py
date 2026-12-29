@@ -500,6 +500,12 @@ class Rulings(CardBase):
                 self.card("send")
                 self.assertEqual((self.stands(new), self.box()), ("open", []))
 
+    def test_ask_does_not_look_for_rulings(self):  # r2-11
+        self.ruling()
+        self.store.calls.clear()
+        self.assertIn("RAISED", self.card("raise", self.file(**self.P), "--ask"))
+        self.assertEqual([p for m, p, _ in self.store.calls if "rulings" in p], [])
+
     def test_undone_while_the_raise_waited(self):  # r1-07
         """Its id is known already, so what became of it is said, and a run that is stopped half way asks Alex once,
         whichever of the two files comes first after that."""

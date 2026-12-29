@@ -765,17 +765,21 @@ class App(Ui):
 
     def launch(self, lane, what, argv=()):
         """Let a gated lane go, and return only when its command is seen to run or to have run. `argv`: the command, when the gate
-        was made without one. A lane of which that cannot be said is ended."""
+        was made without one. Ended is only what is known to run nothing: a lane still at its gate, or one that has ended itself."""
         line = " ".join([self.gates.pop(lane), *([shlex.join(argv)] if argv else [])])
-        why = "its command has more than one line" if "\n" in line else ""
-        try:
-            if not why:
+        why, sent = "its command has more than one line" if "\n" in line else "", ""
+        if not why:
+            try:
                 run_json(["hc", "send", "--json", lane, line])
+            except Stop as exc:         # it may have gone in all the same
+                sent = f"{exc}; "
+            try:
                 why = self.began(lane)
-        except Stop as exc:
-            why = str(exc)
+            except Stop as exc:
+                raise Stop(f"whether {what} started is not known ({sent}{exc}). Its terminal {lane} is STILL OPEN: look at it, then close it")
         if not why:
             return
+        why = sent + why
         why += "".join(f" | {x}" for x in self.screen(lane).splitlines()[-3:])
         try:
             self.close(lane, force=True)
@@ -784,18 +788,25 @@ class App(Ui):
         raise Stop(f"{what} was not seen to start: {why}. Its terminal {lane} was ended")
 
     def began(self, lane):
-        """"" once the gate has made way for the command, else why that is not known."""
-        end, why = time.time() + LAUNCH_WAIT, "the gate still has it"
-        while time.time() < end:
-            g = self.get(lane)
+        """"" once the gate has made way for the command, else why it did not. Raises when the last look failed."""
+        end = time.time() + LAUNCH_WAIT
+        while True:
+            try:
+                g = self.get(lane)
+            except Stop:
+                if time.time() >= end:
+                    raise
+                time.sleep(0.2)
+                continue
             f = g.get("foreground") or {}
             if g["state"] != "live":
                 code = g.get("exit_code")
                 return "" if type(code) is int and code not in (126, 127) else f"it ended with exit code {code}"
             if f.get("argv") and self.GATE not in f["argv"] and f.get("name") not in ("stty", "env"):       # env only makes way for the command
                 return ""
+            if time.time() >= end:
+                return "the gate still has it"
             time.sleep(0.2)
-        return why
 
     def driver(self):
         """(full address of the driver a lane started here belongs to, this terminal's own labels). What a lane starts, its

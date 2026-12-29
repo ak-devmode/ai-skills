@@ -714,6 +714,18 @@ class Grid(Base):
         with unittest.mock.patch.object(UI.App, "get", get):
             return UI.App(None).began("t9")
 
+    def test_a_lane_that_may_be_running_is_never_ended(self):
+        """One failed look after the word went in once ended a lane at work."""
+        fine = {"state": "live", "foreground": {"pid": 7, "name": "sleep", "argv": ["sleep", "9"]}}
+        self.assertEqual(self.began(UI.Stop("timed out"), fine), "")
+        env = self.cockpit()
+        with unittest.mock.patch.object(UI.App, "began", side_effect=UI.Stop("timed out")):
+            said = self.lane(env, "l0", rc=1)
+        self.assertIn("STILL OPEN", said)
+        (lane,) = set(self.now()["t"]) - {"t1"}
+        self.assertIn(lane, said)
+        self.assertEqual((self.now(lane)["state"], self.now(lane)["prog"]), ("live", "sleep 9"))
+
     def test_env_in_front_is_not_yet_the_command(self):
         env = {"state": "live", "foreground": {"pid": 7, "name": "env", "argv": ["env", "nosuch"]}}
         self.assertIn("127", self.began(env, {"state": "finished", "exit_code": 127}))

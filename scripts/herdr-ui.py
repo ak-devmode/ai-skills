@@ -130,6 +130,11 @@ def sh(cmd, timeout=60, text=None):
     return p.returncode, p.stdout, p.stderr
 
 
+def missing(program, said):
+    """Whether a call failed because the program is not on this machine at all: sh()'s own words, and no other failure's."""
+    return f"No such file or directory: '{program}'" in said
+
+
 def plain(name):
     """A name both programs accept: a-z 0-9 - _, starting with a letter, up to 32 long."""
     n = re.sub(r"[^a-z0-9_]+", "-", name.lower()).strip("-_") or "lane"
@@ -790,11 +795,16 @@ class App(Ui):
         return (labels.get(LANE_LABEL) == "1" and labels.get("driver") or full(own)), labels
 
     def shown(self):
-        """Every (space, tab, pane) of the window, or nothing where there is none: homelab2026 has no window."""
-        try:
-            return [(s, t, x) for s in json.loads(self.run(["herdr-app", "ls"])[1])["spaces"] for t in s["tabs"] for x in t["terminals"]]
-        except (ValueError, KeyError):
+        """Every (space, tab, pane) of the window. Nothing where there is known to be none, as on homelab2026; raise when that cannot be said."""
+        rc, out, err = self.run(["herdr-app", "ls"])
+        if rc and (missing("herdr-app", err) or "no Herdr window at" in err):
             return []
+        try:
+            if rc:
+                raise ValueError(f"exit code {rc}")
+            return [(s, t, x) for s in json.loads(out)["spaces"] if s["id"] for t in s["tabs"] for x in t["terminals"] if x["terminal"] and x["pane"]]
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise Stop(f"the Herdr app did not say what its window shows ({exc!r}): {(err or out).strip()[:200]}")
 
     def space(self, named, driver):
         """The space whose lanes tabs take a lane: the one named, else the driver's. None when none here can show it."""

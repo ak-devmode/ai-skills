@@ -278,7 +278,10 @@ else:
         k = "sp%d" % number()
         S[k] = {"name": name, "folder": cwd, "tabs": {}}
         return (k,) + tab(k, "1", cwd)
-    if a[0] == "ls":
+    if a[0] == "ls" and st["window"]:            # [exit code, stdout, stderr] in its place
+        rc, out, err = st["window"]
+        print(err, end="", file=sys.stderr)
+    elif a[0] == "ls":
         out = {"spaces": [dict(v, id=k, machine=None, tabs=[dict(x, id=i) for i, x in v["tabs"].items()]) for k, v in S.items()]}
     elif a[1] == "space.new":
         if st["busy"]: space("someone else's", "/theirs")       # other sessions open things in the same moment
@@ -366,7 +369,7 @@ class Base(unittest.TestCase):
                        "labels": {}, "meta": {}, "agent_name": None, "ws": "w1", "tab": "w1:t1"}
         with open(self.state, "w") as f:
             json.dump({"calls": [], "n": 20, "busy": False, "stuck": False, "dies": False, "behind": 0, "late": False, "linger": 0, "hold": 0, "moved": {}, "shown": {}, "lanes": "x lanes", "mute": False, "nolabel": "",
-                       "runs": [], "deaf": False, "blind": False, "immortal": False, "breaks": "", "skip": 0,
+                       "runs": [], "deaf": False, "blind": False, "immortal": False, "breaks": "", "skip": 0, "window": None,
                        "machines": [{"id": "m1", "label": "box", "name": "box", "target": "box", "state": "connected"}], "s": {"w1": {"name": "x"}} if kind == "tui" else {},
                        "t": {"w1:p1": {**row(), "prog": "claude", "agent": "claude", "status": "idle"}, "w1:p2": row()} if kind == "tui" else {"t1": row()}}, f)
         base = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HC_"))}
@@ -620,6 +623,20 @@ class Grid(Base):
         self.assertEqual(self.tabs(), {"mine": ["t1"], "renamed": [first, second] + [None] * 4})
         other = self.ui({**env}, "start", "x", "--scope", "14", "--cwd", self.tmp, "--", "sleep", "9")
         self.assertEqual((other in self.tabs()["14 lanes"], self.tabs()["renamed"]), (True, [first, second] + [None] * 4), "another scope's lane")
+
+    def test_a_window_that_cannot_be_read_is_not_an_absent_one(self):
+        """The lane would open with no pane, unseen by its driver, and be called started."""
+        for window, starts in (([2, "", "herdr-app: no Herdr window at /tmp/x.sock: No such file or directory"], True), ([1, "", "herdr-app: it broke"], False),
+                               ([0, "", ""], False), ([0, "[]", ""], False), ([0, '{"spaces": null}', ""], False), ([0, '{"spaces": [{"id": "sp1"}]}', ""], False),
+                               ([1, '{"spaces": []}', ""], False)):
+            with self.subTest(window=window):
+                env = self.cockpit(window=window)
+                said = self.lane(env, "l0", rc=0 if starts else 1)
+                self.assertEqual(len(self.now()["t"]), 1 + starts)
+                if not starts:
+                    self.assertIn("was not started: the Herdr app did not say what its window shows", said)
+        self.assertTrue(UI.missing("herdr-app", UI.sh(["herdr-app-that-is-not-here"])[2].replace("-that-is-not-here", "")))
+        self.assertFalse(UI.missing("sleep", UI.sh(["sleep", "9"], timeout=0.1)[2]))
 
     def test_a_tab_that_cannot_be_made(self):
         for what, skip, left in (("tab.new", 0, 0), ("pane.split", 0, 0), ("pane.split", 6, 0), ("pane.close", 1, 1)):

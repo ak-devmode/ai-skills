@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from _helpers import dispatch_env, run, script, load as load_script
@@ -829,6 +830,7 @@ class TestInfoAndOneWayHead(PacketBase):
     def test_an_iris_progress_commit_does_not_mark_a_card_stale(self):  # 13.2 Task 2.7, 13.2-agent-r1-02
         home = os.path.join(os.path.realpath(self.repo), "home")
         iris = os.path.join(home, "Projects", "wellmed", "kalpa-iris")
+        os.makedirs(os.path.join(iris, "plans"))
         for folder in ("iris-docs/plans", "app/plans"):          # both have an index; only the first is where IRIS keeps its plans
             os.makedirs(os.path.join(iris, folder))
             put(os.path.join(iris, folder, "PLANS-INDEX.md"), "index\n")
@@ -843,9 +845,28 @@ class TestInfoAndOneWayHead(PacketBase):
             return self.pk("check-reply", "--reply", self.tag(pid), env=env)
         p = check("iris-docs/plans/progress.md")
         self.assertEqual(p.returncode, 0, p.stderr)
+        p = check("plans/release.py")                            # r2-06
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("plans/release.py", p.stderr)
         p = check("app/plans/progress.md")
         self.assertEqual(p.returncode, 1)
         self.assertIn("app/plans", p.stderr)
+
+    def test_which_folder_holds_a_repos_plans(self):  # 13.2-agent-r2-06
+        packet, home = load_script("packet.py"), os.path.join(os.path.realpath(self.repo), "home")
+        with unittest.mock.patch.dict(os.environ, HOME=home):
+            for repo, plans, holds in (("Projects/ai-skills", "Projects/ai-skills/plans", ("plans/",)),
+                                       ("Projects/pmg/app", None, ()),                       # its docs are not cloned
+                                       ("Projects/pmg/app", "Projects/pmg/pmg-docs/plans", ()),
+                                       ("elsewhere/app", None, ("plans/",))):
+                with self.subTest(repo=repo, plans=plans):
+                    self.repo = os.path.join(home, repo)
+                    os.makedirs(self.repo, exist_ok=True)
+                    self.g("init", "-q")
+                    if plans:
+                        os.makedirs(os.path.join(home, plans), exist_ok=True)
+                    self.assertEqual(packet.plans_folders(self.repo), holds)
+            self.assertEqual(packet.plans_folders("/"), ())                                   # git does not answer
 
     def test_a_queue_that_moved_to_cards_keeps_every_packet(self):  # 13.2: 410 `moved`
         q = Stub()

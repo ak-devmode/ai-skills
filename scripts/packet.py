@@ -224,15 +224,17 @@ def find_packet(dirs, pid):
 
 
 def plans_folders(cwd):
-    """`plans/`, and the plans folder resolve-plans-dir.sh names for this repo when that is inside it, as IRIS has. Not known: only
-    `plans/`, so that a change elsewhere marks a card stale rather than not."""
+    """The folder resolve-plans-dir.sh names for this repo; none when that lies in another repo or cannot be found out, so that any
+    change marks a card stale. `plans/` only for a project it does not know (exit 3)."""
     try:
         main = os.path.realpath(os.path.dirname(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)))
         p = subprocess.run(["bash", str(Path(__file__).with_name("resolve-plans-dir.sh")), main], capture_output=True, text=True, timeout=30)
-        home = os.path.relpath(os.path.realpath(p.stdout.strip()), main) if p.returncode == 0 else ".."
+        if p.returncode:
+            return ("plans/",) if p.returncode == 3 else ()
+        home = os.path.relpath(os.path.realpath(p.stdout.strip()), main)
     except (RuntimeError, OSError, subprocess.SubprocessError):
-        home = ".."
-    return ("plans/",) if home.split(os.sep)[0] in ("..", ".") else ("plans/", home + "/")
+        return ()
+    return () if home.split(os.sep)[0] in ("..", ".") else (home + "/",)
 
 
 def repo_of(d):

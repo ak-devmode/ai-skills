@@ -18,7 +18,7 @@ description: |
   **Lean is the default** (plan 7): the runner and gate are unchanged, and the judge is
   one Sonnet subagent reading one packed bundle (every input inlined, the diff capped at
   1,500 lines), with no codex. `AI_SKILLS_REVIEW_MODE=full` or `--full` restores the codex
-  judge. A unit's fix loop is capped at 2 runs, plus one after a last fix (§3.9).
+  judge. A unit's fix loop is capped at 2 runs, plus one after a last reviewed fix (§3.9).
 allowed-tools:
   - Bash
   - Read
@@ -166,13 +166,16 @@ Its exit status is the gate's — `1` blocked, `3` the gate itself errored (the 
 
 3.9 **Run cap — standing policy at 2 runs.** From a unit's second finalized run on, `report`
 prints `[CONVERGENCE] verify <unit> run <n> of 2: STOP` (`verify-contracts.md` §4.10). Run 2
-follows run 1 without asking: fix what the first run found, then run again. At the STOP:
+follows run 1 without asking: fix what the first run found, then run again. **Every fix goes through `/review` before the run
+that checks it:** the runner pins to the latest reviewed head, so an unreviewed fix is not what it
+would check. At the STOP:
 
+- **It passed** — the loop is over.
 - **Only process nits left** — a comment that doesn't match, a stale table, a timestamp more
   than an hour old, doc wording: note each as accepted in the unit's closing summary and
   accept the gate as reported. Never another run for a nit.
 - **Anything else** — fix a new defect, or reframe where the same check failed twice or a fix
-  raised a new edge case, and run once more. That third run is the last: its verdict, passed or
+  raised a new edge case, review that change, and run once more. That third run is the last: its verdict, passed or
   not, is the unit's and goes into the phase report as it stands. The user is asked only for a
   choice the scope does not answer (`/plan` §6.9).
 

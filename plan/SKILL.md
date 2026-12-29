@@ -587,7 +587,8 @@ explicitly: on a direct-to-main repo a branch diff is empty by construction.
    - Only the driver merges (§5.8.2 says who that is); anyone else is refused whatever `--driver`
      says. Nobody turns on GitHub auto-merge.
 4. **Phase report — print it, then move on.** Once the unit is verified (and merged, if it
-   merges), run `~/Projects/ai-skills/scripts/phase-report.py --scope <scope folder> --unit
+   merges), or when review or verify ends short of that (the report then names what blocks it, the
+   unit stays open, and the run stops here), run `~/Projects/ai-skills/scripts/phase-report.py --scope <scope folder> --unit
    {N}.{P} --plan "$PLAN_FILE"`, with one `--changed "<screen|data|contract>: <what>"` for each screen, data
    change and contract the phase changed. At an earlier phase end add `--phase <n>`, from its `## Phase <n>`
    heading: the report then says that review and verify are still to come. It saves `phase-report-{N}.{P}.md` beside the unit's verify report (`artifacts/`,

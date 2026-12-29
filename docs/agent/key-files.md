@@ -21,7 +21,7 @@ review/SKILL.md                 — pre-landing review: lean by default (one Son
 review/rules/                   — domain.md (Kalpa/PMG groups) + lenses.md (§7: scaffolding never blocks), read by every executor
 review/prompts/                 — review.md (codex/full) + review-lean.md (the lean bundle's head)
 review/scripts/review.py        — review prompt / findings log (stable IDs) / dispositions
-verify/SKILL.md                 — independent verification: runner + judge (lean Sonnet, or codex in full mode) + gate; fix loop capped at 2 runs
+verify/SKILL.md                 — independent verification: runner + judge (lean Sonnet, or codex in full mode) + gate; fix loop capped (its §3.9)
 verify/scripts/judge.py         — judge prompt render (--lean bundle) / answer record (+ retry prompt) / report (every executor)
 verify/scripts/demo.py          — `/verify --demo`; also the eval (`VERIFY_EVAL=1` runs it from the suite)
 verify/tests/fixtures/notes/    — the planted-defect fixture (6 defects, clean control, repaired copies)

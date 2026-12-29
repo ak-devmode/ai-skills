@@ -142,6 +142,8 @@ PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scri
 
 - [ ] **A refusal follows its `next:` line** — driver-merge classifies it; never re-judge it from
       the `[FAIL]` text. Handle the other open PRs meanwhile; launch no run until all are merged.
+  - `MERGED-ELSEWHERE` (first, whatever its `next:` says) → the PR is merged, so never retry the call:
+    `/review` what landed, `/verify` if the verdict gate asks for it, then go on to "All merged" below.
   - `next: ship` → §3.2.1.
   - `next: wait` → checks still running: re-run the call every 5 min; after 90 min it is `alex`.
   - `next: review` → the head has commits no review saw (a /ship fix is one). Run `/review` for

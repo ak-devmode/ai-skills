@@ -492,7 +492,8 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   to touch a local branch of that name that is checked out or has diverged. Its review
   pane (§7.3) runs on the box, in the lane's worktree, before the fetch.
 - Landing is MANUAL and Alex's: hand him per-branch merge commands, bare.
-- **When Alex delegates merge-on-green to trunk** (e.g. "merge on green to dev"), green CI
+- **When Alex delegates merge-on-green to a trunk that is not production** (e.g. "merge on green to
+  dev"; a merge that deploys to production is his own, `/plan` §6.9), green CI
   covers only what CI tests. Before each merge: every §7.3 red-then-green proof has been
   checked, every re-review is done, and every hand-back "unverified" item is closed. After
   each merge: **smoke-test dev.** Wait for the deploy (the service's image `sha-` tag changes),

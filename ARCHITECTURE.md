@@ -44,7 +44,7 @@ start to understand which skills exist and how they fit together.
   rows; a judge confirms or downgrades via `verify/scripts/judge.py`; `verdict-gate.py`
   decides Done. The judge is lean by default — one Sonnet subagent over a packed bundle
   (`judge.py prepare --lean`). Full mode (`AI_SKILLS_REVIEW_MODE=full` / `--full`) uses a
-  codex judge with a Claude subagent fallback. A unit's fix loop stops at 2 runs. Mode:
+  codex judge with a Claude subagent fallback. The fix loop's cap: `verify/SKILL.md` §3.9. Mode:
   `scripts/review-mode.py`. Contracts: `templates/verify-contracts.md`.
 - `review/` — reviews an explicit range against gstack's checklist and `review/rules/`
   (domain + lenses). Lean by default: one Sonnet subagent over a packed bundle, with the

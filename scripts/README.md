@@ -20,6 +20,7 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `context-gather.sh` | Step-0 bash blocks copied into two skills — /prd's cat'ed both indexes whole | /scope Step 0, /prd Step 0 |
 | `stamp-executed-by.sh` | "derive the name, write the header" prose | /plan §3.1 |
 | `card_lint.py` | raising a decision card Alex could not read cold: unexplained acronym, internal label, no consequence; also checks `schemas/card.schema.json` | `card.py raise` (scope 13.2) |
+| `card_wait.py` | remembering to stop the phase's clock while a card holds it up; calls `phase-clock.py wait` and `resume` | `card.py`, the queue's collector (scope 13.2) |
 | `phase-clock.py` | an agent guessing how long a phase takes, or remembering to time it — started by `stamp-executed-by.sh`, stopped by `plans-index.py status` at Done | /scope (`estimate`), /plan §3.1, §6.9, §11.4 (scope 13.0) |
 | `plan-ready.py` | "if it's Draft, stop" prose: a pushed plan run by its own author is ready | /plan §5.3 |
 | `repo-graph-check.py` | a four-way SHA/branch classification written as steps | /plan §5.6.1 |

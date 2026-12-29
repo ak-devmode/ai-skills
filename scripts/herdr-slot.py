@@ -52,6 +52,9 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from snapshot_lib import ssh_argv  # noqa: E402
+
 LIMITS = {"ak-mba2025": (6, 8)}   # host: (normal up to, ask past)
 CLAIM_S = 120
 LANES = re.compile(r"^(?P<base>.+ lanes)(?: (?P<n>\d+))?$")
@@ -122,7 +125,7 @@ class Herdr:
     @functools.cached_property
     def host(self):
         """One name for its machine however the caller spelled it: locks and claims are kept under it."""
-        return (self.there or socket.gethostname().split(".")[0]).rpartition("@")[2].lower()
+        return (self.there or socket.gethostname().split(".")[0]).rpartition("@")[2].partition(":")[0].lower()
 
     def call(self, *args, soft=False):
         rc, out, err = sh(self.base + list(args))
@@ -403,7 +406,7 @@ def let_go(a, h):
         if not a.force and (p.get("agent_status") in ("working", "blocked") or not p.get("agent")):
             raise Refused(f"{a.pane} still runs {', '.join(names)} ({p.get('agent_status')}); --force to end it")
         if h.there:
-            sh(["ssh", "-o", "BatchMode=yes", h.there, "kill " + " ".join(map(str, pids))])
+            sh(ssh_argv(h.there, "kill " + " ".join(map(str, pids))))
         else:
             for pid in pids:
                 try:

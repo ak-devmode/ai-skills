@@ -253,6 +253,16 @@ class Clone(unittest.TestCase):
         os.rename(self.home + "/box/outer/.git", self.home + "/box/Projects/.git")
         self.assertIn("no clone", self.m.clone_refusal("box"))
 
+    def test_a_login_and_a_port_reach_ssh(self):
+        for target, asked in (("me@box", "me@box"), ("me@box:2222", "ssh://me@box:2222"), ("box:22", "ssh://box:22")):
+            with mock.patch.object(self.m, "sh", return_value=(0, "behind\n", "")) as ran:
+                why = self.m.clone_refusal(target)
+            self.assertEqual(ran.call_args[0][0][-2], asked)
+            self.assertIn(f"ssh {asked} 'git", why)
+        with mock.patch.object(self.m, "sh", side_effect=AssertionError("ssh was started")):
+            for bad in ("-oProxyCommand=x", "me@-oProxyCommand=x", "box:x", "a b", "me@box:22;id", "box\n"):
+                self.assertIn("not a machine", self.m.clone_refusal(bad))
+
     def test_what_cannot_be_checked_is_refused(self):
         self.git(self.clone, "remote", "set-url", "origin", os.path.join(self.home, "gone.git"))
         self.assertIn("origin does not answer", self.m.clone_refusal("box"))

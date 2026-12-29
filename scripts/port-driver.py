@@ -664,7 +664,7 @@ def cmd_go(a):
         mains = sorted({r["to_main"] for r in st["repos"] for f in unknown if f.startswith(r["target"]["path"])}) or unknown
         cmd = "~/Projects/ai-skills/scripts/pretrust.py " + " ".join(shlex.quote(x) for x in mains)
         print("TRUST Claude has not been approved in: " + ", ".join(unknown))
-        print("TRUST Alex runs: " + (f"ssh {st['dst']} '{cmd}'" if st["dst"] else cmd))
+        print("TRUST Alex runs: " + (f"ssh {snapshot_lib.ssh_place(st['dst'])} '{cmd}'" if st["dst"] else cmd))
         print(f"TRUST then run go {st['port']} again")
         return 5
     for m in members:

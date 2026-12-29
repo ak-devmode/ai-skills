@@ -193,6 +193,10 @@ class Small(unittest.TestCase):
         self.assertEqual(pd.remap("/Users/a/p/r/sub", maps), "/home/a/w/r-x/sub")
         self.assertEqual(pd.remap("/Users/a/p/r2", maps), "/home/a/p/r2")
 
+    def test_git_reaches_a_machine_with_a_port(self):
+        url = lambda name: pd.Host(name).url("/w/r")
+        self.assertEqual([url(x) for x in (None, "box", "me@box", "me@box:2222")], ["/w/r", "box:/w/r", "me@box:/w/r", "ssh://me@box:2222/w/r"])
+
     def test_keep_args(self):
         self.assertEqual(pd.keep_args("claude --resume abc --dangerously-skip-permissions --model opus fix it"),
                          ["--dangerously-skip-permissions", "--model", "opus"])

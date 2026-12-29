@@ -40,7 +40,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from snapshot_lib import host_name  # noqa: E402
+from snapshot_lib import Stop, host_name, ssh_argv, ssh_place  # noqa: E402
 
 MERGED = os.path.expanduser("~/.cache/herdr-usage/merged.json")
 ACCOUNTS = os.environ.get("WORKBENCH_ACCOUNTS") or os.path.expanduser(
@@ -81,20 +81,22 @@ def clone_refusal(host, timeout=30):
     This machine is not asked: its lanes run the clone the driver itself runs."""
     if not host or host.split(".")[0].lower() == this_host():
         return ""
-    if not NAME.match(host):
-        return f"{host!r} is not a machine's name"
-    rc, out, err = sh(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, CLONE_CHECK], timeout)
+    try:
+        there = f"ssh {ssh_place(host)}"
+        rc, out, err = sh(ssh_argv(host, CLONE_CHECK), timeout)
+    except Stop as exc:
+        return str(exc)
     said = (out.split() or [""])[-1] if rc == 0 else ""
     if said == "current":
         return ""
     if said == "behind":
         return (f"{host}'s ai-skills clone is behind origin/main, so a lane there would run old rules. Fix: "
-                f"ssh {host} 'git -C ~/Projects/ai-skills pull --ff-only origin main'")
+                f"{there} 'git -C ~/Projects/ai-skills pull --ff-only origin main'")
     why, fix = {"no-clone": ("it has no clone at ~/Projects/ai-skills", "git clone https://github.com/ak-devmode/ai-skills ~/Projects/ai-skills"),
                 "no-git": ("git cannot compare it with origin/main there", "git -C ~/Projects/ai-skills fsck --connectivity-only"),
                 "no-origin": ("origin does not answer there", "git -C ~/Projects/ai-skills ls-remote origin refs/heads/main")}.get(
         said, (f"ssh gave no answer (rc {rc}{': ' + err.strip()[:120] if err.strip() else ''})", "git -C ~/Projects/ai-skills status"))
-    return f"{host}'s ai-skills clone cannot be checked: {why}. Fix, starting with: ssh {host} '{fix}'"
+    return f"{host}'s ai-skills clone cannot be checked: {why}. Fix, starting with: {there} '{fix}'"
 
 
 def read_accounts(path):

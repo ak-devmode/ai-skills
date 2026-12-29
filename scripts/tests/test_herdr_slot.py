@@ -64,7 +64,7 @@ class Server:
             return 0, " ".join([a1, self.split(a1, "down", .5), a3, self.split(a3, "down", .5),
                                 a5, self.split(a5, "down", .5)]), ""
         if cmd[0] == "ssh":
-            self.sshed.append(cmd[3])
+            self.sshed.append(cmd[-2])
             for p in self.panes.values():
                 p.update(busy=False, agent=None)
             return 0, "", ""
@@ -327,6 +327,13 @@ class TestSlot(unittest.TestCase):
         self.assertEqual(self.go("free", lane, "--machine", "big")[0], 0)
         self.assertEqual((self.s.sshed, [r["status"] for r in self.log("homelab2026")]), (["homelab2026"], ["dispatched", "released"]))
 
+    def test_a_machine_reached_with_a_login_and_a_port(self):
+        self.s.machines = [{"id": "m1", "label": "big", "target": "alex@homelab2026:2222"}]
+        rc, out, err = self.claim("--machine", "big", "--workspace", "w1")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.go("free", out.split()[0], "--machine", "big")[0], 0)
+        self.assertEqual((self.s.sshed, [r["status"] for r in self.log("homelab2026")]), (["ssh://alex@homelab2026:2222"], ["dispatched", "released"]))
+
     def test_a_machine_named_almost_like_this_one_is_another(self):
         """Its lanes are recorded there, and what runs in them is ended there: the same process id here is somebody else's."""
         name = "ak-mba2025.example.net"
@@ -349,7 +356,7 @@ class TestSlot(unittest.TestCase):
         with self.m.PaneLock(self.m.Herdr("m1"), lane):
             rc, _, err = self.go("free", lane, "--machine", "BIG")
         self.assertEqual((rc, "claimed or freed by someone else" in err), (1, True), err)
-        self.s.machines[0]["target"] = "alex@homelab2026"
+        self.s.machines[0]["target"] = "alex@homelab2026:2222"
         self.assertEqual((self.m.Herdr("m1").host, self.m.Herdr().host), ("homelab2026", "ak-mba2025"))
 
     def test_a_claim_beside_a_free_takes_another_pane(self):

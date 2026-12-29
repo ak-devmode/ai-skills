@@ -3,7 +3,7 @@
 Approach: table-driven over a stubbed `gh` — the module is loaded by path and its one gh
 entry point replaced with a fake that serves a scenario's PR JSON and records every call, so
 nothing touches the network. Everything else is real: a temp git repo (origin URL set, never
-contacted), a temp scope with a review log, door.py on the real diff, and packet.py writing the
+contacted), a temp scope with a review log, and packet.py writing the
 refusal packet / merged event into the temp repo's outbox. verdict-gate.py's subprocess is
 stubbed to a (exit, JSON) answer — `pass` unless a case says otherwise (its own suite covers
 it) — so run_gate's own reading of that answer is what the table exercises.
@@ -110,15 +110,6 @@ CASES = [
     ("odd base on code repo", {"base": "release"}, 1, {"merged": False, "says": "not this repo's merge target"}),
     ("docs repo merges to main", {"name": "kalpa-docs", "base": "main"}, 0, {"merged": True}),
     ("docs repo refuses develop", {"name": "kalpa-docs", "base": "develop"}, 1, {"merged": False}),
-    ("floor hit -> one-way packet", {"floor": True}, 1, {"merged": False, "packet": "one-way", "says": "proto"}),
-    # CI definitions never auto-merge, but a CI edit is reversible: a two-way "CI change" packet,
-    # not the one-way floor (10.3-r2-04; the floor rows moved here from test_door)
-    *[(f"PR edits CI {p} -> two-way", {"path": p}, 1, {"merged": False, "packet": "two-way", "says": pat})
-      for p, pat in [(".github/workflows/ci.yml", ".github/workflows/"),
-                     (".github/actions/setup/action.yml", ".github/actions/"),
-                     (".github/CODEOWNERS", "CODEOWNERS"), (".circleci/config.yml", ".circleci/"),
-                     (".gitlab-ci.yml", ".gitlab-ci.yml"), ("Jenkinsfile", "Jenkinsfile"),
-                     ("buildspec-dev.yml", "buildspec*.yml")]],
     # --quick-fix: no scope, so no finish table for the gate to read; the review half still holds
     ("quick fix merges on review alone", {"quick": True, "gate": (1, {"verdict": "blocked"})}, 0,
      {"merged": True, "says": "verify gate n/a"}),
@@ -386,8 +377,6 @@ ROUTES = [
     ("draft", {"draft": True}, "alex"),
     ("review not SHIP", {"verdict": "DO NOT SHIP"}, "alex"),
     ("verdict gate says no", {"gate": (0, {"verdict": "advisory"})}, "alex"),
-    ("floor path beats a red check", {"floor": True, "checks": RED}, "alex"),
-    ("CI change beats a red check", {"path": ".github/workflows/ci.yml", "checks": RED}, "alex"),
     ("prod base beats a red check", {"base": "main", "checks": RED}, "alex"),
     ("gh unreadable", {"gh_view_rc": 1}, "alex"),
 ]
@@ -458,7 +447,7 @@ class DriverMergeTest(unittest.TestCase):
         base = commit(repo, "README.md", "x\n", "base")
         git(repo, "checkout", "-q", "-b", "feature/x")
         rbase = commit(repo, o["pre_base"], "p\n", "before the review base") if o.get("pre_base") else base
-        head = commit(repo, o.get("path") or ("proto/a.proto" if o.get("floor") else "app/a.go"), "y\n", "change")
+        head = commit(repo, o.get("path") or "app/a.go", "y\n", "change")
         mid = head
         if o.get("split_review"):
             head = commit(repo, "app/b.go", "b\n", "fix round")
@@ -760,11 +749,6 @@ class DriverMergeTest(unittest.TestCase):
                         self.assertEqual(packets, [])
                     else:
                         self.assertEqual([p["door"] for p in packets], [door], out)
-                        if door == "one-way":
-                            self.assertIn(o.get("path") or "proto/a.proto", packets[0]["evidence"])
-                        if o.get("path"):  # a CI change: Alex reviews and merges by hand
-                            self.assertIn(o["path"], packets[0]["evidence"])
-                            self.assertIn("CI change", json.dumps(packets[0]))
 
     def test_skill_commands_merge_with_merge_commits(self):  # 11.1-gfix item 2
         """The commands /promote §3.2 and /plan run parse to --method merge — the CLI path itself,
@@ -796,7 +780,7 @@ class DriverMergeTest(unittest.TestCase):
     def test_handoff_writes_a_packet_only_for_alex(self):
         for o, packets_want, route in (({"checks": RED}, 0, "ship"), ({"checks": RUNNING}, 0, "wait"),
                                        ({"after_review": "app/fix.go"}, 0, "review"),
-                                       ({"floor": True, "checks": RED}, 1, "alex"), ({"gh_view_rc": 1}, 1, "alex")):
+                                       ({"base": "main", "checks": RED}, 1, "alex"), ({"gh_view_rc": 1}, 1, "alex")):
             with self.subTest(route=route, o=o):
                 rc, out, calls, packets, _ = self.run_case("merge", dict(o, handoff=True))
                 self.assertEqual(rc, 1, out)
@@ -847,7 +831,7 @@ class DriverMergeTest(unittest.TestCase):
         cases = [([("checks", "pending")], "a" * 40), ([("checks", "x")], "a" * 40),
                  ([("mergeable", "UNSTABLE")], "a" * 40), ([("checks", "pending")], "b" * 40)]
         with contextlib.redirect_stdout(io.StringIO()):
-            ids = [dm.emit_packet(repo, "10.3", label, failed, [], None, head) for failed, head in cases]
+            ids = [dm.emit_packet(repo, "10.3", label, failed, head) for failed, head in cases]
         self.assertTrue(all(ids), ids)
         self.assertEqual(ids[0], ids[1], "same failed conditions, same head: idempotent")
         self.assertEqual(len({ids[0], ids[2], ids[3]}), 3, ids)  # another condition / head: a new card
@@ -858,10 +842,10 @@ class DriverMergeTest(unittest.TestCase):
         stale_ev = [readj(os.path.join(outbox, f)) for f in os.listdir(outbox) if f.startswith("evt-")]
         self.assertIn(f"superseded by {ids[2]}", [e["body"] for e in stale_ev if e.get("packet_id") == ids[0]])
         with contextlib.redirect_stdout(io.StringIO()):  # another PR on the same head is not superseded
-            other = dm.emit_packet(repo, "10.3", label + "5", [("checks", "y")], [], None, "b" * 40)
+            other = dm.emit_packet(repo, "10.3", label + "5", [("checks", "y")], "b" * 40)
         self.assertEqual((status(ids[3]), status(other)), ("open", "open"))
         with contextlib.redirect_stdout(io.StringIO()):  # the first case comes back: a fresh open card
-            back = dm.emit_packet(repo, "10.3", label, [("checks", "pending")], [], None, "a" * 40)
+            back = dm.emit_packet(repo, "10.3", label, [("checks", "pending")], "a" * 40)
         self.assertNotIn(back, ids)
         self.assertEqual((status(back), status(ids[2])), ("open", "stale"))
 
@@ -869,28 +853,26 @@ class DriverMergeTest(unittest.TestCase):
         repo = self.build({})[0]
         label = "Some-Very-Long-Organisation-Name/an-exceptionally-long-repository-name-for-caps#123456"
         failed = [(f"cond{i}", "x" * 1500) for i in range(4)]
-        hits = [{"path": "db/migration/001_floor.sql", "pattern": "migration/", "change": "M"}]
         with contextlib.redirect_stdout(io.StringIO()):
-            pid = dm.emit_packet(repo, "10.3", label, failed, hits, None, "c" * 40)
+            pid = dm.emit_packet(repo, "10.3", label, failed, "c" * 40)
         self.assertTrue(pid, "a capped card must still be written, not refused by packet.py")
         outbox = os.path.join(repo, ".decision-queue", "outbox")
         card = readj(os.path.join(outbox, f"{pid}.json"))
         self.assertLessEqual(len(card["title"]), 100)
         self.assertLessEqual(len(card["context"]), 400)
         self.assertLessEqual(len(card["evidence"]), 4000)
-        self.assertIn("db/migration/001_floor.sql", card["evidence"])  # floor paths survive the cut
         self.assertTrue(card["evidence"].endswith("(truncated)"))
         self.assertFalse([f for f in os.listdir(outbox) if f.endswith(".sent")],
                          "a test must never POST: _helpers scrubs DECISION_QUEUE_URL and HERDR_*")
         # the question leads, the label goes last and takes the cut (10.3-r7-03)
-        self.assertTrue(card["title"].startswith("Merge by hand? It touches a floor path: Some-Very"), card["title"])
+        self.assertTrue(card["title"].startswith("Fix and re-run, or merge by hand? Not merged: Some-Very"), card["title"])
         self.assertTrue(card["title"].endswith("…"), card["title"])
 
     def test_context_cap_cuts_a_long_caller_context(self):  # 10.3-r7-01
         # the merged-elsewhere path passes its own context with a free-text `why`: nothing else bounds it
         repo = self.build({})[0]
         with contextlib.redirect_stdout(io.StringIO()):
-            pid = dm.emit_packet(repo, "10.3", "o/r#1", [("merged-elsewhere", "x")], [], None, "c" * 40,
+            pid = dm.emit_packet(repo, "10.3", "o/r#1", [("merged-elsewhere", "x")], "c" * 40,
                                  kind="merge-elsewhere", context="o/r#1 was merged elsewhere: " + "y" * 1000)
         self.assertTrue(pid, "a long context is cut, not refused by packet.py")
         card = readj(os.path.join(repo, ".decision-queue", "outbox", f"{pid}.json"))

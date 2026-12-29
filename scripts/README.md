@@ -82,8 +82,7 @@ by `test_entrypoint.py`'s compile check.
       unreadable — `flush --driver` then exits 1 with the reason) POSTs, and only with $DECISION_QUEUE_URL set (hard 3 s
       deadline, redirects refused, /packets and /events, idempotent on id; "sent" is a `<id>.sent` marker). A dead queue prints a `Blocked` note and exits 0;
       `flush` re-sends. Only 400/409/413/415/422 are permanent (`<id>.rejected` / `.conflict`); every other 4xx is Blocked and retried. Events of a refused packet are marked `evt-<id>.rejected`, never POSTed. To clear a marker, delete the `<id>.rejected` / `.conflict` file (and its events' `evt-*.rejected`) from the outbox. `flush --outbox DIR` on a missing DIR prints `Skipped: outbox DIR does not exist` (exit 0). check-reply refuses a missing/other-lane tag, an unknown, closed, stale or
-      other lane's packet, two different tags, unreadable state, and a one-way packet whose HEAD moved. `--range` runs door.py and a
-      floor hit promotes the door. Lane identity: machine/workspace/agent from herdr env, else
+      other lane's packet, two different tags, unreadable state, and a one-way packet whose HEAD moved. Lane identity: machine/workspace/agent from herdr env, else
       machine/repo-hash/session id ($CLAUDE_CODE_SESSION_ID); with none, check-reply needs --lane. Schema: schemas/packet.schema.json, checked by schema_check.py.
       Schema v2 is the default: title (the question) <= 100 chars, --context <= 400 (required), each
       option label <= 60 + why <= 140, --evidence <= 4000; over a cap packet.py refuses with
@@ -98,18 +97,10 @@ by `test_entrypoint.py`'s compile check.
       - Every sentence carries a fact or a judgment; cut set-up sentences.
       - Calls already made go out as their own `--door info` packet, never inside a decision card.
 
-    packet_emit.py (importable)   emit(repo, unit, title, options, body, door, range_, blocks, pid) -> id | None
-      Review + verify's packet writer (scope 10 §4.2): runs `packet.py new` with cwd = the repo under review,
+    packet_emit.py (importable)   emit(repo, unit, title, options, body, door, blocks, pid) -> id | None
+      /review's packet writer (scope 10 §4.2): runs `packet.py new` with cwd = the repo under review,
       prints `PACKET <id>`, and on ANY failure warns on stderr and returns None — a harness error never
       stops the caller, which keeps its inline question. `stable_id(*parts)` makes re-emitting idempotent.
-
-    door.py classify --repo PATH --range BASE..HEAD [--claim one-way|two-way|info] [--defaults FILE]
-      stdout: JSON {door, paths[{path,pattern,change}], reason} · exit: 0 classified · 2 usage
-      Floor = scripts/one-way-doors.defaults + the repo's `.one-way-doors` read at the BASE
-      revision. Every touched path counts (renames and deletes both sides); an edit to
-      `.one-way-doors` is one-way. Promote-only: a `two-way` claim never lowers a hit (an `info` claim with no hit is kept). Fails
-      closed: bad range, unresolved ref, git error, unreadable defaults/base file = one-way.
-      Callers treat a non-zero exit as one-way.
 
     ship-handoff.py steward|open --config SHIP.toml --repo NAME --pr N [--worktree DIR] [--launcher CMD]
     ship-handoff.py wait --pane ID --worktree DIR --pr N --scope DIR --unit N.P [--timeout MIN]
@@ -135,9 +126,7 @@ by `test_entrypoint.py`'s compile check.
       parks as a two-way packet for a hand merge), the unit's latest review of the repo is SHIP or accepted and
       saw the PR head (later commits plans/-only), every non-plans/ commit in merge-base..head sits in some
       review's base..head for the repo in the unit (else "unreviewed commits", named), verdict-gate.py
-      --blocking reads `pass` (advisory, not-judged, predates or unknown = no merge), door.py finds no floor path on
-      merge-base..head, no CI definition touched (workflows, actions, CODEOWNERS… — a two-way "CI change"
-      packet, Alex merges by hand; not floor: CI edits are reversible), mergeStateStatus CLEAN/HAS_HOOKS (BLOCKED on
+      --blocking reads `pass` (advisory, not-judged, predates or unknown = no merge), mergeStateStatus CLEAN/HAS_HOOKS (BLOCKED on
       reviewDecision REVIEW_REQUIRED with every required check satisfied, Alex 74 A: where the promote GitHub App
       (`app_lib.py`, D64) is installed for the owner, the App approves the judged head, the branch is updated when
       the base moved, the required checks are re-waited on the new head and the merge runs WITHOUT `--admin`; App
@@ -152,7 +141,7 @@ by `test_entrypoint.py`'s compile check.
       head check-runs unreadable is no --admin; unreadable protection is no merge; any other BLOCKED refused).
       `gh pr merge --match-head-commit`, never `--auto`; the merge is read back as MERGED at the checked
       head before the `merged` event (MERGED at another head is someone else's merge: no event, a packet) (repo, PR, base, sha; degraded review / admin / gate marker flagged). A failed
-      condition writes a packet instead: one-way with the matched paths for a floor hit, else two-way.
+      condition writes a two-way packet instead. What the PR changes is never a condition (/plan §6.9).
       Fails closed on every gh/git error, unreadable verdict, or unknown check/merge state. A transport error
       (timeout, reset, EOF, 5xx) is not one yet: reads retry after 2, 5 and 15 s, and the approval, branch update
       and merge repeat only after a read-back shows the lost one did not land.

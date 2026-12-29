@@ -23,7 +23,7 @@ def stable_id(*parts):
     return ("pk-" + "-".join(re.sub(r"[^A-Za-z0-9_-]", "-", str(x)) for x in parts))[:64]
 
 
-def emit(repo, unit, title, options, body, door="one-way", range_=None, blocks="", pid=None, timeout=30):
+def emit(repo, unit, title, options, body, door="one-way", blocks="", pid=None, timeout=30):
     """Write a `generic` packet into `repo`'s outbox. `options` is [label, ...]; the first is the
     recommendation. Returns the packet id, or None (warned on stderr) on any failure."""
     # v1 on purpose: these titles, options and bodies are machine-built and longer than v2's caps;
@@ -34,8 +34,6 @@ def emit(repo, unit, title, options, body, door="one-way", range_=None, blocks="
         cmd += ["--option", label]
     if pid:
         cmd += ["--id", pid]
-    if range_:
-        cmd += ["--range", range_]
     if blocks:
         cmd += ["--blocks", blocks]
     try:

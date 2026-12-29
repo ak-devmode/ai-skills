@@ -647,13 +647,13 @@ def evaluate(scope, unit, projects, checkout=None, cwd=None):
         name = "review" if own else f"review {log_unit}"
         if appr is not None and n and not cov and not accepted(log_):
             # §6.4 — a table under the current contract wants review outcomes recorded too: by the
-            # session on a SHIP (standing policy), by the user's answer at a /review §5.1 stop
+            # session on a SHIP or at a /review §5.1 stop (standing policy), or by the user
             bid = "review-acceptance" if own else f"review-acceptance:{log_unit}"
             blocks.append((bid, "review outcomes not accepted since the last "
                            "finding or disposition", "an `acceptance` record after every finding and disposition",
                            "none, or an older one", log_, "code",
                            f"on a SHIP: review.py accept --scope {scope} --unit {log_unit} --by \"<owner> (standing "
-                           f"policy)\"; at a /review §5.1 stop, on the user's answer: --by <name>"))
+                           f"policy)\"; at a /review §5.1 stop the same, or --by <name> where the user chose"))
             report.append(f"BLOCK  {bid}  review outcomes not accepted")
         report.append(f"{name} {n} finding(s), {n - len(cov)} dispositioned")
         nits = accepted_nits(log_)

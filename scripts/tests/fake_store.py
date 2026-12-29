@@ -1,8 +1,8 @@
 """A stand-in for the decision queue, for the tests of card.py, answer-collector.py and card-hook.py.
 
 Approach: the agent-side routes of the queue's docs/card-contract.md (v3) over one dict, in memory, on 127.0.0.1. Alex's own
-acts are methods here (`alex`, `undo`), as no agent has a route for them. The checks run in the contract's order. Made to be
-replaced: the queue's own store should pass the same tests, with a class of these names in front of it.
+acts are methods here (`alex`, `undo`), as no agent has a route for them. The checks run in the contract's order.
+real_store.py puts the queue's own store behind the same names; the tests are the same.
 
   url            its address
   alex(id, words=None, option=None, keep=False)     he answers; undo(ruling): he takes a ruling back
@@ -12,6 +12,7 @@ replaced: the queue's own store should pass the same tests, with a class of thes
 import datetime
 import json
 import re
+import secrets
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,10 +33,10 @@ class No(Exception):
         self.status, self.reply = status, {"error": error, **more}
 
 
-class FakeStore:
+class Queue:
+    """The door both stores share: a server that notes each request, and is down or loses a reply when told to."""
     def __init__(self):
-        self.cards, self.scopes, self.rulings, self.events, self.done = {}, {}, {}, [], {}
-        self.down, self.lose, self.calls, self.lock = False, 0, [], threading.Lock()
+        self.down, self.lose, self.calls, self.headers, self.lock = False, 0, [], {}, threading.RLock()
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -48,6 +49,7 @@ class FakeStore:
             def serve(self, body):
                 with outer.lock:
                     outer.calls.append((self.command, self.path, body))
+                    outer.headers = self.headers
                     try:
                         status, reply = (503, {"error": "unavailable"}) if outer.down else outer.handle(self.path, body)
                     except No as no:
@@ -74,6 +76,17 @@ class FakeStore:
         self.server.shutdown()
         self.server.server_close()
 
+    def take(self, scope, by):
+        """A terminal elsewhere takes a scope over."""
+        ask = {"id": "ev-" + secrets.token_hex(8), "by": by, "from": self.scope(scope)["turn"]}
+        assert self.handle(f"/api/scopes/{scope}/owner", ask)[0] == 201
+
+
+class FakeStore(Queue):
+    def __init__(self):
+        self.cards, self.scopes, self.rulings, self.events, self.done = {}, {}, {}, [], {}
+        super().__init__()
+
     # ---------- routes ----------
 
     def handle(self, path, body):
@@ -84,7 +97,7 @@ class FakeStore:
             if p == ["api", "cards"]:
                 return 200, {"now": now(), "cards": [self.view(c) for c in reversed(self.cards.values()) if self.wanted(c, ask)]}
             if p == ["api", "rulings"]:
-                return 200, {"rulings": [r for r in self.rulings.values() if all(r[k] == v for k, v in ask.items())]}
+                return 200, {"rulings": [r for r in reversed(self.rulings.values()) if all(r[k] == v for k, v in ask.items())]}
             if p[:2] == ["api", "scopes"]:
                 s = self.scope("/".join(p[2:]))
                 return 200, {k: s[k] for k in ("owner", "turn", "ended")}
@@ -138,7 +151,7 @@ class FakeStore:
         k = c["content"]
         return {**{f: c[f] for f in ("id", "scope", "phase", "state", "owner", "decision", "answer", "said", "waits", "ruling")},
                 **{f: k.get(f) for f in ("business", "environment", "kind", "door", "asked_by", "blocks_phase", "task", "pattern", "pr", "promotion")},
-                "summary": {f: k.get(f) for f in ("question", "consequence", "options", "recommended")},
+                "summary": {f: k[f] for f in ("question", "consequence", "options", "recommended") if f in k},
                 "turn": self.turn(c), "delivery": c["delivery"] if c["delivery_turn"] == self.turn(c) else None}
 
     def move(self, c, state, why=None):
@@ -188,6 +201,9 @@ class FakeStore:
         return {"said": c["said"]}
 
     def delivery(self, c, body):
+        self.own(c, body)
+        if not c["answer"]:
+            raise No(409, "wrong_state", state=c["state"])
         c["delivery"], c["delivery_turn"] = {"result": body["result"], "why": body.get("why"), "at": now()}, body["turn"]
         return {"delivery": c["delivery"]}
 
@@ -205,13 +221,15 @@ class FakeStore:
         if proof:
             if proof.get("merged") != c["content"].get("pr"):
                 raise No(400, "invalid", why="names another pull request")
-            self.closes(c, c["state"] == "open" and kind == "merge")
+            self.closes(c, c["state"] == "open" and c["content"]["door"] == "two-way")
         elif "words" in body:
             self.own(c, body, asker=True)
             self.closes(c, c["state"] == "open" and kind in ("decision", "merge"))
             c["answer"] = {"id": body["id"], "words": body["words"], "option": None, "at": now(), "from": "terminal"}
         else:
             self.own(c, body)
+            if c["state"] == "open" and c["content"]["door"] == "two-way" and kind in ("decision", "merge"):
+                raise No(400, "invalid", why="words: an open card closes on Alex's words")
             self.closes(c, c["state"] == "answered")
         c["decision"] = body["decision"]
         self.move(c, "decided")
@@ -246,6 +264,8 @@ class FakeStore:
 
     def phase_end(self, scope, body):
         s, out = self.scope(scope), {"expired": [], "carried": [], "answered": []}
+        if body["by"] != s["owner"]:
+            raise No(409, "not_owner", owner=s["owner"])
         if {body["phase"], body["next_phase"]} & set(s["ended"]):
             raise No(409, "wrong_state", state="ended")
         s["ended"].append(body["phase"])
@@ -259,11 +279,14 @@ class FakeStore:
 
     # ---------- Alex ----------
 
-    def alex(self, cid, words=None, option=None, keep=False):
+    def alex(self, cid, words=None, option=None, keep=False, said=False):
         with self.lock:
             c = self.cards[cid]
-            if c["state"] not in WAITS:
-                raise No(409, "already_answered", answer=c["answer"])
+            if c["state"] not in WAITS or c["content"]["kind"] not in ("decision", "merge"):
+                raise No(409, "already_answered", answer=c["answer"]) if c["answer"] else No(409, "wrong_state", state=c["state"])
+            if c["content"]["environment"] == "production" and not said:
+                raise No(403, "use_terminal")
+            words = c["said"]["words"] if said else words
             label = next((o["label"] for o in c["content"].get("options", []) if o["id"] == option), None)
             c["answer"] = {"id": "ev-" + format(len(self.events) + 1, "016x"), "words": words or label, "option": option, "at": now(), "from": "inbox"}
             self.move(c, "answered")

@@ -177,9 +177,7 @@ class NotTold(Collect):
 
         def late(view, term):
             why = real(view, term)
-            s = self.store.scope(self.SCOPE)
-            s["owner"], s["turn"] = "other-box/w1:p1", "ev-" + "0" * 16
-            self.store.cards[cid]["owner"] = s["owner"]
+            self.store.take(self.SCOPE, "other-box/w1:p1")
             return why
         with mock.patch.object(COLLECTOR, "not_its_driver", late):
             self.round()
@@ -338,7 +336,7 @@ class ANewDriver(Collect):
 
     def test_another_machine_is_not_this_ones_business(self):
         cid = self.answered()
-        self.store.scope(self.SCOPE)["owner"] = self.store.cards[cid]["owner"] = f"other-box/{DRIVER}"
+        self.store.take(self.SCOPE, f"other-box/{DRIVER}")
         self.round()
         self.assertEqual((self.got(), self.results()), ([], []))
 

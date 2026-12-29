@@ -3,7 +3,7 @@
 Approach: WaitingTime runs the real phase-clock.py in the throwaway projects root of
 test_phase_clock.py and reads the hours back with `show`.
 The card.py classes run it in one process with the fake Herdr of test_herdr_ui.py and fake_store.py, which follows the queue's
-contract: Life is every way a card ends, as Claude, and CodexAgent the same as Codex.
+contract, or the queue itself (real_store.py): Life is every way a card ends, as Claude, and CodexAgent the same as Codex.
 NoAnswerFromAnAgent searches every shipped script for the route and header only Alex's press uses.
 """
 import contextlib
@@ -23,7 +23,7 @@ import zlib
 from unittest import mock
 
 from _helpers import REPO, load
-from fake_store import FakeStore
+from real_store import store
 from test_herdr_ui import Base as HerdrBase
 from test_phase_clock import Base as ClockBase, H, T0
 
@@ -163,7 +163,7 @@ class CardBase(HerdrBase):
         self.env = self.world("tui")
         for t in (DRIVER, LANE):
             self.put(t, agent=self.AGENT, prog=self.AGENT, status="idle", screen="\u276f ", got=[])
-        self.store = FakeStore()
+        self.store = store()
         self.addCleanup(self.store.stop)
         self.env.update(DECISION_QUEUE_URL=self.store.url, VERIFY_LOCK_DIR=self.tmp + "/locks")
         self.repo = self.tmp + "/Projects/acme/app"
@@ -313,7 +313,11 @@ class OneWayDoor(CardBase):
                 with self.subTest(args=args, more=more):
                     self.card(*args, rc=1)
                     self.assertEqual(self.stands(cid), "open")
-            self.store.alex(cid, option="1")
+            if "environment" in more:                              # production: only his confirmed terminal words count
+                self.card("said", cid, "go ahead")
+                self.store.alex(cid, said=True)
+            else:
+                self.store.alex(cid, option="1")
             self.card("read", cid)
             self.card("decide", cid, "Done")
             self.assertEqual(self.stands(cid), "decided")
@@ -357,7 +361,8 @@ class Raise(CardBase):
         tree = self.tmp + "/elsewhere"
         subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", tree, "-b", "x"], check=True)
         os.chdir(tree)                                  # a worktree is its main checkout's
-        k = self.store.cards[self.raised()]["content"]
+        cid = self.raised()
+        k = self.store.cards[cid]["content"]
         self.assertEqual((k["business"], k["code"]["repo"], k["code"]["branch"]), ("acme", "app", "x"))
 
     def test_another_business_is_refused_before_anything_is_asked(self):  # r1-10
@@ -425,7 +430,7 @@ class Rulings(CardBase):
         self.assertEqual(len(self.store.cards), n)
         out = self.card("raise", self.file(**self.P), "--ruling", rid)
         self.assertRegex(out, r"SETTLED cd-\w+ .*\nAlways hide them")
-        self.assertEqual(self.store.cards[self.raised("--ask")]["state"], "open")
+        self.assertEqual(self.stands(self.raised("--ask")), "open")
 
     def test_two_that_disagree_are_asked(self):
         rid = self.ruling()
@@ -487,7 +492,7 @@ class Rulings(CardBase):
 
                 def handle(path, body):
                     if path == "/api/cards" and body and "ruling" in body:
-                        self.store.rulings.clear()               # taken back in between
+                        self.store.undo(rid)                     # taken back in between
                     elif path == "/api/cards" and body:
                         return 201, bare                         # and what comes back is not the queue's receipt for this card
                     return real(path, body)

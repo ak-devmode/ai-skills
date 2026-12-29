@@ -395,7 +395,10 @@ class Base(unittest.TestCase):
         """One command line of the adapter, in this process: the fakes are the only programs started."""
         out, err = io.StringIO(), io.StringIO()
         with unittest.mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            got = UI.main(list(args))
+            try:
+                got = UI.main(list(args))
+            except SystemExit as exc:          # argparse
+                got = exc.code
         self.assertEqual(got, rc, out.getvalue() + err.getvalue())
         return (out if rc == 0 else err).getvalue().strip()
 
@@ -420,6 +423,9 @@ class BothPrograms(Base):
                     self.assertIn(says, self.ui(env, "read", lane))
                     self.ui(env, "wait", lane, "--output", says, "--timeout", "5")
                     self.ui(env, "wait", lane, "--output", "never", "--timeout", "0", rc=1)
+                    self.ui(env, "wait", lane, "--output", "[helo]+", "--timeout", "0", rc=1)      # text, not a pattern
+                    self.ui(env, "wait", lane, "--regex", "^nope|[helo]{5}", "--timeout", "5")
+                    self.assertIn("--regex", self.ui(env, "wait", lane, "--regex", "[", rc=2))
                     if kind == "tui":
                         self.put(lane, agent=None, status=None, prog="")       # it has ended; ending one is test_herdr_slot's
                     self.ui(env, "close", lane, *["--force"] * (argv == ["cat"] and kind == "app"))

@@ -275,7 +275,7 @@ point — `herdr` skill §6.1 has the mechanics:
   ending, or be waiting on something), `TIMEOUT` — and the driver re-arms it for the rest.
   Regex waits on printed markers missed paraphrased endings (a fix writer sat finished for 3 h,
   go-live retro 2026-11-03) and fired on markers quoted in the prompt; keep
-  `herdr-ui.py wait <lane> --output "PARKED |GATE-BLOCKED"` only for the content markers below,
+  `herdr-ui.py wait <lane> --regex "PARKED |GATE-BLOCKED"` only for the content markers below,
   never as the completion signal. A parked lane never prints `PARTITION-DONE` until it
   resumes and finishes, so a wait on that marker alone sleeps through its question. State waits are
   secondary: a finished turn reads `done`, and `idle` once someone has looked at the pane.

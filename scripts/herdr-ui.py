@@ -31,7 +31,7 @@ Usage: herdr-ui.py [--ui app|tui] [--machine HOST] COMMAND
                          variables behind `env`. --workspace: default the caller's; the app calls it a space
   name  LANE LABEL       read LANE [--lines N]        list
   send  LANE TEXT        reply LANE TEXT              reply refuses when TEXT's lane tag is another terminal's
-  wait  LANE [--output REGEX] [--timeout S]           until the lane stops working, or has REGEX on its screen
+  wait  LANE [--output TEXT | --regex PATTERN] [--timeout S]     until the lane stops working, or has that on its screen
   close LANE [--force]   ends what runs in it, and gives its place back to the grid
   close-tabs [--scope S] [--workspace W]              app: closes this driver's lanes tabs that have no lane in them
   terminal [--machine HOST] ARGS...                   the terminal version, as is
@@ -275,12 +275,14 @@ class Ui:
     def screen(self, pane):
         return self.look(pane)[1].strip()
 
-    def wait(self, lane, output=None, timeout=180, poll=1.0):
-        """True once the lane has `output` (a regular expression) on its screen or, without it, has stopped working; False when time is up."""
+    def wait(self, lane, output=None, timeout=180, poll=1.0, regex=None):
+        """True once the lane has the text `output`, or a match of `regex`, on its screen or, without either, has stopped working; False
+        when time is up."""
+        regex = re.escape(output) if output else regex
         end = time.time() + timeout
         while True:
-            if output:
-                if re.search(output, self.read(lane), re.M):
+            if regex:
+                if re.search(regex, self.read(lane), re.M):
                     return True
             else:
                 st = self.status(lane)
@@ -1360,13 +1362,20 @@ def main(argv):
         if name == "read":
             s.add_argument("--lines", type=int, default=200)
         if name == "wait":
-            s.add_argument("--output")
+            what = s.add_mutually_exclusive_group()
+            what.add_argument("--output")
+            what.add_argument("--regex")
             s.add_argument("--timeout", type=float, default=180)
         if name == "close":
             s.add_argument("--force", action="store_true")
     sub.add_parser("selftest").add_argument("--machines", default="local")
     cut = argv.index("--") if "start" in argv and "--" in argv else len(argv)    # the rest is the lane's own command
     a = ap.parse_args(argv[:cut])
+    if a.cmd == "wait" and a.regex:
+        try:
+            re.compile(a.regex, re.M)
+        except re.error as exc:
+            ap.error(f"--regex {a.regex!r}: {exc}")
     try:
         if a.cmd == "selftest":
             return selftest([None if m == "local" else m for m in a.machines.split(",") if m], a.ui or "app")
@@ -1393,7 +1402,7 @@ def main(argv):
         if a.cmd == "read":
             print(ui.read(a.lane, a.lines), end="")
         elif a.cmd == "wait":
-            return 0 if ui.wait(a.lane, a.output, a.timeout) else 1
+            return 0 if ui.wait(a.lane, a.output, a.timeout, regex=a.regex) else 1
         elif a.cmd == "close":
             ui.close(a.lane, a.force)
         elif a.cmd == "name":

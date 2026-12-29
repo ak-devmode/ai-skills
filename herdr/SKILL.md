@@ -335,10 +335,10 @@ curl both endpoint styles before touching account settings.
   `~/Projects/ai-skills/scripts/lane-signal.py` — `run` wraps a headless lane (its exit writes
   the file), `done` is an interactive lane's last tool call, `wait` is the driver's watcher
   (`DONE` / `BLOCKED` / `IDLE-NO-SIGNAL` / `TIMEOUT`). A regex on a printed done-marker missed
-  paraphrased endings and fired on markers quoted in prompts. `herdr-ui.py wait <lane> --output
-  "<regex>"` is for content markers only. Which states a finished agent reports: `/concurrency` §7.1.
+  paraphrased endings and fired on markers quoted in prompts. `herdr-ui.py wait <lane> --regex
+  "<pattern>"` (`--output` takes plain text) is for content markers only. Which states a finished agent reports: `/concurrency` §7.1.
   A lane parked on a decision packet prints `PARKED <id>` and never reaches its
-  done-marker until answered, so wait on both: `--output "PARTITION-DONE|PARKED "`
+  done-marker until answered, so wait on both: `--regex "PARTITION-DONE|PARKED "`
   (`/concurrency` §7.2.1). The `blocked` state does not cover a parked lane.
 - `pane.report_agent` states: `idle | working | blocked | done | unknown`.
   `unknown` is not proof of completion; `blocked` = an approval/question UI.

@@ -184,7 +184,7 @@ Watch it with the `wait` line below and report its `DONE` or `STOP`. A staging-o
 
 ```
 ~/Projects/ai-skills/scripts/herdr-ui.py start "<scope> promote" -- python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to staging <scope>...
-herdr-ui.py wait <id> --output '^(DONE|STOP)[ :]|^Traceback' --timeout 7200
+herdr-ui.py wait <id> --regex '^(DONE|STOP)[ :]|^Traceback' --timeout 7200
 herdr-ui.py read <id> --lines 60
 ```
 

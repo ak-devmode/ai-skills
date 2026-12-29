@@ -675,6 +675,8 @@ class App(Ui):
         rows = run_json(["hc", "ls", "--json", "--label", LANE_LABEL + "=1"], run=self.run)
         try:
             here = [(t["address"].rpartition("/"), t.get("status")) for t in listed(rows, "terminals")]
+            if not all(st is None or isinstance(st, str) for _, st in here):
+                raise TypeError("a status that is no word")
         except (KeyError, TypeError, AttributeError) as exc:
             raise Stop(f"the Herdr app did not list its lanes ({exc!r}): {str(rows)[:80]}")
         return sum(1 for (host, _, t), st in here if (host or None) == self.m and (st and self.STATES.get(st) not in ("idle", "done") or not st and t in claimed))

@@ -35,6 +35,7 @@ import contextlib
 import datetime
 import fcntl
 import glob
+import hashlib
 import http.client
 import json
 import os
@@ -256,9 +257,17 @@ def item(path, body, scope, card, by):
 def deliver(own=None):
     """Send the outbox, oldest first, `own` (just written) included: {id: (ok|refused|queued, reply)}. What is missing there was
     not tried: it waits behind another.
-    A refused write goes to refused/, except `own`: its command says so at once. So does the collector for a delivery report."""
+    A refused write goes to refused/, except `own`: its command says so at once. So does the collector for a delivery report.
+    A raise whose ruling no longer counts goes again without it, as a new card: `own` finds its id in the reply, for any other
+    the old one is in refused/ and names it."""
     out, scopes, cards = {}, set(), set()
     box = folder("outbox")
+
+    def refuse(path, it, reply):
+        write(os.path.join(folder("refused"), os.path.basename(path)), {**it, "why": explain(reply)})
+        os.unlink(path)
+        if it["path"] == "/api/cards":
+            dead.add(it["card"])
     with locked():
         if own:
             write(os.path.join(box, f"{time.time_ns():020d}-{own['body']['id']}.json"), own)
@@ -272,10 +281,20 @@ def deliver(own=None):
             else:
                 status, reply = call("POST", it["path"], it["body"])
                 how = verdict(it["path"], status, reply)
-            if how == "refused" and reply.get("error") == "ruling_invalid" and it["body"].pop("ruling", None):
-                it["card"] = it["body"]["id"] = new_id("cd-")            # ask Alex after all, in the same place in the row
+            if how == "refused" and reply.get("error") == "ruling_invalid" and "ruling" in it["body"]:
+                # Its id is made from the old one, so a run that is stopped in here and starts over asks Alex once. Same place in the row.
+                new, was, old = "cd-" + hashlib.sha256(first.encode()).hexdigest()[:16], path, it
+                it = {**old, "card": new, "body": {**{k: v for k, v in old["body"].items() if k != "ruling"}, "id": new}}
+                path = was.replace(first, new)
                 write(path, it)
+                if own and first == own["body"]["id"]:
+                    os.unlink(was)
+                else:
+                    out[first] = "refused", {"why": f"the ruling no longer counts, so Alex is asked as {new}. What you wrote about {first} did not count"}
+                    refuse(was, old, out[first][1])
+                    first = new
                 status, reply = call("POST", it["path"], it["body"])
+                reply = {**reply, "id": new}
                 how = verdict(it["path"], status, reply)
             if how == "card" and time.time() - it["at"] > DAY:
                 how, reply = "refused", {"error": "no_card", "why": "its card did not arrive within 24 hours"}
@@ -290,10 +309,7 @@ def deliver(own=None):
             elif how == "ok" or own and first == own["body"]["id"] or it["path"].endswith("/delivery"):
                 os.unlink(path)
             else:
-                write(os.path.join(folder("refused"), name), {**it, "why": explain(reply)})
-                os.unlink(path)
-                if it["path"] == "/api/cards":
-                    dead.add(it["card"])
+                refuse(path, it, reply)
     return out
 
 
@@ -445,7 +461,7 @@ def cmd_raise(a):
     how, reply = deliver(item("/api/cards", card, card["scope"], card["id"], card["asked_by"])).get(card["id"], ("queued", {}))
     cid, state = reply.get("id", card["id"]), reply.get("state")
     if how != "ok":
-        return told((how, reply), "") or print(f"card {cid}") or 0
+        return told((how, reply), "") or print(f"card {cid}" + (". The ruling no longer counts, so Alex is asked" if cid != card["id"] else "")) or 0
     if state == "decided":
         print(f"SETTLED {cid} by Alex's ruling of {ruling['created_at'][:10]}. His words:\n{ruling['answer']}")
         return 0

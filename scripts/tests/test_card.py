@@ -422,6 +422,47 @@ class Rulings(CardBase):
         self.assertIn(f"RAISED {second['id']}: open", out)
         self.assertEqual(self.box() + self.box("refused"), [])
 
+    def test_undone_and_the_reply_to_the_new_one_is_lost(self):  # r1-07
+        rid = self.ruling()
+        real, posts = CARD.call, []
+
+        def undone(method, path, body=None, timeout=15):
+            if method == "POST":
+                posts.append(body)
+                if len(posts) == 1:
+                    self.store.undo(rid)
+                else:
+                    self.store.lose = 1
+            return real(method, path, body, timeout)
+        with mock.patch.object(CARD, "call", undone):
+            out = self.card("raise", self.file(**self.P), "--ruling", rid)
+        new = posts[1]["id"]
+        self.assertRegex(out, f"(?s)QUEUED.*card {new}.*no longer counts")
+        self.assertNotIn(posts[0]["id"], out)
+        self.card("send")
+        self.assertEqual((self.stands(new), self.box() + self.box("refused")), ("open", []))
+
+    def test_undone_while_the_raise_waited(self):  # r1-07
+        """Its id is known already, so what became of it is said, and a run that is stopped half way asks Alex once."""
+        self.owned()
+        rid = self.ruling()
+        n = len(self.store.cards)
+        got = {"rulings": [dict(self.store.rulings[rid])]}
+        real = CARD.get
+        self.store.down = True
+        with mock.patch.object(CARD, "get", lambda path, *a, **k: got if path == "/api/rulings" else real(path, *a, **k)):
+            old = re.search(r"cd-\w+", self.card("raise", self.file(**self.P), "--ruling", rid)).group()
+        self.card("decide", old, "Hidden", "--words", "hide them")
+        self.store.down = False
+        self.store.undo(rid)
+        with mock.patch.object(CARD.os, "unlink", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.card("send")
+        out = self.card("send")
+        new = list(self.store.cards)[-1]
+        self.assertEqual((len(self.store.cards), self.stands(new), self.box()), (n + 1, "open", []))
+        self.assertIn("REFUSED", out)
+        self.assertEqual([i["card"] for i in self.box("refused")], [old, old])
+
 
 class TakeOver(CardBase):
     def test_the_old_driver_stops(self):

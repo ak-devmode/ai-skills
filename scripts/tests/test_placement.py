@@ -253,6 +253,11 @@ class Clone(unittest.TestCase):
         os.rename(self.home + "/box/outer/.git", self.home + "/box/Projects/.git")
         self.assertIn("no clone", self.m.clone_refusal("box"))
 
+    def test_only_the_whole_answer_says_current(self):
+        for out in ("probe did not report current\n", "welcome\ncurrent\n", "current current\n", "", "Current\n"):
+            with mock.patch.object(self.m, "sh", return_value=(0, out, "")):
+                self.assertIn("cannot be checked", self.m.clone_refusal("box"), out)
+
     def test_a_login_and_a_port_reach_ssh(self):
         for target, asked in (("me@box", "me@box"), ("me@box:2222", "ssh://me@box:2222"), ("box:22", "ssh://box:22")):
             with mock.patch.object(self.m, "sh", return_value=(0, "behind\n", "")) as ran:

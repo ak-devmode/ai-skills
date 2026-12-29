@@ -193,6 +193,13 @@ class Small(unittest.TestCase):
         self.assertEqual(pd.remap("/Users/a/p/r/sub", maps), "/home/a/w/r-x/sub")
         self.assertEqual(pd.remap("/Users/a/p/r2", maps), "/home/a/p/r2")
 
+    def test_an_answer_that_is_not_serves_own_is_none(self):
+        for said in ('["ok"]', '"ok"', "7", "null", "{}", '{"ok": 1, "stop": "x"}', '{"okay": 1}', ""):
+            got = unittest.mock.Mock(stdout=said.encode(), stderr=b"", returncode=0)
+            with unittest.mock.patch.object(pd.snapshot_lib.subprocess, "run", return_value=got):
+                with self.assertRaisesRegex(pd.Stop, "gave no answer", msg=said):
+                    pd.Host("box").op("op_facts")
+
     def test_git_reaches_a_machine_with_a_port(self):
         url = lambda name: pd.Host(name).url("/w/r")
         self.assertEqual([url(x) for x in (None, "box", "me@box", "me@box:2222")], ["/w/r", "box:/w/r", "me@box:/w/r", "ssh://me@box:2222/w/r"])

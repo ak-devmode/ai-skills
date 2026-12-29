@@ -86,7 +86,7 @@ def clone_refusal(host, timeout=30):
         rc, out, err = sh(ssh_argv(host, CLONE_CHECK), timeout)
     except Stop as exc:
         return str(exc)
-    said = (out.split() or [""])[-1] if rc == 0 else ""
+    said = out.strip() if rc == 0 else ""        # the whole answer: any word more was not said by CLONE_CHECK
     if said == "current":
         return ""
     if said == "behind":
@@ -95,7 +95,7 @@ def clone_refusal(host, timeout=30):
     why, fix = {"no-clone": ("it has no clone at ~/Projects/ai-skills", "git clone https://github.com/ak-devmode/ai-skills ~/Projects/ai-skills"),
                 "no-git": ("git cannot compare it with origin/main there", "git -C ~/Projects/ai-skills fsck --connectivity-only"),
                 "no-origin": ("origin does not answer there", "git -C ~/Projects/ai-skills ls-remote origin refs/heads/main")}.get(
-        said, (f"ssh gave no answer (rc {rc}{': ' + err.strip()[:120] if err.strip() else ''})", "git -C ~/Projects/ai-skills status"))
+        said, (f"ssh gave no answer of the check (rc {rc}{': ' + (err or out).strip()[:120] if (err or out).strip() else ''})", "git -C ~/Projects/ai-skills status"))
     return f"{host}'s ai-skills clone cannot be checked: {why}. Fix, starting with: {there} '{fix}'"
 
 

@@ -145,7 +145,9 @@ class Host:
         p = subprocess.run(self.argv("python3 -"), input=self.program("_op", fn, kw), capture_output=True, timeout=300)
         err = p.stderr.decode(errors="replace").strip()[-300:]
         try:
-            out = json.loads(p.stdout.decode(errors="replace").splitlines()[-1])
+            out = json.loads(p.stdout.decode(errors="replace").splitlines()[-1])      # a login shell may print before it
+            if not isinstance(out, dict) or len(out) != 1 or not {"ok", "stop"} & set(out):
+                raise ValueError("not serve()'s answer")
         except (ValueError, IndexError):
             kind = Unreachable if self.name and p.returncode == 255 else Stop
             raise kind(f"{self.name or 'this machine'}: {fn} gave no answer: {err}") from None

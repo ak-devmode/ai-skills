@@ -17,13 +17,14 @@ import time
 from pathlib import Path
 import unittest
 import unittest.mock
+import warnings
 
 from _helpers import REPO, SCRIPTS, far_machine, load, run
 
 UI = load("herdr-ui.py")
 FAKE = "#!" + sys.executable + r''' -IS
 # What each answers is copied from the real programs (herdr --skill, hc --help, and calls tried on throwaway terminals).
-import json, os, re, sys, time
+import json, os, re, shlex, sys, time
 me, a = os.path.basename(sys.argv[0]), sys.argv[1:]
 path = os.environ["FAKE_STATE"]
 st = json.load(open(path))
@@ -65,11 +66,18 @@ def claude(t):
     t["screen"] += "\n\u276f \n"
 def launch(t, argv):
     if argv[0] == "claude": claude(t)
+    elif argv[0] in ("true", "nosuch"): ended(t, {"true": 0, "nosuch": 127}[argv[0]])
     else: t["prog"] = " ".join(argv)
+def ended(t, code=None):
+    """A program that ends takes its pane along; what it was stays readable."""
+    t.update(state="finished", prog="", exit_code=code)
+    for x in [x for x in T if T[x] is t]: gone(lambda c: c.get("terminal") == x)
 def typed(t, text):
-    if t.get("gate"):                           # sh -c GATE <word> argv...: only that word starts the command
+    if t.get("gate"):                           # sh -c GATE <word> argv...: that word starts the command, or one that comes behind it
+        if st["deaf"]: return
         word, *argv = t.pop("gate")
-        return launch(t, argv) if text == word else t.update(state="finished", prog="")
+        if text != word and not text.startswith(word + " "): return ended(t, 126)
+        return launch(t, argv if text == word else shlex.split(text[len(word) + 1:]))
     t["screen"] += text + "\n"
     if t["agent"]:
         t["got"].append(text)
@@ -78,17 +86,18 @@ def typed(t, text):
     else: shell(t, text)
 def front(t):
     """The process in front: the shell, or what it runs. No real process has that number, so nothing can be ended by it."""
-    return {"pid": 99999999, "name": t["prog"].split()[0]} if t["prog"] else {"pid": 1, "name": "zsh"}
+    if not t["prog"]: return {"pid": 1, "name": "zsh", "argv": ["-zsh"]}
+    return {"pid": 99999999, "name": t["prog"].split()[0], "argv": ["sh", "-c", t["held"]] if t.get("gate") else t["prog"].split()}
 def opt(k, d=None):
     return a[a.index(k) + 1] if k in a else d
 # How the app divides a tab: a split in a row halves the pane's weight, and a pane that goes leaves its weight to its left neighbour.
-def block(p): return {"type": "block", "id": p, "size": {"weight": 1}}
+def block(p, content): return {"type": "block", "id": p, "content": content, "size": {"weight": 1}}
 def above(n, p):
     """The container of a pane, below n."""
     for c in n.get("children", []):
         got = n if c.get("id") == p else above(c, p)
         if got: return got
-def split(t, p, way, new):
+def split(t, p, way, new, content):
     kind, up = {"right": "row", "down": "column"}[way], above(t["root"], p)
     at = next(c for c in up["children"] if c.get("id") == p) if up else t["root"]
     if not up or up["type"] != kind:
@@ -98,26 +107,33 @@ def split(t, p, way, new):
         up, at = at, inner
     half = at["size"]["weight"] / 2
     at["size"] = {"weight": half}
-    up["children"].insert(up["children"].index(at) + 1, dict(block(new), size={"weight": half}))
-def drop(which):
-    """A terminal goes, and its pane with it."""
+    up["children"].insert(up["children"].index(at) + 1, dict(block(new, content), size={"weight": half}))
+def blocks(n): return [n] if n["type"] == "block" else [b for c in n["children"] for b in blocks(c)]
+def gone(which):
+    """Panes go, by what they show; the last of a tab takes the tab along."""
     for s in S.values():
-        for k, t in list(s["tabs"].items() if "tabs" in s else ()):
-            for y in [y for y in t["terminals"] if which(y)]:
-                t["terminals"].remove(y)
-                T.pop(y["terminal"], None)
-                up = above(t["root"], y["pane"])
+        for k, t in list(s.get("tabs", {}).items()):
+            for b in [b for b in blocks(t["root"]) if which(b["content"])] if t.get("root") else []:
+                p = b["id"]
+                t["terminals"] = [y for y in t["terminals"] if y["pane"] != p]
+                up = above(t["root"], p)
                 if not up:
                     del s["tabs"][k]
                     break
-                i = next(i for i, c in enumerate(up["children"]) if c.get("id") == y["pane"])
-                gone = up["children"].pop(i)
-                up["children"][max(i - 1, 0)]["size"]["weight"] += gone["size"]["weight"]
+                i = next(i for i, c in enumerate(up["children"]) if c.get("id") == p)
+                off = up["children"].pop(i)
+                up["children"][max(i - 1, 0)]["size"]["weight"] += off["size"]["weight"]
                 if len(up["children"]) == 1:
                     only, size = up["children"][0], up["size"]
                     up.clear()
                     up.update(only, size=size)
-    for x in [x for x in T if which({"terminal": x, "pane": None})]: del T[x]
+def where(p):
+    """(space, tab, block) of a pane."""
+    for s, v in S.items():
+        for k, t in v["tabs"].items():
+            for b in blocks(t["root"]) if t.get("root") else []:
+                if b["id"] == p: return s, k, b
+    fail(1, "", "no pane " + str(p))
 
 if me == "herdr":
     if a[:1] == ["--machine"]:
@@ -184,21 +200,27 @@ elif me == "hc":
         return r
     status = lambda x: {"app": "claude-code", "state": x["status"]} if x["agent"] else None
     if a[0] == "ls":
-        word = opt("--label", "=").split("=", 1)
-        out = {"terminals": [dict(row(x), **({"status": T[x]["status"]} if T[x]["agent"] else {})) for x in T if word == ["", ""] or T[x]["labels"].get(word[0]) == word[1]]}
+        words = [y.split("=", 1) for x, y in zip(a, a[1:]) if x == "--label"]
+        out = {"terminals": [dict(row(x), **({"status": T[x]["status"]} if T[x]["agent"] else {})) for x in T
+                             if (T[x]["state"] == "live" or "--all" in a) and all(T[x]["labels"].get(k) == v for k, v in words)]}
     elif a[0] == "connect":
         json.loads(sys.stdin.readline())
-        size = lambda n: dict({k: v for k, v in n.items() if k != "children"}, **({"children": [size(c) for c in n["children"]]} if "children" in n else {}))
         out = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"value": {"spaces": [{"id": s, "tabs": [
-            {"id": k, "root": size(t["root"])} for k, t in v["tabs"].items() if t.get("root")]} for s, v in S.items()]}}}) + "\n"
+            {"id": k, "name": t["name"], "root": t["root"]} for k, t in v["tabs"].items() if t.get("root")]} for s, v in S.items()]}}}) + "\n"
     elif a[0] == "machine": out = {"machines": st["machines"]}
     elif a[0] == "run":
-        t = (opt("--on") + "/" if "--on" in a else "") + "t9"
+        far = opt("--on") + "/" if "--on" in a else ""
+        t = far + ("t%d" % number() if far in st["runs"] else "t9")
+        st["runs"].append(far)
         prog = a[a.index("--") + 1:]
         T[t] = new(name=opt("--name", ""), cwd=opt("--cwd"), parent=os.environ.get("HC_TERMINAL_ID"),
                    labels=dict(a[i + 1].split("=", 1) for i in range(a.index("--")) if a[i] == "--label"))
-        if prog[:2] == ["sh", "-c"] and len(prog) > 4: T[t].update(prog="sh", gate=prog[3:])
+        if prog[:2] == ["sh", "-c"] and "read -r go" in prog[2]: T[t].update(prog="sh", gate=prog[3:], held=prog[2])
         else: launch(T[t], prog)
+        k = S.get(T[t]["labels"].get("herdr.space"), {"tabs": {}})["tabs"].get(T[t]["labels"].get("herdr.tab"))
+        if k and not st["blind"]:                # the window takes it in: a pane beside the last one, wherever that is
+            split(k, blocks(k["root"])[-1]["id"], "down", "adopt:p:" + t, {"terminal": t})
+            k["terminals"].append({"terminal": t, "pane": "adopt:p:" + t, "app": None, "status": None})
         out = row(t)
     else:
         t = find(a[-2] if a[0] == "send" else a[1])
@@ -221,16 +243,19 @@ elif me == "hc":
             json.dump(st, open(path, "w"))
             time.sleep(st["linger"])                # having typed, it stays to see whether a turn starts
             out = {"started": None if word is None else word == "working", "status": word, "turn": 0}
-        elif a[0] == "get": out = dict(row(t), status=status(x), **({} if st["mute"] else {"labels": x["labels"], "parent": x.get("parent")}), pid=1,
+        elif a[0] == "get": out = dict(row(t), status=status(x), **({} if st["mute"] else {"labels": x["labels"], "parent": x.get("parent")}), pid=1, exit_code=x.get("exit_code"),
                                           foreground=front(x if time.time() > st["behind"] else {"prog": ""}))   # what is in front shows late
         elif a[0] == "read": out = x["screen"]
         elif a[0] == "label":
             if st["nolabel"] and any(y.startswith(st["nolabel"] + "=") for y in a[2:]): fail(1, "label", "label refused")
             x["labels"].update(y.split("=", 1) for y in a[2:])
-        elif a[0] == "kill": x["state"] = "finished"
+        elif a[0] == "kill":
+            if st["immortal"]: fail(1, "kill", "it does not end")
+            ended(x)
         elif a[0] == "rm":
             if x["state"] == "live": fail(1, "live", "still running")
-            drop(lambda y: y["terminal"] == t)
+            gone(lambda c: c.get("terminal") == t)
+            T.pop(t, None)
         else: fail(2, "usage", "unknown command " + a[0])
 else:
     def term(cwd):
@@ -240,9 +265,9 @@ else:
     def show(sp, tab, cwd, beside=None):
         t, p = term(cwd), "pn%d" % number()
         k = S[sp]["tabs"][tab]
-        if beside: split(k, beside, opt("--direction"), p)
-        elif k.get("root"): split(k, k["terminals"][-1]["pane"], "down", p)
-        else: k["root"] = block(p)
+        if beside: split(k, beside, opt("--direction"), p, {"terminal": t})
+        elif k.get("root"): split(k, blocks(k["root"])[-1]["id"], "down", p, {"terminal": t})
+        else: k["root"] = block(p, {"terminal": t})
         S[sp]["tabs"][tab]["terminals"].append({"terminal": t, "pane": p, "app": None, "status": None})
         return t, p
     def tab(sp, name, cwd):
@@ -263,26 +288,55 @@ else:
         if st["stuck"] or opt("--id") not in S or opt("--confirmed") != "true": fail(1, "", "no space")
         del S[opt("--id")]
         out = {"ok": True}
+    elif a[1] == st["breaks"] and not st.update(skip=st["skip"] - 1) and st["skip"] < 0: fail(1, "", a[1] + " refused")
+    elif a[1] == "tab.new" and opt("--mod"):
+        k, p = "tb%d" % number(), "pn%d" % number()
+        S[opt("--space")]["tabs"][k] = {"name": opt("--name"), "terminals": [], "root": block(p, {"mod": opt("--mod"), "props": json.loads(opt("--props"))})}
+        out = {"space": opt("--space"), "tab": k, "pane": p}
     elif a[1] == "tab.new":
         if st["busy"]: tab(opt("--space"), "someone else's", "/theirs")
         out = dict(zip(("tab", "terminal"), tab(opt("--space"), opt("--name"), opt("--folder"))), space=opt("--space"))
         if st["busy"]: tab(opt("--space"), "someone else's", "/theirs")
     elif a[1] == "pane.split":
-        sp, k = next((s, k) for s, v in S.items() for k, x in v["tabs"].items() if opt("--pane") in [y["pane"] for y in x["terminals"]])
+        sp, k, _ = where(opt("--pane"))
+        if opt("--mod"):
+            out = {"pane": "pn%d" % number()}
+            split(S[sp]["tabs"][k], opt("--pane"), opt("--direction"), out["pane"], {"mod": opt("--mod"), "props": json.loads(opt("--props"))})
+            done()
         if st["busy"]: show(sp, k, "/theirs")
         t, p = show(sp, k, "/x", opt("--pane"))
         if opt("--argv"): T[t]["prog"] = " ".join(json.loads(opt("--argv")))
         out = {"pane": p, "terminal": t}
         if st["busy"]: show(sp, k, "/theirs")
-    elif a[1] == "pane.close": drop(lambda y: y["pane"] == opt("--pane"))
-    elif a[1] == "tab.close":
-        ends = [y["terminal"] for s in S.values() for y in s["tabs"].get(opt("--id"), {"terminals": []})["terminals"]]
-        drop(lambda y: y["terminal"] in ends)
+    elif a[1] == "pane.close":
+        _, _, b = where(opt("--pane"))
+        t = b["content"].get("terminal")
+        gone(lambda c: c is b["content"])
+        T.pop(t, None)
+        out = {"ok": True}
+    elif a[1] == "pane.swap":
+        (_, k, b), (_, other, c) = where(opt("--pane")), where(opt("--target"))
+        if k != other: fail(1, "", "not in one tab")
+        for x in ("id", "content"): b[x], c[x] = c[x], b[x]
         out = {"ok": True}
     elif a[1] == "pane.rename": st["shown"][opt("--pane")] = opt("--name")
     else: fail(1, "", "unknown command " + a[1])
 done()
 '''
+def in_process(cmd, timeout=60, text=None, real=UI.sh, code=compile(FAKE, "fake", "exec")):
+    """UI.sh with the fake run right here: a grid takes dozens of calls, and a process for each made its tests take minutes."""
+    if cmd[0] not in ("hc", "herdr-app"):
+        return real(cmd, timeout, text)
+    out, err, rc = io.StringIO(), io.StringIO(), 0
+    with warnings.catch_warnings(), unittest.mock.patch.multiple(sys, argv=list(cmd), stdin=io.StringIO(text or ""), stdout=out, stderr=err):
+        warnings.simplefilter("ignore")
+        try:
+            exec(code, {"__name__": "fake"})
+        except SystemExit as exc:
+            rc = exc.code or 0
+    return rc, out.getvalue(), err.getvalue()
+
+
 OWN = {"tui": {"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_WORKSPACE_ID": "w1"}, "app": {"HC_TERMINAL_ID": "t1"}}
 
 
@@ -312,6 +366,7 @@ class Base(unittest.TestCase):
                        "labels": {}, "meta": {}, "agent_name": None, "ws": "w1", "tab": "w1:t1"}
         with open(self.state, "w") as f:
             json.dump({"calls": [], "n": 20, "busy": False, "stuck": False, "dies": False, "behind": 0, "late": False, "linger": 0, "hold": 0, "moved": {}, "shown": {}, "lanes": "x lanes", "mute": False, "nolabel": "",
+                       "runs": [], "deaf": False, "blind": False, "immortal": False, "breaks": "", "skip": 0,
                        "machines": [{"id": "m1", "label": "box", "name": "box", "target": "box", "state": "connected"}], "s": {"w1": {"name": "x"}} if kind == "tui" else {},
                        "t": {"w1:p1": {**row(), "prog": "claude", "agent": "claude", "status": "idle"}, "w1:p2": row()} if kind == "tui" else {"t1": row()}}, f)
         base = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HC_"))}
@@ -414,29 +469,55 @@ class Grid(Base):
 
     def setUp(self):
         super().setUp()
-        lag = unittest.mock.patch.object(UI, "APP_LAG", 0.02)       # the fake shows at once what is in front
-        lag.start()
-        self.addCleanup(lag.stop)
+        for name, value in (("APP_LAG", 0.02), ("LAUNCH_WAIT", 1), ("sh", in_process)):       # the fake shows at once what is in front
+            lag = unittest.mock.patch.object(UI, name, value, create=True)
+            lag.start()
+            self.addCleanup(lag.stop)
 
-    def cockpit(self):
+    def cockpit(self, **state):
         """The caller's terminal in the first tab of a space."""
         env = self.world("app")
-        self.put(s={"sp1": {"name": "cockpit", "folder": "/x", "tabs": {"tb1": {"name": "1", "root": {"type": "block", "id": "pn1", "size": {"weight": 1}},
-                                                                               "terminals": [{"terminal": "t1", "pane": "pn1", "app": None, "status": None}]}}}})
+        self.put(s={"sp1": {"name": "cockpit", "folder": "/x", "tabs": {"tb1": {
+            "name": "1", "root": {"type": "block", "id": "pn1", "content": {"terminal": "t1"}, "size": {"weight": 1}},
+            "terminals": [{"terminal": "t1", "pane": "pn1", "app": None, "status": None}]}}}}, **state)
         return env
 
-    def lane(self, env, name, *more):
-        return self.ui(env, "start", name, "--scope", "13", "--cwd", self.tmp, *more, "--", "sleep", "9")
+    def lane(self, env, name, *more, rc=0, argv=("sleep", "9")):
+        return self.ui(env, "start", name, "--scope", "13", "--cwd", self.tmp, *more, "--", *argv, rc=rc)
+
+    def hc(self, env, *args):
+        subprocess.run([os.path.join(self.tmp, "hc"), *args], env=env, check=True, capture_output=True)
+
+    def tree(self, name, change=None):
+        """The root of a tab; `change` may alter it."""
+        s = self.now()["s"]
+        t = next(t for t in s["sp1"]["tabs"].values() if t["name"] == name)
+        if change:
+            change(t)
+            self.put(s=s)
+        return t["root"]
 
     def tabs(self):
-        return {t["name"]: [x["terminal"] for x in t["terminals"]] for t in self.now()["s"]["sp1"]["tabs"].values()}
+        """{tab: what its places show, column by column}: a terminal, or None for an empty place."""
+        leaves = lambda n: [n["content"].get("terminal")] if n["type"] == "block" else [x for c in n["children"] for x in leaves(c)]
+        return {t["name"]: leaves(t["root"]) for t in self.now()["s"]["sp1"]["tabs"].values()}
 
     def shape(self, name):
-        """The tab's columns as (weight, panes in it)."""
-        root = next(t["root"] for t in self.now()["s"]["sp1"]["tabs"].values() if t["name"] == name)
-        return [(c["size"]["weight"], len(c.get("children", [c]))) for c in root["children"]]
+        """The tab's columns as (share of the width, shares of the height)."""
+        root = self.tree(name)
+        while len(root["children"]) == 1:
+            root = root["children"][0]
+        share = lambda n: [c["size"]["weight"] / sum(x["size"]["weight"] for x in n["children"]) for c in n["children"]]
+        return [(w, share(c)) for w, c in zip(share(root), root["children"])]
 
-    EVEN = [(0.34375, 2), (0.34375, 2), (0.3125, 2)]
+    EVEN = [(0.34375, [0.5, 0.5]), (0.34375, [0.5, 0.5]), (0.3125, [0.5, 0.5])]
+
+    def said(self, env, *args):
+        """A command's warnings."""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), unittest.mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(UI.main(list(args)), 0, err.getvalue())
+        return err.getvalue()
 
     def test_the_ship_handoff_opens_its_lane_in_the_grid(self):
         """With its own command runner, which the grid's readings go through too."""
@@ -448,10 +529,9 @@ class Grid(Base):
     def test_seven_lanes(self):
         env = self.cockpit()
         lanes = [self.lane(env, f"l{i}") for i in range(7)]
-        tabs = self.tabs()
-        self.assertEqual((list(tabs), tabs["1"]), (["1", "13 lanes", "13 lanes 2"], ["t1"]), "the driver's tab is never split")
-        self.assertEqual((set(tabs["13 lanes"]), lanes[6] in tabs["13 lanes 2"]), (set(lanes[:6]), True))
+        self.assertEqual(self.tabs(), {"1": ["t1"], "13 lanes": lanes[:6], "13 lanes 2": [lanes[6]] + [None] * 5}, "the driver's tab is never split")
         self.assertEqual((self.shape("13 lanes"), self.shape("13 lanes 2")), (self.EVEN, self.EVEN))
+        self.assertEqual(set(self.now()["t"]), {"t1", *lanes}, "an empty place has no terminal, so nothing can be typed or started in it")
         shown = self.now()["shown"]
         for i, lane in enumerate(lanes):
             t = self.now(lane)
@@ -463,56 +543,143 @@ class Grid(Base):
         self.assertEqual([(r["terminal_id"], r["task"], r["scope"]) for r in log], [(x, f"l{i}", "13") for i, x in enumerate(lanes)])
         self.assertFalse([c for c in self.calls("herdr-app") if c[2:3] in (["tab.new"], ["space.new"]) and c[-2:] != ["--focus", "false"]])
 
-    def test_a_closed_lane_leaves_its_place(self):
+    def test_a_closed_lane_leaves_an_empty_place_and_no_tab_closes_by_itself(self):
         env = self.cockpit()
         lanes = [self.lane(env, f"l{i}") for i in range(7)]
-        self.ui(env, "close", lanes[2])
-        self.assertNotIn(lanes[2], self.now()["t"])
-        self.assertEqual(self.shape("13 lanes"), self.EVEN)
+        self.ui(env, "close", lanes[2], "--force")
+        self.assertEqual(self.tabs()["13 lanes"], [None if x == lanes[2] else x for x in lanes[:6]])
+        self.assertEqual((lanes[2] in self.now()["t"], self.shape("13 lanes")), (False, self.EVEN))
         new = self.lane(env, "again")
-        self.assertIn(new, self.tabs()["13 lanes"], "a free place comes before the second tab's")
-        self.ui(env, "close", lanes[6])
-        self.assertEqual(list(self.tabs()), ["1", "13 lanes"], "the last lane of a tab takes it with it")
+        self.assertEqual(self.tabs()["13 lanes"], [new if x == lanes[2] else x for x in lanes[:6]], "a free place comes before the second tab's")
+        self.ui(env, "close", lanes[6], "--force")
+        self.assertEqual((self.tabs()["13 lanes 2"], self.shape("13 lanes 2")), ([None] * 6, self.EVEN))
+        self.assertEqual(self.ui(env, "close-tabs", "--scope", "13").splitlines(), ["open\t13 lanes\tit has 6 lanes", "closed\t13 lanes 2"])
+        self.assertEqual(list(self.tabs()), ["1", "13 lanes"])
 
-    def test_a_hole_is_filled_before_a_new_tab(self):
+    def test_a_grid_with_holes_is_put_right(self):
+        """Whatever lanes ended by themselves, the others keep running, in their order, and the next one opens beside them."""
         env = self.cockpit()
         lanes = [self.lane(env, f"l{i}") for i in range(6)]
-        subprocess.run([os.path.join(self.tmp, "hc"), "kill", lanes[3]], env=env, check=True, capture_output=True)      # closed by hand
-        subprocess.run([os.path.join(self.tmp, "hc"), "rm", lanes[3]], env=env, check=True, capture_output=True)
-        self.assertIn(1, [n for _, n in self.shape("13 lanes")])
-        self.assertIn(self.lane(env, "new"), self.tabs()["13 lanes"])
-        self.assertEqual((self.shape("13 lanes"), len(self.tabs())), (self.EVEN, 2))
+        full = self.now()
+        for ended in ([3], [2, 3], [0, 1, 2, 3], [0, 1, 2, 4, 5], [5]):
+            with self.subTest(ended=ended):
+                self.put(**full)
+                for i in ended:
+                    self.hc(env, "kill", lanes[i])
+                left = [x for i, x in enumerate(lanes) if i not in ended]
+                self.assertEqual(self.tabs()["13 lanes"], left)
+                new = self.lane(env, "new")
+                self.assertEqual(self.tabs(), {"1": ["t1"], "13 lanes": left + [new] + [None] * (5 - len(left))})
+                self.assertEqual(self.shape("13 lanes"), self.EVEN)
+                self.assertEqual({self.now(x)["prog"] for x in left}, {"sleep 9"})
 
-    def test_a_tab_down_to_one_pane_is_left_alone(self):
-        """The app gives the only pane of a tab no size."""
+    def test_an_uneven_tab_is_left_as_it_is(self):
+        """A person made one bigger. Wide or high, it is not used, and not changed; a 32nd is as even as the app can be."""
+        def wide(t, by): t["root"]["children"][0]["size"]["weight"] += by
+        def high(t, by): t["root"]["children"][1]["children"][0]["size"]["weight"] += by
+        def bare(t, by): del t["root"]["children"][1]["children"][0]["size"]["weight"]
         env = self.cockpit()
         self.lane(env, "l0")
-        s = self.now()["s"]
-        tab = next(t for t in s["sp1"]["tabs"].values() if t["name"] == "13 lanes")
-        del tab["terminals"][1:]
-        tab["root"] = {"type": "row", "children": [{"type": "block", "id": tab["terminals"][0]["pane"]}]}
-        self.put(s=s)
-        self.assertIn(self.lane(env, "l1"), self.tabs()["13 lanes 2"])
+        even = self.now()
+        for change, by, fits in ((wide, 0.1, False), (high, 0.2, False), (high, 0.02, True), (bare, 0, False)):
+            with self.subTest(change=change.__name__, by=by):
+                self.put(**even)
+                before = self.tree("13 lanes", lambda t: change(t, by))
+                said = self.said(env, "start", "l1", "--scope", "13", "--cwd", self.tmp, "--", "sleep", "9")
+                self.assertEqual("13 lanes 2" in self.tabs(), not fits)
+                if not fits:
+                    self.assertEqual(self.tree("13 lanes"), before)
+                    self.assertIn("'13 lanes'", said)
 
-    def test_only_its_own_empty_shells_are_used_or_closed(self):
+    def test_a_tab_with_anything_else_in_it_is_never_used_or_closed(self):
         env = self.cockpit()
         first = self.lane(env, "l0")
-        theirs = next(t for t in self.tabs()["13 lanes"] if t != first)
-        self.put(theirs, labels={})                                      # a person's shell: idle, and not one made for a lane
-        used = [self.lane(env, f"l{i}") for i in range(1, 6)]
-        self.assertNotIn(theirs, used)
+        place = self.tree("13 lanes")["children"][2]["children"][1]["id"]
+        subprocess.run([os.path.join(self.tmp, "herdr-app"), "do", "pane.split", "--pane", place, "--direction", "down"], env=env, check=True, capture_output=True)
+        (theirs,) = set(self.now()["t"]) - {"t1", first}
+        self.tree("13 lanes", lambda t: t.update(name="theirs"))
+        second = self.lane(env, "l1")
+        self.assertIn(second, self.tabs()["13 lanes"])
+        for lane in (first, second):
+            self.ui(env, "close", lane, "--force")
+        self.assertEqual(self.ui(env, "close-tabs", "--scope", "13"), "closed\t13 lanes")
+        self.assertIn(theirs, self.tabs()["theirs"])
         self.assertEqual(self.now(theirs)["ran"], [])
-        for lane in [first, *used]:
-            self.ui(env, "close", lane)
-        self.assertIn(theirs, self.now()["t"])
 
-    def test_an_ended_lane_keeps_its_place_until_it_is_closed(self):
+    def test_the_mark_makes_a_grid_and_not_the_name(self):
+        env = self.cockpit()
+        self.tree("1", lambda t: t.update(name="13 lanes"))                 # a person's tab with that very name
+        first = self.lane(env, "l0")
+        self.tree("13 lanes", lambda t: t.update(name="mine"))
+        self.assertEqual(self.tabs()["mine"], ["t1"])
+        s = self.now()["s"]
+        name = next(t for t in s["sp1"]["tabs"].values() if t["name"] != "mine")
+        name["name"] = "renamed"
+        self.put(s=s)
+        second = self.lane(env, "l1")
+        self.assertEqual(self.tabs(), {"mine": ["t1"], "renamed": [first, second] + [None] * 4})
+        other = self.ui({**env}, "start", "x", "--scope", "14", "--cwd", self.tmp, "--", "sleep", "9")
+        self.assertEqual((other in self.tabs()["14 lanes"], self.tabs()["renamed"]), (True, [first, second] + [None] * 4), "another scope's lane")
+
+    def test_a_tab_that_cannot_be_made(self):
+        for what, skip, left in (("tab.new", 0, 0), ("pane.split", 0, 0), ("pane.split", 6, 0), ("pane.close", 1, 1)):
+            with self.subTest(what=what, skip=skip):
+                env = self.cockpit(breaks=what, skip=skip)
+                said = self.lane(env, "l0", rc=1)
+                self.assertIn("was not started", said)
+                self.assertEqual((list(self.now()["t"]), len(self.tabs())), (["t1"], 1 + left))
+                if left:                    # and what is left is named, each place of it
+                    tab, t = next((k, t) for k, t in self.now()["s"]["sp1"]["tabs"].items() if t["name"] == "13 lanes")
+                    for word in (tab, *re.findall(r'"id": "(pn\d+)"', json.dumps(t["root"]))):
+                        self.assertIn(word, said)
+
+    def test_a_lane_that_does_not_get_its_place_never_runs(self):
+        env = self.cockpit()
+        self.lane(env, "l0")
+        one = self.now()
+        for state, says in (({"breaks": "pane.swap"}, "was ended"), ({"blind": True}, "was ended"), ({"breaks": "pane.swap", "immortal": True}, "STILL OPEN")):
+            with self.subTest(state=state):
+                self.put(**{**one, **state})
+                with unittest.mock.patch.object(UI, "SHOW_WAIT", 0.3, create=True):
+                    said = self.lane(env, "l1", rc=1)
+                self.assertIn("was not started", said)
+                self.assertIn(says, said)
+                rest = [t for k, t in self.now()["t"].items() if t["name"] != "" or k not in ("t1", "t9")]
+                self.assertEqual([t["prog"] for t in rest], ["sh"] if says == "STILL OPEN" else [], "it waits at its gate, or is gone")
+                self.put(breaks="", blind=False, immortal=False)
+                self.lane(env, "l2")
+
+    def test_a_launch_that_is_not_seen_is_no_launch(self):
+        for argv, state, says in ((["sleep", "9"], {"deaf": True}, "the gate still has it"), (["nosuch"], {}, "exit code 127"), (["sleep", "9"], {"deaf": True, "immortal": True}, "STILL OPEN")):
+            with self.subTest(argv=argv, state=state):
+                env = self.cockpit(**state)
+                said = self.lane(env, "l0", rc=1, argv=argv)
+                self.assertIn("was not seen to start", said)
+                self.assertIn(says, said)
+                self.assertEqual(len(self.now()["t"]), 2 if "immortal" in state else 1)
+        env = self.cockpit()
+        self.assertEqual(self.now(self.lane(env, "l0", argv=["true"]))["state"], "finished", "one that has already ended did start")
+
+    def test_a_lane_that_ended_can_still_be_read_and_closed(self):
         env = self.cockpit()
         lane = self.lane(env, "l0")
         self.assertIn(f"{lane}\tunknown\tl0", self.ui(env, "list"))
-        self.put(lane, prog="")
-        self.assertIn(f"{lane}\tdone\tl0", self.ui(env, "list"))
-        self.assertNotEqual(self.lane(env, "l1"), lane)
+        self.hc(env, "kill", lane)
+        self.ui(env, "wait", lane, "--timeout", "1")
+        self.ui(env, "read", lane)
+        self.ui(env, "close", lane)
+        self.assertNotIn(lane, self.now()["t"])
+
+    def test_a_lane_elsewhere_changes_no_tab_here(self):
+        """Terminal t9 of another machine is not this machine's t9."""
+        far_machine(self.tmp)
+        env = self.cockpit()
+        here = self.lane(env, "l0")
+        far = self.ui(env, "--machine", "box", "start", "far", "--scope", "13", "--cwd", "/x", "--", "sleep", "9")
+        self.assertEqual((here, far), ("t9", "box/t9"))
+        before = self.tree("13 lanes")
+        self.ui(env, "close", far, "--force")
+        self.assertEqual(self.tree("13 lanes"), before)
 
     def test_two_starts_do_not_choose_at_once(self):
         env, slot, got = self.cockpit(), UI.slots(), []
@@ -526,14 +693,10 @@ class Grid(Base):
             got.append(p.communicate(timeout=30)[0].strip())
         self.assertIn(got[0], self.tabs()["13 lanes"])
 
-    def test_a_label_that_cannot_be_set_is_said_and_the_lane_kept(self):
-        env = self.cockpit()
-        self.put(nolabel="driver")
-        err = io.StringIO()
-        with unittest.mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stderr(err):
-            lane = UI.App().start("a", ["sleep", "9"], self.tmp, "13")
-        self.assertIn("without all its labels", err.getvalue())
-        self.assertEqual((self.now(lane)["prog"], self.now(lane)["labels"]["lane"]), ("sleep 9", "1"))
+    def test_a_title_that_cannot_be_set_is_said_and_the_lane_kept(self):
+        env = self.cockpit(breaks="pane.rename")
+        self.assertIn("without its title", self.said(env, "start", "a", "--scope", "13", "--cwd", self.tmp, "--", "sleep", "9"))
+        self.assertEqual((self.now("t9")["prog"], self.now("t9")["labels"]["driver"]), ("sleep 9", "ak-mba2025/t1"))
 
     def test_what_a_lane_starts_belongs_to_its_driver(self):
         env = self.cockpit()
@@ -1149,7 +1312,10 @@ class LaneRecords(Base):
             ui = UI.App()
             ui.open_driver(d, self.tmp)
             lane = ui.open_lane(d, {"tab": "13 lanes 2", "label": "l1"}, self.tmp)
-        self.assertEqual([(r["terminal_id"], r["task"], r["scope"]) for r in self.log()], [(lane, "l1", "13")])
+            self.assertEqual([(r["terminal_id"], r["task"], r["scope"]) for r in self.log()], [(lane, "l1", "13")])
+            self.assertEqual((self.now(lane)["prog"], self.now(lane)["cwd"]), ("sh", self.tmp), "at its gate until it gets its conversation")
+            self.assertEqual(ui.start_in(lane, "l1", ["--resume", "s 1"], self.tmp), "")
+            self.assertEqual((self.now(lane)["agent"], self.now(lane)["ran"]), ("claude", []), "and no shell ran a line")
 
     def test_a_ported_lane_is_claimed_before_it_is_named(self):
         for claimed in (True, False):
@@ -1159,13 +1325,14 @@ class LaneRecords(Base):
                 one = ui.open_lane(d, {"tab": "13 lanes", "label": "l0"}, self.tmp)
                 at = len(self.log())
                 no = unittest.mock.patch.object(ui, "record", side_effect=UI.Stop("the log is full")) if not claimed else contextlib.nullcontext()
+                self.put(breaks="pane.rename")
                 err = io.StringIO()
-                with no, unittest.mock.patch.object(ui, "call_it", side_effect=UI.Stop("no such pane")), contextlib.redirect_stderr(err):
+                with no, contextlib.redirect_stderr(err):
                     with contextlib.nullcontext() if claimed else self.assertRaisesRegex(UI.Stop, "was ended"):
                         ui.open_lane(d, {"tab": "13 lanes", "label": "l1"}, self.tmp)
                 lanes = {k for k, t in self.now()["t"].items() if t["labels"].get("lane") == "1"} - {one}
                 self.assertEqual((len(lanes), {r["terminal_id"] for r in self.log()[at:]}), (int(claimed), lanes))
-                self.assertEqual("no such pane" in err.getvalue(), claimed)
+                self.assertEqual("without its title" in err.getvalue(), claimed)
 
     def test_no_lane_on_a_machine_with_an_old_clone(self):
         far_machine(self.tmp)

@@ -18,8 +18,11 @@ while that machine's ai-skills clone is behind (placement.clone_refusal).
 A lane on another machine cannot send to its driver (the driver's short address means nothing there), so drivers read.
 
 Where a lane opens. Terminal version: a slot of the lanes grid (herdr-slot.py). App: the same grid, in tabs `<scope> lanes`,
-`<scope> lanes 2` of the driver's space, never in the driver's own tab. Its cells are plain shells labelled cell=1: start types
-the command into an empty one, close puts a new shell in the lane's place, and the last lane of a tab takes the tab with it.
+`<scope> lanes 2` of the driver's space, never in the driver's own tab. An empty place of it is a notice, not a shell: nothing
+can be typed into it or started in it. It carries a mark with its driver and scope, and that mark, not the tab's name, makes a
+tab a driver's grid; a tab with anything else in it is left alone. A lane is a fresh terminal that waits at a gate until it is
+labelled, claimed and in the place of a notice. Closing one puts a notice back; `close-tabs` alone closes the tabs with no lane
+left. A grid with a hole (a lane that ended by itself takes its pane along) is put right by the next start.
 The app shows no other machine's terminal in a tab of this one, so a lane there has no pane: its driver label nests it under
 its driver in the sidebar, which opens it. The same goes for a caller that no space shows.
 
@@ -29,7 +32,8 @@ Usage: herdr-ui.py [--ui app|tui] [--machine HOST] COMMAND
   name  LANE LABEL       read LANE [--lines N]        list
   send  LANE TEXT        reply LANE TEXT              reply refuses when TEXT's lane tag is another terminal's
   wait  LANE [--output REGEX] [--timeout S]           until the lane stops working, or has REGEX on its screen
-  close LANE [--force]   ends what runs in it. Terminal version: the pane goes back to the grid
+  close LANE [--force]   ends what runs in it, and gives its place back to the grid
+  close-tabs [--scope S] [--workspace W]              app: closes this driver's lanes tabs that have no lane in them
   terminal [--machine HOST] ARGS...                   the terminal version, as is
   selftest [--machines local,HOST]                    one throwaway lane per machine under a throwaway driver (in the
                          app unless --ui tui); closes only what it started
@@ -59,8 +63,9 @@ from snapshot_lib import Host, Stop  # noqa: E402
 
 TERMINAL = re.compile(r"(?:([\w.-]+)/)?(t[0-9a-z]{1,8})")
 LANE_LABEL = "lane"      # on every terminal of the app made for a lane; packet.lane_refusal looks for it
-CELL = "cell"            # on every shell this made for the app's lanes grid; no other terminal is ever taken for a lane
-LANES = re.compile(r"^(?P<base>.+ lanes)(?: (?P<n>\d+))?$")      # as in herdr-slot.py
+PLACES = 6               # a lanes tab is three columns of two
+SHOW_WAIT = 10           # seconds the app gets to show a new terminal in its tab
+LAUNCH_WAIT = 10         # seconds a command gets to take the place of its gate
 LANE_TAG = re.compile(r"\s*\[lane ([^/\]\[\n]+)/([^/\]\[\n]+)/([^/\]\[\n]+) [A-Za-z0-9_-]{8,64}\]")
 
 
@@ -68,7 +73,11 @@ class Unclear(Stop):
     """The environment does not say which Herdr this is."""
 
 
-class Full(Stop):
+class NotStarted(Stop):
+    """No lane was started: its command was never let go."""
+
+
+class Full(NotStarted):
     """Past the number of agents that may work on this machine without a yes."""
 
 
@@ -517,6 +526,36 @@ class Tui(Ui):
         return "" if p.returncode == 0 else (p.stderr or p.stdout).strip()[:200]
 
 
+class Grid:
+    """A lanes tab of the app: only lanes and empty places of one driver and scope. `panes` is [(pane, terminal or None)], column by
+    column. `whole`: three columns of two. `even`: whole, and every place within a 32nd of its share: the app halves, and thirds
+    made of halves are 11, 11 and 10 of 32."""
+
+    def __init__(self, tab, name, root, panes):
+        self.tab, self.name, self.panes = tab, name, panes
+        while root["type"] == "row" and len(root["children"]) == 1 and root["children"][0]["type"] == "row":
+            root = root["children"][0]          # a repair leaves its row inside another, which shows nothing of itself
+        cols = root["children"] if root["type"] == "row" else []
+        self.whole = len(cols) == 3 and all(c["type"] == "column" and [b["type"] for b in c["children"]] == ["block"] * 2 for c in cols)
+        self.even = self.whole and self.fair(cols) and all(self.fair(c["children"]) for c in cols)
+
+    @staticmethod
+    def fair(nodes):
+        """Whether the nodes share their room evenly. No weight on any means equal; on some only, nobody can say."""
+        w = [(n.get("size") or {}).get("weight") for n in nodes]
+        if w == [None] * len(w):
+            return True
+        return all(type(x) in (int, float) and x > 0 for x in w) and all(abs(x / sum(w) - 1 / len(w)) <= 1 / 32 for x in w)
+
+    @property
+    def lanes(self):
+        return [p for p, term in self.panes if term]
+
+    @property
+    def empty(self):
+        return [p for p, term in self.panes if not term]
+
+
 def full(t):
     """An app address with its machine, as it is known from every machine."""
     return t if "/" in t else f"{this_machine()}/{t}"
@@ -524,12 +563,14 @@ def full(t):
 
 class App(Ui):
     kind = "app"
-    # Holds a new lane's command until it is claimed: it waits for one word, and runs nothing when it reads another.
-    GATE = 'stty -echo; IFS= read -r go; stty echo; [ "$go" = "$0" ] && exec "$@"'
+    # Holds a new lane's command until it is claimed: it waits for one word, and runs nothing when it reads another. A command
+    # that is not known yet comes behind the word. -icanon: a terminal cuts a longer line at 1024 characters without it.
+    GATE = 'stty -echo -icanon; IFS= read -r go; stty echo icanon; case "$go" in "$0") exec "$@";; "$0 "*) eval "exec ${go#* }";; *) exit 126;; esac'
     STATES = {"idle": "idle", "working": "working", "blocked": "blocked", "done": "done", "error": "blocked"}  # an error needs someone
 
     def __init__(self, machine=None, run=None):
         super().__init__(None if (machine or "").lower() == this_machine() else machine, run)   # the app knows its own machine by no name
+        self.gates = {}         # lane: the word its gate waits for
 
     @staticmethod
     def same(a, b):
@@ -584,14 +625,9 @@ class App(Ui):
         return (g.get("status") or {}).get("app") if g["state"] == "live" else None
 
     def state(self, g):
-        """A lane in a cell of the grid leaves a shell behind when its command ends."""
-        if g["state"] != "live" or (self.has(g, CELL) and self.has(g, LANE_LABEL) and not self.agent(g) and self.shell(g)):
+        if g["state"] != "live":
             return "done"
         return self.STATES.get((g.get("status") or {}).get("state"), "unknown")
-
-    @staticmethod
-    def has(g, label):
-        return (g.get("labels") or {}).get(label) == "1"
 
     @staticmethod
     def shell(g):
@@ -630,45 +666,108 @@ class App(Ui):
             return {"name": t.get("name") or "", "status": self.STATES.get(t.get("status"), "unknown")}
 
     def start(self, name, argv, cwd=None, scope=None, workspace=None, labels=None, over=False):
-        """Made as a lane, claimed, and only then told to run its command."""
-        if self.m and not cwd:
-            raise Stop("name the folder on the other machine (--cwd)")
-        cwd, s, word = cwd or os.getcwd(), slots(), secrets.token_hex(8)
-        self.may_place()
-        driver, up = self.driver()
-        scope = scope or up.get("scope")
-        space = self.space(workspace, driver)
-        labels = {LANE_LABEL: "1", "port.name": name, **({"scope": scope} if scope else {}), **({"driver": driver} if driver else {}), **(labels or {})}
-        host = (self.m or this_machine()).lower()
-        with s.Lock():              # from the counting to the claim: two starts at once take two cells, and count each other
-            if not s.room(host, self.m, s.read_claims(), over, ask=up.get(LANE_LABEL) != "1"):     # a lane's helper never waits for a yes
-                raise Full(f"{name} was not started")
-            if space:
-                lane = self.cell(space["id"], (scope or space["name"] or "driver") + " lanes", name, cwd, labels)
-            else:
-                g = run_json(["hc", "run", "--json", "--bg", "--outlive-parent", "--name", plain(name), "--cwd", cwd]
-                             + (["--on", self.m] if self.m else []) + [x for k, v in labels.items() for x in ("--label", f"{k}={v}")] + ["--", "sh", "-c", self.GATE, word, *argv])
-                lane = self.at(g["address"])
-                self.record_or_end(lane, name, scope, cwd)
-            s.write_claims({**s.read_claims(), f"{host}:{lane.rpartition('/')[2]}": time.time()})
-        if space:
-            err = self.start_in(lane, name, argv[1:], cwd) if argv[0] == "claude" else self.type_in(lane, argv, cwd)
-            if err:
-                raise Stop(f"{lane} is open but {argv[0]} is not ready: {err}")
-            return lane
+        """Made as a lane, claimed, and only then told to run its command. Until then nothing was started: NotStarted."""
         try:
-            run_json(["hc", "send", "--json", lane, word])
+            lane = self.prepare(name, argv, cwd, scope, workspace, labels, over)
+        except NotStarted:
+            raise
         except Stop as exc:
-            try:
-                self.close(lane, force=True)
-            except Stop as left:
-                raise Stop(f"{argv[0]} was not started ({exc}), and its terminal {lane} is still open: {left}")
-            raise Stop(f"{argv[0]} was not started: {exc}. Its terminal {lane} was ended")
+            raise NotStarted(f"{name} was not started: {exc}")
+        self.launch(lane, argv[0])
         if argv[0] == "claude":
             err = self.ready(lane)
             if err:
                 raise Stop(f"{lane} is open but claude is not ready: {err}")
         return lane
+
+    def prepare(self, name, argv, cwd, scope, workspace, labels, over):
+        cwd = self.folder(cwd)
+        s = slots()
+        self.may_place()
+        driver, up, space, scope = self.whose(scope, workspace)
+        labels = {**({"scope": scope} if scope else {}), **({"driver": driver} if driver else {}), **(labels or {})}
+        host = (self.m or this_machine()).lower()
+        with s.Lock():              # from the counting to the claim: two starts at once take two places, and count each other
+            if not s.room(host, self.m, s.read_claims(), over, ask=up.get(LANE_LABEL) != "1"):     # a lane's helper never waits for a yes
+                raise Full(f"{name} was not started")
+            lane = self.gated(name, argv, cwd, labels, space and space["id"])
+            s.write_claims({**s.read_claims(), f"{host}:{lane.rpartition('/')[2]}": time.time()})
+        return lane
+
+    def whose(self, scope, workspace):
+        """(driver, this terminal's own labels, the space whose lanes tabs take its lanes, scope): one scope for label, tab and record."""
+        driver, up = self.driver()
+        scope, space = scope or up.get("scope"), self.space(workspace, driver)
+        if space and not driver:
+            raise Stop("whose lanes tab this would be is not known")
+        return driver, up, space, scope or space and (space.get("name") or os.path.basename((space.get("folder") or "").rstrip("/")) or "driver")
+
+    def folder(self, cwd):
+        """The app takes a folder as it is written, so ~ is this machine's home or nothing."""
+        if self.m and (cwd or "~").startswith("~"):
+            raise Stop("name the whole path of the folder on the other machine (--cwd)")
+        return os.path.abspath(os.path.expanduser(cwd or ".")) if not self.m else cwd
+
+    def gated(self, name, argv, cwd, labels, ws=None):
+        """A lane's terminal with all its labels, claimed, in its place in the grid of space `ws`, and still at its gate. The caller
+        holds herdr-slot.py's Lock. One that does not get that far is ended."""
+        mine = {k: labels[k] for k in ("driver", "scope")} if ws else None
+        spot = self.take(ws, mine) if ws else None
+        word, labels = secrets.token_hex(8), {LANE_LABEL: "1", "port.name": name, **labels}
+        if spot:
+            labels.update({"herdr.space": self.own(ws), "herdr.tab": spot[0]})
+        g = run_json(["hc", "run", "--json", "--bg", "--outlive-parent", *([] if spot else ["--name", plain(name)]), "--cwd", cwd]
+                     + (["--on", self.m] if self.m else []) + [x for k, v in labels.items() for x in ("--label", f"{k}={v}")] + ["--", "sh", "-c", self.GATE, word, *argv])
+        if not isinstance(g, dict) or not g.get("address"):
+            raise Stop("the Herdr app did not say which terminal it made; whatever it is waits at its gate and runs nothing")
+        lane, claimed = self.at(g["address"]), []
+        try:
+            self.record(lane, name, labels.get("scope"), cwd)
+            claimed.append(lane)
+            if spot:
+                self.put(ws, mine, spot, lane, name)
+        except Stop as exc:
+            try:
+                self.end(lane, between=lambda: self.release(claimed))
+            except Stop as left:
+                raise Stop(f"{exc}. Its terminal {lane} is STILL OPEN, waiting at its gate: end it by hand ({left})")
+            raise Stop(f"{exc}. Its terminal {lane} was ended")
+        self.gates[lane] = word
+        return lane
+
+    def launch(self, lane, what, argv=()):
+        """Let a gated lane go, and return only when its command is seen to run or to have run. `argv`: the command, when the gate
+        was made without one. A lane of which that cannot be said is ended."""
+        line = " ".join([self.gates.pop(lane), *([shlex.join(argv)] if argv else [])])
+        why = "its command has more than one line" if "\n" in line else ""
+        try:
+            if not why:
+                run_json(["hc", "send", "--json", lane, line])
+                why = self.began(lane)
+        except Stop as exc:
+            why = str(exc)
+        if not why:
+            return
+        why += "".join(f" | {x}" for x in self.screen(lane).splitlines()[-3:])
+        try:
+            self.close(lane, force=True)
+        except Stop as left:
+            raise Stop(f"{what} was not seen to start ({why}), and its terminal {lane} is STILL OPEN: {left}")
+        raise Stop(f"{what} was not seen to start: {why}. Its terminal {lane} was ended")
+
+    def began(self, lane):
+        """"" once the gate has made way for the command, else why that is not known."""
+        end, why = time.time() + LAUNCH_WAIT, "the gate still has it"
+        while time.time() < end:
+            g = self.get(lane)
+            f = g.get("foreground") or {}
+            if g["state"] != "live":
+                code = g.get("exit_code")
+                return "" if type(code) is int and code not in (126, 127) else f"it ended with exit code {code}"
+            if f.get("argv") and self.GATE not in f["argv"] and f.get("name") != "stty":
+                return ""
+            time.sleep(0.2)
+        return why
 
     def driver(self):
         """(full address of the driver a lane started here belongs to, this terminal's own labels). What a lane starts, its
@@ -715,27 +814,19 @@ class App(Ui):
             raise Stop("that is this session's own terminal")
         if not force and self.state(g) in ("working", "blocked"):
             raise Stop(f"{lane} is {self.state(g)}; --force to end it")
-        end = lambda: self.end(lane, g["state"] == "live", lambda: self.release([lane]))
-        if not self.has(g, CELL):
-            return end()
-        with slots().Lock():        # a closed pane's neighbours grow into its place, so a new shell takes it first
-            tab, pane = next(((t, x["pane"]) for _, t, x in self.shown() if self.same(x["terminal"], lane)), (None, None))
-            last = tab and all(self.free(x["terminal"]) for x in tab["terminals"] if x["pane"] != pane)
+        with slots().Lock():
             spare = None
-            if tab and not last:
-                try:
-                    spare = self.new_cell("right", pane)[0]
-                except Stop:        # no room for it on the screen: a hole, which a later lane fills
-                    pass
+            with contextlib.suppress(Stop):         # without one the lane leaves a hole, which the next start puts right
+                spare = App(lane.rpartition("/")[0] or None, self.run).spare(lane, g)       # its own machine's tabs, whichever was named
             try:
-                end()
-            except Stop:
-                if spare:
-                    run_json(["herdr-app", "do", "pane.close", "--pane", spare])
+                self.end(lane, g["state"] == "live", lambda: self.release([lane]))
+            except Stop as exc:
+                try:
+                    if spare:
+                        self.do("pane.close", "--pane", spare)
+                except Stop as left:
+                    raise Stop(f"{exc}. An empty place too many, {spare}, is left beside it: {left}")
                 raise
-            if last and len(tab["terminals"]) > 1:
-                with contextlib.suppress(Stop):      # the lane is closed; what stays is a tab of empty shells, for the next lane
-                    run_json(["herdr-app", "do", "tab.close", "--id", tab["id"], "--confirmed", "true"])
 
     @staticmethod
     def end(lane, live=True, between=lambda: None):
@@ -743,18 +834,6 @@ class App(Ui):
             run_json(["hc", "kill", "--json", lane])
         between()             # after the kill: a lane that is released must not still run. Before the rm: a retry can still find it
         run_json(["hc", "rm", "--json", lane])
-
-    def record_or_end(self, lane, task, scope, cwd):
-        """Mark and claim a terminal this has just made. One that cannot be claimed is ended, not handed out."""
-        try:
-            run_json(["hc", "label", "--json", lane, f"{LANE_LABEL}=1"])
-            self.record(lane, task, scope, cwd)
-        except Stop as exc:
-            try:
-                self.end(lane)
-            except Stop as left:
-                raise Stop(f"{exc}. Its terminal {lane} is STILL OPEN and could register as a driver: end it by hand ({left})")
-            raise Stop(f"{exc}. Its terminal {lane} was ended")
 
     @staticmethod
     def label(g):
@@ -895,103 +974,165 @@ class App(Ui):
             run_json(["hc", "label", "--json", self.at(term), f"port.name={label}"])
 
     def open_lane(self, d, lane, folder):
-        """A ported lane's place: an empty shell in the lanes grid of its driver's new space."""
+        """A ported lane in the lanes grid of its driver's new space, at its gate: start_in() gives it its command."""
         self.may_place()
-        base = re.sub(r" lanes( \d+)?$", "", lane["tab"])
+        scope = re.sub(r" lanes( \d+)?$", "", lane["tab"]) or d["space"]
         with slots().Lock():
-            return self.cell(d["ws"], base + " lanes", lane["label"] or "lane", folder, {"scope": base, "driver": d["address"]})
+            return self.gated(lane["label"] or "lane", [], folder, {"scope": scope, "driver": d["address"]}, d["ws"])
 
-    # The lanes grid. Whoever calls cell() holds herdr-slot.py's Lock.
+    # The lanes grid. `mine` is {"driver": ..., "scope": ...}: the mark on an empty place, and two of a lane's labels. Whoever
+    # changes a grid holds herdr-slot.py's Lock.
 
-    def cell(self, ws, base, name, folder, labels):
-        """An empty cell of the space's `base` tabs, claimed as a lane's; the first tab with one, or with a hole, else a new tab."""
-        tabs = {t["id"]: (int(m["n"] or 1), t) for s, t, _ in self.shown() if s["id"] == ws for m in [LANES.match(t["name"] or "")] if m and m["base"] == base}
-        tabs = sorted(tabs.values(), key=lambda x: x[0])
-        for _, t in tabs:
-            hit = next(((x["pane"], x["terminal"]) for x in t["terminals"] if self.free(x["terminal"])), None)
-            cols = [] if hit else self.columns(ws, t["id"])
-            alone = next((panes[0] for _, panes in cols if len(panes) == 1), None) if len(cols) == 3 else None
-            if hit or alone:
-                pane, term = hit or self.new_cell("down", alone)
-                break
-        else:
-            n = tabs[-1][0] + 1 if tabs else 1
-            pane, term = self.grid(ws, base if n == 1 else f"{base} {n}", folder)
-        lane = self.at(term)
-        self.record_or_end(lane, name, base[:-len(" lanes")], folder)
-        for what in (lambda: run_json(["hc", "label", "--json", lane, *(f"{k}={v}" for k, v in labels.items())]), lambda: self.call_it(term, pane, name)):
-            try:
-                what()
-            except Stop as exc:     # the lane is claimed and works: only the sidebar or its title is wrong
-                print(f"herdr-ui: warning: {lane} keeps running without all its labels: {exc}", file=sys.stderr)
-        return lane
+    own = staticmethod(lambda x: x.rpartition("/")[2])      # the app names a thing of another machine <machine>/<id>, and keeps <id>
 
-    def free(self, term):
-        """Whether a terminal is an empty cell: a shell this made for the grid, never a lane's since, with nothing in front of it."""
-        try:
-            g = self.get(self.at(term))
-        except Stop:
-            return False
-        return self.has(g, CELL) and not self.has(g, LANE_LABEL) and not self.agent(g) and self.shell(g)
+    def do(self, what, *args):
+        return run_json(["herdr-app", "do", what, *args])
 
-    def new_cell(self, way, pane):
-        r = self.made("pane.split", ("pane", "terminal"), "--direction", way, "--pane", pane)
-        run_json(["hc", "label", "--json", self.at(r["terminal"]), CELL + "=1"])
-        return r["pane"], r["terminal"]
-
-    def columns(self, ws, tab):
-        """[(weight, [pane, ...]), ...] of a tab, left to right, as the app keeps them; [] for any other shape. `herdr-app ls` has
-        no sizes, and a tab that is not on screen has none in characters either."""
+    def grids(self, ws, mine):
+        """The Grids of this driver and scope, in space `ws` or (None) in any. `herdr-app ls` shows no sizes and no empty places."""
+        rows = run_json(["hc", "ls", "--all", "--json", *(x for k, v in {LANE_LABEL: "1", **mine}.items() for x in ("--label", f"{k}={v}"))])
         ask = {"jsonrpc": "2.0", "id": 1, "method": "doc.get", "params": {"name": "herdr-app", **({"on": self.m} if self.m else {})}}
-        own, pre = lambda x: x.rpartition("/")[2], self.m + "/" if self.m else ""
+        rc, out, err = self.run(["hc", "connect"], text=json.dumps(ask) + "\n")
+        pre, found = self.m + "/" if self.m else "", []
+
+        def blocks(node):
+            return [node] if node["type"] == "block" else [b for c in node["children"] for b in blocks(c)]
         try:
-            got = next(d for d in map(json.loads, self.run(["hc", "connect"], text=json.dumps(ask) + "\n")[1].splitlines()) if d.get("id") == 1)
-            root = next(t["root"] for s in got["result"]["value"]["spaces"] if s["id"] == own(ws) for t in s["tabs"] if t["id"] == own(tab))
-            cols = [(c, c["children"] if c["type"] == "column" else [c]) for c in root["children"]] if root["type"] == "row" else []
-            return [((c.get("size") or {}).get("weight", 1), [pre + b["id"] for b in blocks]) for c, blocks in cols if all(b["type"] == "block" for b in blocks)]
-        except (ValueError, KeyError, TypeError, StopIteration) as exc:
-            raise Stop(f"the Herdr app did not say how tab {tab} is divided: {exc!r}")
+            lanes = {self.own(t["address"]) for t in rows["terminals"] if (t["address"].rpartition("/")[0] or None) == self.m}
+            got = next(d for d in map(json.loads, out.splitlines()) if d.get("id") == 1)
+            for t in (t for s in got["result"]["value"]["spaces"] if ws is None or s["id"] == self.own(ws) for t in s["tabs"]):
+                all_ = [(b["id"], b.get("content") or {}) for b in blocks(t["root"])]
+                panes = [(pre + p, c.get("terminal")) for p, c in all_ if c.get("terminal") in lanes
+                         or not c.get("terminal") and (c.get("props") or {}).get("lanes") == mine]
+                if panes and len(panes) == len(all_):
+                    found.append(Grid(t["id"], t.get("name") or "", t["root"], panes))
+        except (ValueError, KeyError, TypeError, AttributeError, StopIteration) as exc:
+            raise Stop(f"the Herdr app did not say how its tabs are divided ({exc!r}): {(err or out).strip()[:200]}")
+        return found
 
-    def grid(self, ws, label, folder):
-        """A new tab of three columns of two; its first cell. A split only halves, and a tab that is not on screen cannot be resized,
+    def checked(self, ws, mine, tab):
+        """The tab's Grid, or raise unless it is an even one."""
+        g = next((g for g in self.grids(ws, mine) if g.tab == self.own(tab)), None)
+        if not g or not g.even:
+            raise Stop("it is not three even columns of two places")
+        return g
+
+    def take(self, ws, mine):
+        """(tab, empty place, how many places come before it) in the first of this driver's tabs with room, else in a new one."""
+        tabs = self.grids(ws, mine)
+        for g in tabs:
+            if len(g.lanes) >= PLACES:
+                continue
+            try:
+                g = self.checked(ws, mine, g.tab) if g.whole else self.repair(ws, mine, g)
+                return g.tab, g.empty[0], [p for p, _ in g.panes].index(g.empty[0])
+            except Stop as exc:
+                print(f"herdr-ui: warning: tab '{g.name}' ({g.tab}) is left alone: {exc}. It holds {self.holds(ws, mine, g.tab)}", file=sys.stderr)
+        base, n = f"{mine['scope']} lanes", 1
+        while (base if n == 1 else f"{base} {n}") in [g.name for g in tabs]:
+            n += 1
+        g = self.new_tab(ws, mine, base if n == 1 else f"{base} {n}")
+        return g.tab, g.empty[0], 0
+
+    def notice(self, mine):
+        """What an empty place is: a pane with a text, and with whose it is."""
+        return ["--mod", "toast", "--props", json.dumps({"title": "Empty place", "body": "The next lane opens here", "lanes": mine})]
+
+    def split(self, pane, way, mine):
+        return self.made("pane.split", ("pane",), "--direction", way, "--pane", pane, *self.notice(mine))["pane"]
+
+    def six(self, first, mine):
+        """Divide an empty place into three columns of two. A split only halves, and a tab that is not on screen cannot be resized,
         so the thirds are made of 32nds (11, 11, 10): cut finer, then close what lies between, whose room goes to its left."""
-        r = self.made("tab.new", ("tab", "terminal"), "--name", label, "--space", ws, "--folder", folder, "--focus", "false")
-        first = self.pane_of(r["terminal"])
-        run_json(["hc", "label", "--json", self.at(r["terminal"]), CELL + "=1"])
-
-        def spacer(pane):
-            return self.made("pane.split", ("pane",), "--direction", "right", "--pane", pane, "--argv", '["sleep", "60"]')["pane"]
-
         def cut(pane, halves):
-            """Split it, go on in the right or the left half, and so on; the last piece on the right is a cell."""
             for right in halves:
-                extra.append(spacer(pane))
+                extra.append(self.split(pane, "right", mine))
                 pane = extra[-1] if right else pane
-            return self.new_cell("right", pane)[0]
-        extra = [spacer(first)]
+            return self.split(pane, "right", mine)
+        extra = [self.split(first, "right", mine)]
         third = cut(extra[0], [0, 1])
         second = cut(first, [1, 0, 1])
         for pane in extra:
-            run_json(["herdr-app", "do", "pane.close", "--pane", pane])
-        for pane in (first, second, third):
-            self.new_cell("down", pane)
-        cols = self.columns(ws, r["tab"])
-        if [len(p) for _, p in cols] != [2, 2, 2] or max(w for w, _ in cols) - min(w for w, _ in cols) > 0.05:
-            print(f"herdr-ui: warning: tab '{label}' is not an even 3x2: {cols}", file=sys.stderr)
-        return first, r["terminal"]
+            self.do("pane.close", "--pane", pane)
+        return [x for pane in (first, second, third) for x in (pane, self.split(pane, "down", mine))]
 
-    def type_in(self, lane, argv, folder):
-        """"" once the shell of an empty cell has been given the command, else why not."""
+    def new_tab(self, ws, mine, label):
+        r = self.made("tab.new", ("tab", "pane"), "--name", label, "--space", ws, *self.notice(mine), "--focus", "false")
         try:
-            self.empty(lane)
-            self.deliver(lane, f"cd {folder_word(folder)} && {shlex.join(argv)}", lambda: self.front(lane)[1])
+            self.six(r["pane"], mine)
+            return self.checked(ws, mine, r["tab"])
         except Stop as exc:
-            return str(exc)
-        time.sleep(APP_LAG)         # until the app shows the command in front, the lane would look finished
-        return ""
+            left = self.clear(ws, mine, r["tab"])
+            raise Stop(f"no lanes tab could be made: {exc}. " + (f"Tab '{label}' ({r['tab']}) is still open: {left}" if left else "It was closed again"))
+
+    def repair(self, ws, mine, g):
+        """Six new places inside the tab, the lanes moved into them in their order, and what was there before closed. Downwards, so
+        that the six always get a row of their own: beside others in a row their widths would be shares of those others too."""
+        new = self.six(self.split(g.panes[-1][0], "down", mine), mine)
+        for pane, place in zip(g.lanes, new):
+            self.do("pane.swap", "--pane", pane, "--target", place)
+        for pane in g.empty + new[:len(g.lanes)]:
+            self.do("pane.close", "--pane", pane)
+        return self.checked(ws, mine, g.tab)
+
+    def put(self, ws, mine, spot, lane, name):
+        """Move a new lane, which the app shows somewhere in the tab, to its empty place, and see that it is there."""
+        tab, place, nth = spot
+        end, pane = time.time() + SHOW_WAIT, None
+        while not pane:
+            pane = next((p for g in self.grids(ws, mine) if g.tab == tab for p, term in g.panes if term == self.own(lane)), None)
+            if not pane and time.time() >= end:
+                raise Stop("the Herdr app did not show it in the lanes tab")
+            time.sleep(0 if pane else 0.2)
+        self.do("pane.swap", "--pane", pane, "--target", place)
+        self.do("pane.close", "--pane", place)
+        if self.checked(ws, mine, tab).panes[nth] != (pane, self.own(lane)):
+            raise Stop("it did not get to its place in the lanes tab")
+        try:
+            self.do("pane.rename", "--pane", pane, "--name", name)
+        except Stop as exc:
+            print(f"herdr-ui: warning: {lane} keeps running without its title: {exc}", file=sys.stderr)
+
+    def spare(self, lane, g):
+        """An empty place beside a lane that is about to end, whose room it gets: None when the lane is in no whole grid."""
+        up = g.get("labels") or {}
+        if g["state"] == "live" and up.get("driver") and up.get("scope"):
+            mine = {k: up[k] for k in ("driver", "scope")}
+            for pane in (p for x in self.grids(None, mine) if x.whole for p, term in x.panes if term == self.own(lane)):
+                return self.split(pane, "right", mine)
+
+    def clear(self, ws, mine, tab):
+        """Close the empty places of a tab with nothing else in it; the last takes the tab along. What is left, "" for nothing."""
+        try:
+            for g in self.grids(ws, mine):
+                if g.tab == self.own(tab) and not g.lanes:
+                    for pane in g.empty:
+                        self.do("pane.close", "--pane", pane)
+        except Stop as exc:
+            return f"{exc}; it holds {self.holds(ws, mine, tab)}"
+        return self.holds(ws, mine, tab)
+
+    def holds(self, ws, mine, tab):
+        """Every lane and empty place of a tab, for a person to act on."""
+        try:
+            return " ".join(f"{p} ({term or 'empty'})" for g in self.grids(ws, mine) if g.tab == self.own(tab) for p, term in g.panes)
+        except Stop as exc:
+            return f"what nobody can say now ({exc})"
+
+    def close_tabs(self, scope=None, workspace=None):
+        """Close this driver's lanes tabs that hold nothing but empty places: [(name, "" or why it is still open)]."""
+        driver, _, space, scope = self.whose(scope, workspace)
+        if not space:
+            raise Stop("no space here shows this driver, so it has no lanes tabs")
+        mine = {"driver": driver, "scope": scope}
+        with slots().Lock():
+            return [(g.name, f"it has {len(g.lanes)} lanes" if g.lanes else self.clear(space["id"], mine, g.tab)) for g in self.grids(space["id"], mine)]
 
     def start_in(self, pane, label, argv, folder=None):
         try:
+            if pane in self.gates:          # open_lane() made it, in its folder
+                self.launch(pane, "claude", ["claude", *argv])
+                return self.ready(pane)
             self.empty(pane)
             self.deliver(pane, (f"cd {folder_word(folder)} && " if folder else "") + shlex.join(["claude", *argv]), lambda: self.front(pane)[1])
         except Stop as exc:
@@ -1178,6 +1319,9 @@ def main(argv):
     for flag in ("--cwd", "--scope", "--workspace"):
         s.add_argument(flag)
     s.add_argument("--over", action="store_true")
+    s = sub.add_parser("close-tabs")
+    s.add_argument("--scope")
+    s.add_argument("--workspace")
     sub.add_parser("list")
     for name, extra in (("name", "label"), ("read", None), ("send", "text"), ("reply", "text"), ("wait", None), ("close", None)):
         s = sub.add_parser(name)
@@ -1207,6 +1351,13 @@ def main(argv):
         if a.cmd == "list":
             for r in ui.list():
                 print("\t".join((r["lane"], r["status"], r["name"], r["cwd"])))
+            return 0
+        if a.cmd == "close-tabs":
+            if ui.kind != "app":
+                raise Stop("the terminal version keeps its lanes tabs")
+            rows = ui.close_tabs(a.scope, a.workspace)
+            for name, left in rows:
+                print(f"{'open' if left else 'closed'}\t{name}\t{left}")
             return 0
         if bool(TERMINAL.fullmatch(a.lane)) != (ui.kind == "app"):
             raise Stop(f"{a.lane} is not an address of {'the Herdr app' if ui.kind == 'app' else 'the terminal version'}")

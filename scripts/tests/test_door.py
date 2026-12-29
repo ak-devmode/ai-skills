@@ -1,7 +1,7 @@
 """When Alex gets a card (scope 13.6, finish rows p2-door-table and p2-staging-free).
 
 Approach: driver-merge.py on test_driver_merge.py's throwaway repos, one commit per kind of change, reading back what it merged
-and what landed in the outbox; packet.py's own answer to the same change; and the skill texts, because the rule that no agent
+and what landed in the outbox; packet.py's own answer to the same change; review.py's outcomes; and the skill texts, because the rule that no agent
 starts a promotion lives only there.
 """
 import glob
@@ -11,6 +11,7 @@ import unittest
 
 from test_driver_merge import DriverMergeTest
 from test_packet import PacketBase, load, put
+from test_review_packets import TestReviewPackets
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -36,14 +37,23 @@ class KindsOfChange(PacketBase):
                 pid, _ = self.new("--range", "HEAD~1..HEAD")
                 self.assertEqual(load(os.path.join(self.outbox(), f"{pid}.json"))["door"], "two-way")
 
-    def test_an_open_choice_and_an_act_outside_the_code_raise_one(self):
-        for title in ("Which of the two layouts?", "Send the message to all patients?"):
-            with self.subTest(title):
-                p = self.pk("new", "--door", "one-way", "--title", title, "--unit", "9.1", "--context", "The scope is silent.",
-                            "--option", "Yes::it goes out", "--option", "No::nothing changes", "--recommended", "2")
-                self.assertEqual(p.returncode, 0, p.stderr)
-                pid = p.stdout.split("PACKET ")[1].split()[0]
-                self.assertEqual(load(os.path.join(self.outbox(), f"{pid}.json"))["door"], "one-way")
+
+class WhoAsks(unittest.TestCase):
+    """The shipped steps that could ask, by what they leave in the outbox: an open choice does, a limit or a refusal does not."""
+    setUp, tearDown, mkrepo, rng, answer, record, records, judged, run_env, packets = (
+        getattr(TestReviewPackets, n) for n in ("setUp", "tearDown", "mkrepo", "rng", "answer", "record", "records", "judged",
+                                                "run_env", "packets"))
+    REFRAME = TestReviewPackets.REFRAME
+
+    def test_only_a_decision_the_judge_may_not_take_raises_one(self):
+        self.run_env()
+        for _ in range(3):  # the loop limit, and a rejected idea proposed again
+            self.assertEqual(self.record(reframe=self.REFRAME, verdict="DO NOT SHIP").returncode, 0)
+            self.judged("9.1-r1", "reject", reason="no")
+        self.assertEqual(self.packets(), [])
+        self.record(reframe=dict(self.REFRAME, proposal="drop the retry loop and fail fast on the first error"))
+        self.judged("9.1-r4", overturns="D7: one writer for the log")
+        self.assertEqual([p["door"] for p in self.packets()], ["one-way"])
 
 
 class NothingBeforeStaging(DriverMergeTest):
@@ -77,7 +87,7 @@ class NothingBeforeStaging(DriverMergeTest):
 # the borrowed fixture's own tests run in test_driver_merge.py
 for _name in [n for n in dir(DriverMergeTest) if n.startswith("test")]:
     setattr(NothingBeforeStaging, _name, None)
-del DriverMergeTest, PacketBase
+del DriverMergeTest, PacketBase, TestReviewPackets
 
 if __name__ == "__main__":
     unittest.main()

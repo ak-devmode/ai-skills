@@ -9,12 +9,12 @@ eligible only when ALL hold:
   * pr       — open, not a draft
   * base     — `main` for kalpa-docs / pmg-docs / ai-skills, `develop` for every other repo.
                Any other base is refused and never touched: a code repo's `main` is prod, and
-               prod stays behind prod-merge-gate.py
+               production is Alex's to start (/plan §6.9)
   * checks   — every check finished green or skipped/neutral AND at least one real run is
                green. An empty list, or skipped/neutral only, is vacuous: WellMed staging PRs
                get zero checks, so "nothing failed" is not "green"
-  * verdict  — the unit's latest review of this repo is SHIP, or an `acceptance` follows it
-               (review.py accept); that review saw the PR head (later commits may touch only
+  * verdict  — the unit's latest review of this repo is SHIP, or the user's own `acceptance`
+               follows it (vl.user_accepted; the session's never does); that review saw the PR head (later commits may touch only
                plans/); every non-plans/ commit in merge-base..head sits inside some review's
                base..head for this repo in the unit (10.3-r1-04: the latest review seeing the
                head says nothing about the PR's start); and verdict-gate.py --blocking reads `pass`. A reviewer other than codex (fallback /
@@ -41,12 +41,12 @@ eligible only when ALL hold:
                run is not satisfied (Alex 83, 10.3-r3-01). The rollup lists only checks that
                ran, so a required check that never reported is invisible to `checks` (10.3-r1-03).
                Any other BLOCKED, and DIRTY, BEHIND, UNSTABLE, DRAFT, UNKNOWN after retries,
-               refuses: a two-way packet
+               refuses
 `merge` on an eligible PR runs `gh pr merge --match-head-commit <head>` (never --auto: GitHub
 auto-merge stays off), reads the PR back as MERGED with its merge commit, then posts
 `packet.py event --kind merged` with repo, PR and merge sha (task 3.2). On any failed condition
-it writes a two-way packet instead and prints why. Which files a PR touches decides nothing
-(`/plan` §6.9).
+it prints why and who acts next, and that is all: it raises no card (`/plan` §6.9), and which
+files a PR touches decides nothing.
 
 Failure stances (fail closed: every one of these is "no merge" with the reason):
   * gh error (a transport error or 5xx is retried first; a mutation only after a read-back
@@ -57,7 +57,7 @@ Failure stances (fail closed: every one of these is "no merge" with the reason):
     lookup failing other than 404 -> no merge, never --admin (Alex 74 A)
   * App path: the head moved before or after the approval, base freshness unreadable,
     update-branch failed, a required check failed on the updated head, or the re-wait timed
-    out (CHECK_WAIT) -> not merged, a packet
+    out (CHECK_WAIT) -> not merged
   * BLOCKED and the base's protection or rulesets unreadable -> no --admin, no merge
   * BLOCKED and the base's protection is not exactly the modelled shape — a setting on, strict
     checks, an unknown key or mistyped value at any level, another ruleset rule type, or no
@@ -71,30 +71,26 @@ Failure stances (fail closed: every one of these is "no merge" with the reason):
     unresolvable review range
   * review log missing / malformed, no review of this repo in the unit, verdict-gate exit != 0,
     a verdict other than `pass` (advisory included), or unparseable output
-  * merge reported success but the read-back is not MERGED -> not merged, packet written
+  * merge reported success but the read-back is not MERGED -> not merged
   * gh pr merge exited non-zero -> read back anyway: MERGED with a merge commit AT the checked
     head is merged (the gh error flagged on the event); anything else is not merged
   * read back MERGED at another (or an unreadable) headRefOid -> `MERGED-ELSEWHERE`: not this
-    run's merge, no `merged` event, a two-way packet for Alex, exit 1 (10.3-r2-02)
-  * packet.py fails to write the refusal packet -> still no merge; the reason is printed
+    run's merge, no `merged` event, `next: review` for what landed unchecked, exit 1 (10.3-r2-02)
   * merged but the `merged` event did not write -> exit 4: the merge stands (it landed and was
     read back), the ticker gap is reported rather than hidden
 
 Usage:  driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P
-                        [--driver --method squash|merge|rebase] [--handoff]
+                        [--driver --method squash|merge|rebase]
         --driver requires --method: no silent default (a squash drops the PR's history, and
         /promote's picks need develop's PR merge commits — 11.1-gfix item 2)
-        --handoff (merge): a refusal routed ship / wait / review writes no packet — the caller
-        (/promote §3.2) acts on it; without the flag every refusal writes one
 Output: one `[ok]`/`[FAIL]` line per condition, then `verdict: ELIGIBLE|REFUSED …`, then on a
         refusal `next: alex|ship|wait|review — why` (ROUTES; check prints `next: merge` when eligible);
-        merge adds `MERGED <owner/repo>#N <sha>` + the EVENT line, or the PACKET + `NOT MERGED`
+        merge adds `MERGED <owner/repo>#N <sha>` + the EVENT line, or `NOT MERGED`
 Exit:   0 eligible (check) / merged and event written (merge) · 1 refused / not merged ·
         2 usage · 4 merged, event not written
 """
 import argparse
 import datetime
-import hashlib
 import importlib.util
 import json
 import os
@@ -246,8 +242,8 @@ def cond_base(name, base):
     if base == want:
         return True, f"{base} ({'docs/skills repo' if want == 'main' else 'code repo'})"
     if base == "main":
-        return False, (f"base `main` on code repo {name} is prod — refused, never touched; "
-                       "prod merges go through prod-merge-gate.py")
+        return False, (f"base `main` on code repo {name} is production — refused, never touched; "
+                       "Alex starts that merge himself (/plan §6.9)")
     return False, f"base `{base}` is not this repo's merge target `{want}`"
 
 
@@ -524,13 +520,13 @@ def cond_verdict(repo, scope, unit, pr_base, pr_head, quick=False):
     if not reviewer or reviewer.startswith("none"):
         return False, f"review {last.get('review_id')} had no reviewer ({reviewer or 'unrecorded'})", "", ""
     verdict = str(last.get("verdict") or "").strip()
-    accepted = any(r.get("record") == "acceptance" and str(r.get("by") or "").strip() for r in recs[at + 1:])
+    accepted = any(map(vl.user_accepted, recs[at + 1:]))
     if verdict == "SHIP":
         how = "SHIP"
     elif accepted:
         how = f"{verdict or 'no verdict'}, accepted"
     else:
-        return False, f"review {last.get('review_id')} is {verdict or 'unrecorded'} and not accepted", "", ""
+        return False, f"review {last.get('review_id')} is {verdict or 'unrecorded'} and not accepted by the user", "", ""
     seen = str((last.get("shas") or {}).get("head") or "")
     ok, cover = covered(repo, seen, pr_head, last.get("review_id"))
     if not ok:
@@ -622,105 +618,7 @@ def covered(repo, seen, head, rid):
     return True, f" (+ plans/-only commits past {a[:12]})"
 
 
-# ---------- packet / event ---------------------------------------------------------
-
-def emit_packet(repo, unit, label, failed, head, title=None, options=None, kind="merge", context=None):
-    """Write the refusal packet. Its id must change whenever the case does, or packet.py `new
-    --id` re-sends the OLD card (10.3-r3-03): it carries the kind (`merge-elsewhere` is keyed on
-    the merge commit that landed, passed as `head`), the head and the failed condition
-    names. Those lead the id because stable_id cuts at 64 chars and a long owner/repo label
-    would otherwise cut them off; the label goes last. A new id for a kind + head + label that
-    already has an open card marks that card stale (supersede, 10.3-r4-06); a case whose card
-    supersede already made stale (pending -> UNSTABLE -> pending) bumps a generation into the
-    id, or the re-send would revive nothing and leave no open card."""
-    names, dirs = "+".join(sorted({n for n, _ in failed})), outbox_dirs(repo)
-    stable_id = _load("packet_emit", os.path.join(HERE, "packet_emit.py")).stable_id
-    for gen in range(32):  # a case that comes back after supersede made its card stale gets a new id
-        conds = hashlib.sha1((names + (f"#{gen}" if gen else "")).encode()).hexdigest()[:6]
-        pid = stable_id(kind, head[:12], "two-way", conds, label.replace("/", "-").replace("#", "-"))
-        if packet_status(dirs, pid) != "stale":
-            break
-    body = "\n".join([f"driver-merge.py on {label}:"] + [f"- {n}: {d}" for n, d in failed])
-    if len(body) > 4000:
-        body = body[:4000 - len("\n… (truncated)")] + "\n… (truncated)"
-    # Cards v2 (10.4 cards lane): title = the question, short context, option label + one-line why,
-    # the per-condition detail goes to evidence (collapsed on the card).
-    options = options or [("Driver fixes it and re-runs", "The driver fixes the failed condition and re-runs driver-merge."),
-                          ("Merge it by hand", "You merge it yourself now.")]
-    # question first, label last: a clip at 100 chars cuts the label, never the question
-    title = title or f"Fix and re-run, or merge by hand? Not merged: {label}"
-    context = context or (f"driver-merge did not merge {label}. Failed: " + ", ".join(n for n, _ in failed) + ".")
-    clip = lambda s, n: s if len(s) <= n else s[:n - 1] + "…"
-    cmd = [sys.executable, PACKET, "new", "--door", "two-way", "--type", "generic", "--title",
-           clip(title, 100), "--unit", unit, "--recommended", "1",
-           "--context", clip(context, 400), "--evidence", body, "--id", pid, "--driver"]
-    for lbl, why in options:
-        cmd += ["--option", f"{lbl}::{why}"]
-    rc, out, err = sh(cmd, cwd=repo, timeout=60)
-    first = next((x for x in out.splitlines() if x.startswith("PACKET ")), "")
-    if rc or not first:
-        print(f"driver-merge: warning: refusal packet not written ({first_err(err, rc)})", file=sys.stderr)
-        return None
-    print(out.rstrip())
-    pid = first.split()[1]
-    supersede(repo, kind, head, label, pid)
-    return pid
-
-
-def outbox_dirs(repo):
-    """Where packet.py writes for `repo`: $PACKET_OUTBOX, else <toplevel>/.decision-queue/outbox."""
-    rc, top, _ = sh(["git", "-C", repo, "rev-parse", "--show-toplevel"], timeout=30)
-    return [d for d in (os.environ.get("PACKET_OUTBOX"),
-                        os.path.join(top.strip(), ".decision-queue", "outbox") if rc == 0 else None) if d]
-
-
-def packet_status(dirs, pid):
-    """The outbox status of `pid` — None when absent, 'unreadable' when its state cannot be read."""
-    for d in dirs:
-        if os.path.exists(os.path.join(d, f"{pid}.json")):
-            try:
-                with open(os.path.join(d, f"{pid}.state.json"), encoding="utf-8") as fh:
-                    return json.load(fh).get("status")
-            except (OSError, ValueError, AttributeError):
-                return "unreadable"
-    return None
-
-
-def supersede(repo, kind, head, label, pid):
-    """Mark stale every OPEN outbox packet for the same kind + head + label under another id
-    (10.3-r4-06): a new failure set on the same head mints a new card, and the earlier one is
-    superseded, not a second open card for one PR. Matched on the id's `pk-<kind>-<head12>-`
-    prefix and the evidence's first line `driver-merge.py on <label>:` (the title is clipped at
-    100 chars and the id at 64, so neither holds the whole label).
-    Fail-open on purpose, warned on stderr: marking stale discards a pending decision, so an
-    unreadable outbox, packet or a failed `stale` leaves the earlier card open — an extra card
-    is the safe failure, a wrongly closed one is not."""
-    d = next((x for x in outbox_dirs(repo) if os.path.exists(os.path.join(x, f"{pid}.json"))), None)
-    if d is None:
-        print(f"driver-merge: warning: outbox of {pid} not found; earlier cards not superseded", file=sys.stderr)
-        return
-    prefix = f"pk-{kind}-{head[:12]}-"
-    for f in sorted(os.listdir(d)):
-        old = f[:-len(".json")]
-        if not (f.startswith(prefix) and f.endswith(".json")) or f.endswith(".state.json") or old == pid:
-            continue
-        try:
-            with open(os.path.join(d, f), encoding="utf-8") as fh:
-                doc = json.load(fh)
-            with open(os.path.join(d, f"{old}.state.json"), encoding="utf-8") as fh:
-                status = json.load(fh).get("status")
-        except (OSError, ValueError, AttributeError) as e:
-            print(f"driver-merge: warning: {old} unreadable ({e}); not superseded", file=sys.stderr)
-            continue
-        # evidence's first line is the only marker: no title is ever `driver-merge.py on <label>:`
-        first = str(doc.get("evidence") or "").split("\n", 1)[0]
-        if status != "open" or first != f"driver-merge.py on {label}:":
-            continue
-        src, out, err = sh([sys.executable, PACKET, "stale", old, "--force", "--reason", f"superseded by {pid}",
-                            "--outbox", d, "--driver"], cwd=repo, timeout=60)
-        print(out.rstrip() if src == 0 else
-              f"driver-merge: warning: {old} not marked stale ({first_err(err, src)})", file=sys.stdout if src == 0 else sys.stderr)
-
+# ---------- event ---------------------------------------------------------
 
 def log_merge(scope, unit, rec):
     """Append the merge to merges-<unit>.jsonl beside the scope's other evidence, for phase-report.py
@@ -963,8 +861,6 @@ def arg_parser():
     ap.add_argument("--driver", action="store_true")
     ap.add_argument("--quick-fix", action="store_true",
                     help="a PR with no scope: review still required, the verify gate is skipped")
-    ap.add_argument("--handoff", action="store_true",
-                    help="merge: write a packet only when the route is `alex`; the caller acts on ship/wait/review")
     ap.add_argument("--method", choices=["squash", "merge", "rebase"])  # no default (11.1-gfix item 2)
     return ap
 
@@ -991,7 +887,6 @@ def main(argv):
         print("verdict: REFUSED (fail-closed)")
         print(f"next: alex — could not evaluate: {e}")
         if a.cmd == "merge":
-            emit_packet(a.repo, a.unit, f"{os.path.basename(a.repo)}#{a.pr}", [("evaluate", str(e))], "unread")
             print("NOT MERGED")
         return EXIT_REFUSED
     print(f"driver-merge {a.cmd}: {facts['label']} -> {facts['base']} @ {facts['head'][:12]}")
@@ -1010,12 +905,7 @@ def main(argv):
         sha, why, gh_flag, elsewhere = merge(a, facts)
         if elsewhere:
             print(f"MERGED-ELSEWHERE {facts['label']} {elsewhere} — {why}; no `merged` event")
-            emit_packet(a.repo, a.unit, facts["label"], [("merge", why)], elsewhere,
-                        title=f"Keep a merge past the checked head? {facts['label']}",
-                        context=f"{facts['label']} was merged at {elsewhere}, past the head the gate checked: {why}",
-                        options=[("Review the unchecked commits", "You read what merged past the checked head and keep it."),
-                                 ("Revert and re-run the unit", "The merge is reverted and the unit goes through the gate again.")],
-                        kind="merge-elsewhere")
+            print(f"next: review — {facts['label']} landed at {elsewhere} with commits this run did not check")
             return EXIT_REFUSED
         if sha:
             flags += [gh_flag] if gh_flag else []
@@ -1030,8 +920,6 @@ def main(argv):
         print(f"  [FAIL] merge: {why}")
     route, reason = next_step(failed)
     print(f"next: {route} — {reason}")
-    if route == "alex" or not a.handoff:
-        emit_packet(a.repo, a.unit, facts["label"], failed, facts["head"])
     print("NOT MERGED — " + "; ".join(f"{n}: {d}" for n, d in failed))
     return EXIT_REFUSED
 

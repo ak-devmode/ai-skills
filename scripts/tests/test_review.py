@@ -569,10 +569,12 @@ class TestReview(unittest.TestCase):
                 self.assertEqual(self.record(findings=one).returncode, 0)
                 fix = self.commit(self.repo, "internal/other.go")
                 self.assertEqual(self.dispose(f"9.1-r{n}-01", "--fixed", fix, "--off-anchor", "moved").returncode, 0)
-                self.assertEqual([b[0] for b in blocks()], [f"rereview:9.1-r{n}-01"])
                 self.assertEqual("review.py accept" in blocks()[0][2], waived)
-                p = run(REVIEW, "accept", "--scope", self.scope, "--unit", "9.1", "--by", "Alex", env=self.env)
-                self.assertEqual(p.returncode, 0, p.stderr)
+                # the session's own acceptance never does (13.6-cards-r1-07)
+                for by in ("t (standing policy)", "Alex"):
+                    self.assertEqual([b[0] for b in blocks()], [f"rereview:9.1-r{n}-01"])
+                    p = run(REVIEW, "accept", "--scope", self.scope, "--unit", "9.1", "--by", by, env=self.env)
+                    self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertEqual([b[0] for b in blocks()], [] if waived else [f"rereview:9.1-r{n}-01"])
 
     def test_a_ship_rounds_standing_accept_never_waives_a_rereview(self):

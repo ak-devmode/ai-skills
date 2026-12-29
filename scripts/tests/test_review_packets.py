@@ -118,24 +118,20 @@ class TestReviewPackets(unittest.TestCase):
         self.assertEqual((doc["branch"], doc["head_sha"]), ("lane", tr.git(wt, "rev-parse", "HEAD")))
         self.assertIn(f"Reviewed range: {self.rng(wt)}", doc["payload"]["body"])
 
-    def test_case2_a_rejected_reframe_proposed_again(self):
+    def test_a_rejected_reframe_proposed_again_stays_rejected(self):  # 13.6-cards-r1-05
         self.run_env()
         self.record(reframe=self.REFRAME)
         self.judged("9.1-r1", "reject", reason="it moves the scanner")
         p = self.record(reframe=dict(self.REFRAME, proposal="Replace the per-line scanner with one allowlist table."))
-        self.assertRegex(p.stdout, r"PACKET pk-rv-9-1-9-1-r2-repeat")
-        (doc,) = self.packets()
-        self.assertValid(doc)
-        self.assertIn("it moves the scanner", doc["payload"]["body"])
-        # review 10.2-r3-03: the hold replaces the judge-it line, and reframe-prepare refuses a re-judge
-        self.assertIn("do not re-judge it", p.stdout)
+        self.assertEqual(self.packets(), [])
+        self.assertIn("that rejection stands", p.stdout)
+        self.assertNotIn("user's call", p.stdout)
         self.assertNotIn("judge it before fixing", p.stdout)
-        q = self.prepare("9.1-r2")
+        q = self.prepare("9.1-r2")  # review 10.2-r3-03: never judged a second time
         self.assertEqual(q.returncode, 1, q.stdout + q.stderr)
-        self.assertIn("repeats one this lineage rejected", q.stderr)
         self.assertIn("9.1-r1: it moves the scanner", q.stderr)
 
-    def test_case2_a_different_reframe_is_no_packet(self):
+    def test_a_different_reframe_goes_to_the_judge(self):
         self.run_env()
         self.record(reframe=self.REFRAME)
         self.judged("9.1-r1", "reject", reason="it moves the scanner")
@@ -144,16 +140,17 @@ class TestReviewPackets(unittest.TestCase):
         self.assertIn("judge it before fixing", p.stdout)
         self.assertEqual(self.prepare("9.1-r2").returncode, 0)
 
-    def test_r4_01_an_accept_recorded_on_a_repeat_is_still_held(self):
+    def test_r4_01_an_accept_recorded_on_a_repeat_is_not_taken(self):
         # review 10.2-r4-01: reframe-prepare refuses a repeat, but reframe-record could still accept
-        # it, print "build it" and back `dispose --by judge` — the hold must survive any later verdict
+        # it, print "build it" and back `dispose --by judge` — the rejection must survive any later verdict
         self.run_env()
         self.record(reframe=self.REFRAME)
         self.judged("9.1-r1", "reject", reason="it moves the scanner")
         self.record(reframe=dict(self.REFRAME, proposal="Replace the per-line scanner with one allowlist table."))
         p = self.judged("9.1-r2")   # the judge run anyway, accepting
-        self.assertHeld(p)
-        self.assertIn("repeats one this lineage rejected", p.stdout)
+        self.assertIn("rejected: repeats one this lineage rejected", p.stdout)
+        self.assertNotIn("build it", p.stdout)
+        self.assertEqual(self.packets(), [])
         self.assertIn("9.1-r1: it moves the scanner", p.stdout)
         rv = load("review/scripts/review.py")
         recs = vl.read_jsonl(self.log)
@@ -171,8 +168,7 @@ class TestReviewPackets(unittest.TestCase):
         with open(os.path.join(self.repo, ".decision-queue"), "w") as fh:
             fh.write("in the way\n")
         self.record(reframe=self.REFRAME)
-        self.judged("9.1-r1", "reject", reason="it moves the scanner")
-        p = self.record(reframe=self.REFRAME)   # the repeat case fires
+        p = self.judged("9.1-r1", overturns="D7: one writer for the log")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("packet not written", p.stderr)
         self.assertNotIn("Traceback (most recent call last):\n", p.stderr)
@@ -204,6 +200,8 @@ class TestReframeCall(unittest.TestCase):
              "judge", "accepted", "accepted reason"),
             ("held for the user before scope 13", [self.v("9.1-r1", user_call="touches m")], "9.1-r1",
              "user", "door", "touches m"),
+            ("and a later accept without the hold leaves it his", [self.v("9.1-r1", user_call="touches m"), self.v("9.1-r1")],
+             "9.1-r1", "user", "door", "touches m"),
             ("overturns", [self.v("9.1-r1", overturns="D7")], "9.1-r1",
              "user", "overturn", "D7"),
             ("rejected", [self.v("9.1-r1", "rejected")], "9.1-r1", "rejected", "rejected", "rejected"),
@@ -214,11 +212,11 @@ class TestReframeCall(unittest.TestCase):
              "9.1-r1", "rejected", "rejected", ""),
             ("reject superseded by accept", [self.v("9.1-r9", "rejected"), self.v("9.1-r9")],
              "9.1-r9", "judge", "accepted", ""),
-            # 10.2-r4-01: a repeat of a rejection is held, whatever its own verdict says
-            ("repeat, unjudged", [self.v("9.1-r1", "rejected")], "9.1-r2", "user", "repeat",
+            # 10.2-r4-01: a repeat of a rejection stays rejected, whatever its own verdict says
+            ("repeat, unjudged", [self.v("9.1-r1", "rejected")], "9.1-r2", "rejected", "repeat",
              "9.1-r1: rejected reason"),
             ("repeat, accepted", [self.v("9.1-r1", "rejected"), self.v("9.1-r2")],
-             "9.1-r2", "user", "repeat", "repeats one this lineage rejected"),
+             "9.1-r2", "rejected", "repeat", "repeats one this lineage rejected"),
             ("rejection superseded is no repeat", [self.v("9.1-r1", "rejected"), self.v("9.1-r1")],
              "9.1-r2", "unjudged", "unjudged", ""),
             # 10.2-r5-01: only an EARLIER rejection is a repeat; a later similar one leaves r1's accept alone

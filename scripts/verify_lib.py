@@ -863,13 +863,20 @@ def accepted_nits(recs):
 REFRAMED_BY = re.compile(r"^(judge|user)\b")
 
 
+def user_accepted(rec):
+    """An `acceptance` the user gave. The session's own (`--by "<owner> (standing policy)"`) records
+    outcomes and never stands in for a SHIP or a re-review (13.6-cards-r1-07); no name is nobody's."""
+    by = str(rec.get("by") or "").strip().lower()
+    return rec.get("record") == "acceptance" and bool(by) and "standing policy" not in by
+
+
 # ---------- is this reframe the user's call? (review/SKILL.md §5.2, scope 10 §4.2) ----------
 # ONE owner (review 10.2-r4: rounds 3 and 4 each found a consumer deciding it on its own and
 # disagreeing — the [REFRAME] line, reframe-prepare, `dispose --by judge`, the gate, case 2).
 # Every consumer asks reframe_call and keeps no logic of its own. The decision reads the log:
 #   - the latest `reframe` and the latest `reframe-verdict` per review — an older verdict is
-#     superseded, never consulted (10.2-r4-03);
-#   - a reframe repeating one this lineage's judge rejected is the user's, whatever any later
+#     superseded (10.2-r4-03), but a hold for the user it recorded stays (13.6-cards-r1-11);
+#   - a reframe repeating one this lineage's judge rejected stays rejected, whatever any later
 #     verdict says (10.2-r4-01) — recomputed from the log on every call;
 #   - an accept that overturns a recorded decision is the user's;
 # Fails closed: any exception or unknown verdict value is "user" — a wrong hold costs the user one
@@ -935,7 +942,7 @@ def reframe_call(recs, review_id, lineage):
     """(call, kind, why) for `review_id`'s reframe. call is one of REFRAME_CALLS:
     `user` (the user's call — hold: do not build, do not re-judge), `judge` (accepted and the
     judge's to take — build it, `dispose --by judge`), `rejected` (not taken: the judge rejected
-    it, or no judge ran), `unjudged` (no verdict yet: send it to the fresh judge). kind says why
+    it, now or as an earlier review's proposal, or no judge ran), `unjudged` (no verdict yet: send it to the fresh judge). kind says why
     in one word (repeat, overturn, door, unknown, rejected, not-judged, unjudged, accepted) and
     why in a line. `lineage` is {review_id: (root, round)}."""
     try:
@@ -950,8 +957,8 @@ def _reframe_call(recs, review_id, lineage):
         return "user", "unknown", f"{review_id} has no reframe record: treated as the user's call"
     again = repeated_reframe(recs, review_id, lineage)
     if again:
-        return "user", "repeat", ("repeats one this lineage rejected — "
-                                  + "; ".join(f"{rid}: {why}" for rid, _, why in again))
+        return "rejected", "repeat", ("repeats one this lineage rejected — "
+                                      + "; ".join(f"{rid}: {why}" for rid, _, why in again))
     v = _latest(recs, "reframe-verdict").get(review_id)
     if v is None:
         return "unjudged", "unjudged", "no judge verdict yet"
@@ -962,8 +969,10 @@ def _reframe_call(recs, review_id, lineage):
         return "user", "unknown", f"unknown verdict {verdict!r}: treated as the user's call"
     if v.get("overturns"):
         return "user", "overturn", f"overturns a recorded decision: {v['overturns']}"
-    if v.get("user_call"):  # a hold recorded while paths still made one stays the user's
-        return "user", "door", v["user_call"]
+    held = [r["user_call"] for r in recs if r.get("record") == "reframe-verdict"
+            and r.get("review_id") == review_id and r.get("user_call")]
+    if held:  # recorded while paths still made one: his, also after a later accept without it
+        return "user", "door", held[-1]
     return "judge", "accepted", v.get("reason", "")
 
 

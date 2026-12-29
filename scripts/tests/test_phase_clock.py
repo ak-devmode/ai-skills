@@ -236,6 +236,15 @@ class History(Base):
         self.assertTrue(os.path.exists(os.path.join(self.plans, "archive/8-old/times.jsonl")))
         self.assertFalse(os.path.exists(os.path.join(clone, "plans/archive/8-old/times.jsonl")))
 
+    def test_a_version_number_is_not_a_phase(self):
+        self.make_plan("8.1", 2, "archive/8-old")
+        for n, text in enumerate(("v1.94.8.1 fix(review): x (#3466)", "fix(ci): v8.1 image")):
+            self.git(self.app, "commit", "-q", "--allow-empty", "-m", text, at=T0 + (90 + n) * 24 * H)
+        self.commits("8.1", T0, T0 + H, T0 + 2 * H)
+        self.assertIn("1 past phases filled", self.clock("history"))
+        rec = self.records("archive/8-old")[0]
+        self.assertEqual((rec["commits"], rec["worked_hours"], rec["paused_hours"]), (3, 2.5, 0.0))
+
     def test_a_scope_open_in_the_second_clone_still_finds_its_commits(self):
         docs = os.path.dirname(self.plans)
         clone = shutil.copytree(docs, os.path.join(self.top, "biz/docs-second"))

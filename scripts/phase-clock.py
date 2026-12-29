@@ -45,7 +45,7 @@ import verify_lib as vl  # noqa: E402
 
 GAP, LEAD, LAST, ENOUGH, DEFAULT_HOURS = 5400, 1800, 40, 3, 2.0   # ENOUGH: commits to count as history
 SINCE = "2026-08-01"
-LABEL = re.compile(r"\b(\d{1,3}\.\d{1,2})\b(?!\.\d)")
+LABEL = re.compile(r"(?<![\w.])(\d{1,3}\.\d{1,2})\b(?!\.\d)")   # not the end of a version, `v1.94.13.0`
 WHOLE = re.compile(r"\[(\d{1,3})(?![\d.])")          # a standalone plan's `[42 Task 1]`
 UNIT = re.compile(r"^(\d{1,3}(?:\.\d{1,2})?)-.*PLAN\.md$")
 

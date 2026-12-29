@@ -405,6 +405,7 @@ class Tui(Ui):
 
     def start(self, name, argv, cwd=None, scope=None, workspace=None, labels=None, over=False):
         cwd = cwd or os.getcwd()
+        cwd = cwd if self.m else os.path.abspath(os.path.expanduser(cwd))       # the claim goes there, and the launch once more
         return self.launch(self.claim(name, cwd, scope, workspace, over), name, argv, cwd)
 
     def claim(self, name, cwd, scope, workspace, over=False):

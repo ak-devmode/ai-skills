@@ -1004,6 +1004,14 @@ class Identity(Base):
         ui.launch("w1:p2", "a", ["claude"], self.tmp)
         self.assertEqual((self.now("w1:p2")["agent"], self.now("w1:p2")["cwd"]), ("claude", self.tmp))
 
+    def test_a_relative_folder_is_the_callers(self):
+        """The claim went into it, and the launch looked for it once more from there."""
+        ui, went = self.open("tui"), []
+        with unittest.mock.patch.object(ui, "claim", lambda name, cwd, *a: went.append(cwd) or "w1:p2"), \
+                unittest.mock.patch.object(ui, "launch", lambda pane, name, argv, cwd: went.append(cwd)):
+            ui.start("a", ["cat"], cwd="sub/dir")
+        self.assertEqual(went, [os.path.join(os.getcwd(), "sub/dir")] * 2)
+
     def test_nothing_is_started_on_top_of_an_agent(self):
         for argv in (["claude"], ["cat"]):
             ui = self.open("tui")

@@ -7,8 +7,8 @@ Approach: started at login (scripts/login/), it loops every 5 seconds over three
      `read` fetched while nobody was looking (unshown/);
   3. for each, one line typed to that terminal: `card <id> was answered`. Never the question or the
      answer: the agent gets the words from `card.py read`.
-Before typing it makes sure whose terminal it is (dispatch log) and that the agent is at its input
-line (herdr-ui.py). If not, nothing is typed and the card shows why. The line is said again after 2
+Before typing it makes sure whose terminal it is (dispatch log, and the take-over kept in turns/),
+that the card is still its driver's, and that the agent is at its input line (herdr-ui.py). If not, nothing is typed and the card shows why. The line is said again after 2
 minutes, then every 10. What was said when is kept in memory: a restart says it once more, which does no harm.
 
 Usage: answer-collector.py [--once]        --once: one round, then exit
@@ -37,15 +37,20 @@ def not_its_driver(view, term):
             own = own + [rec] if rec.get("kind") == "driver" else []
     except (OSError, ValueError) as exc:
         return f"the dispatch log cannot be read ({exc})"
-    drives = any(card.of_lane(view["scope"], r.get("scope")) and r.get("session") == own[-1].get("session") for r in own)
-    return "" if drives else f"no driver of {view['scope']} is known in terminal {term}"
+    last = own[-1].get("session") if own else None
+    drives = any(r.get("scope") == view["scope"] and r.get("session") == last for r in own)
+    took = any((h["terminal"], h["scope"], h["session"], h["turn"]) == (term, view["scope"], last, view["turn"]) for _, h in card.files("turns"))
+    return "" if drives and took else f"no driver of {view['scope']} is known in terminal {term}"
 
 
 def tell(view):
-    """Type the line. '' or why not."""
+    """Type the line. '' or why not; None when the card has moved on, or the queue is gone: the next round sees what is so then."""
     term = view["owner"].split("/", 1)[1]
     why = not_its_driver(view, term)
     if not why:
+        now = card.get(f"/api/cards/{view['id']}")
+        if not now or any(now[k] != view[k] for k in ("state", "owner", "turn")):
+            return None
         ui = card.load("herdr-ui")
         try:
             ui.for_address(term).nudge(term, f"card {view['id']} was answered")
@@ -90,6 +95,8 @@ def round_(due):
             why = tell(view)
         except Exception as exc:                  # one odd card must not keep the others from being told
             why = f"the collector failed: {type(exc).__name__}: {exc}"[:200].replace("\n", " ")
+        if why is None:
+            continue
         if why:
             seen[0] = now + LOOK
         else:

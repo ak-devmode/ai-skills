@@ -158,6 +158,33 @@ class NotTold(Collect):
             CARD.register("app/8")
         self.blocked(cid, "no driver of app/9")
 
+    def test_the_same_number_of_another_repo(self):  # r1-04
+        cid = self.answered()
+        with self.as_(DRIVER, "another"):
+            CARD.register("second/9")
+        self.blocked(cid, "no driver of app/9")
+
+    def test_a_driver_that_only_registered(self):  # r1-05
+        """It is in the dispatch log for this scope, in a new conversation, but did not take over: the turn is an earlier one's."""
+        cid = self.answered()
+        with self.as_(DRIVER, "another"):
+            CARD.register(self.SCOPE)
+        self.blocked(cid, "no driver of app/9")
+
+    def test_taken_over_elsewhere_since_the_round_began(self):  # r1-05
+        cid = self.answered()
+        real = COLLECTOR.not_its_driver
+
+        def late(view, term):
+            why = real(view, term)
+            s = self.store.scope(self.SCOPE)
+            s["owner"], s["turn"] = "other-box/w1:p1", "ev-" + "0" * 16
+            self.store.cards[cid]["owner"] = s["owner"]
+            return why
+        with mock.patch.object(COLLECTOR, "not_its_driver", late):
+            self.round()
+        self.assertEqual((self.got(), self.results()), ([], []))
+
     def test_nobody_drives_the_scope(self):
         cid = self.raised()
         self.store.alex(cid, option="1")

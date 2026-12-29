@@ -267,6 +267,23 @@ class NotTold(Collect):
         self.round()
         self.assertEqual(self.got(), [self.line(cid)])
 
+    def test_a_report_that_another_run_sends_meanwhile_is_not_made_again(self):  # r3-05
+        cid = self.answered()
+        self.put(DRIVER, screen=PROMPT)
+        handle, tell = self.store.handle, COLLECTOR.tell
+        self.store.handle = lambda path, body: (503, {"error": "unavailable"}) if path.endswith("/delivery") else handle(path, body)
+        self.round()
+        self.due.clear()
+
+        def late(view):
+            self.store.handle = handle
+            self.card("send")
+            return tell(view)
+        with mock.patch.object(COLLECTOR, "tell", late):
+            self.round(60)
+        self.assertEqual(self.store.cards[cid]["delivery"]["result"], "blocked")
+        self.assertEqual(len({b["id"] for b in self.posts("/delivery")}), 1)
+
     def test_an_odd_card_does_not_keep_the_others(self):
         ids = [self.answered(), self.raised()]
         self.store.alex(ids[1], option="1")

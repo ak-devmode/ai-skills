@@ -104,10 +104,11 @@ def round_(due):
         else:
             seen[1] += 1
             seen[0] = now + (FIRST if seen[1] == 1 else THEN)
-        # Said already? What the card shows decides, or a later report that is still on its way there, whoever sends it.
-        last = [i["body"] for _, i in card.files("outbox") if i["path"].endswith("/delivery") and (i["card"], i["body"].get("turn")) == key]
-        if why and why == (last[-1] if last else view["delivery"] or {}).get("why"):
-            continue
+        if why:           # Said already? A report still on its way decides, whoever sends it, else what the card shows now: in this order,
+                          # for it may arrive in between.
+            last = [i["body"] for _, i in card.files("outbox") if i["path"].endswith("/delivery") and (i["card"], i["body"].get("turn")) == key]
+            if why == (last[-1] if last else (card.get(f"/api/cards/{view['id']}") or view)["delivery"] or {}).get("why"):
+                continue
         print(f"{card.utc()} {view['id']} {view['owner']}: {why or 'told'}", flush=True)
         body = {"id": card.new_id("ev-"), "by": view["owner"], "turn": view["turn"], "result": "blocked" if why else "told", **({"why": why} if why else {})}
         card.deliver(card.item(f"/api/cards/{view['id']}/delivery", body, view["scope"], view["id"], view["owner"]))

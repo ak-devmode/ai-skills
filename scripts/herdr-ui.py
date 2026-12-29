@@ -183,7 +183,7 @@ APP_LAG = 1             # the app shows what is in front, and that an agent has 
 HELD_AFTER = 7          # seconds after which a send still running is held by a draft: one that has typed watches 5 s for a turn
 SEND_WAIT = 60          # seconds a person's draft may hold back a text in the app
 QUESTION = re.compile(r"enter to confirm|esc to (exit|cancel)|then enter", re.I)
-READY = re.compile(r"^\s*(?:│\s*)?❯(?!\s*(No|Yes|Exit|\d+\.)\b)", re.M)
+READY = re.compile(r"^\s*(?:│\s*)?❯(?!\s*(?:(?:No|Yes|Exit)\b|\d+\.))", re.M)
 
 
 def wait_ready(screen, seconds=60):
@@ -325,17 +325,36 @@ class Ui:
         if host.lower() != w["host"] or agent not in w["names"] or w["space"] not in (None, space):
             raise Stop(f"reply refused: the card is from {agent} in {space} on {host}, not {' or '.join(w['names'])}"
                        + (f" in {w['space']}" if w["space"] else "") + f" on {w['host']}")
-        why = ""
-        if not w["agent"]:
-            why = "no agent runs there"
-        elif w["state"] not in ("idle", "done", "working"):
-            why = f"its agent is {w['state']}"
-        elif w["agent"] == "claude":
-            seen = self.screen(lane)
-            why = "Claude is asking something" if QUESTION.search(seen) else "" if READY.search(seen) else "Claude's input line is not on its screen"
+        why = self.away(lane, w)
         if why:
             raise Stop(f"reply refused: {lane} is not at its input line ({why}); the answer was not sent")
         self.tell(lane, text)
+
+    def nudge(self, lane, text, stale):
+        """One line for the agent that runs there, only at its input line, also after waiting for a person's draft. Only Claude's is
+        known by its screen: any other agent must have ended its turn. `stale` is answer-collector.py's own question, whose terminal
+        it is: why the line is no longer for it, or ''. Asked at the same moments."""
+        def away():
+            why = stale()
+            if why:
+                return why
+            w = self.who(lane)
+            return self.away(lane, w) or ("its agent is working" if w["agent"] != "claude" and w["state"] == "working" else "")
+        why = away()
+        if why:
+            raise Stop(f"not told: {lane} is not at its input line ({why}); it was not sent")
+        self.tell(lane, text, away)
+
+    def away(self, lane, w):
+        """Why the agent there is not at its input line, or ''."""
+        if not w["agent"]:
+            return "no agent runs there"
+        if w["state"] not in ("idle", "done", "working"):
+            return f"its agent is {w['state']}"
+        if w["agent"] == "claude":
+            seen = self.screen(lane)
+            return "Claude is asking something" if QUESTION.search(seen) else "" if READY.search(seen) else "Claude's input line is not on its screen"
+        return ""
 
 
 class Tui(Ui):
@@ -470,8 +489,8 @@ class Tui(Ui):
     def shut(self, ws):
         run_json(self.h + ["workspace", "close", ws])
 
-    def tell(self, pane, text):
-        """Say it to the agent there; never to a shell. `agent prompt` looks at the process in front again as it types."""
+    def tell(self, pane, text, away=None):
+        """Say it to the agent there; never to a shell. It does not wait for a draft, so `away` is not needed. `agent prompt` looks at the process in front again as it types."""
         if not self.get(pane).get("agent"):
             raise Stop(f"no agent runs in {pane}; nothing was sent")
         try:
@@ -961,15 +980,21 @@ class App(Ui):
         time.sleep(APP_LAG)
         super().empty(lane)
 
-    def tell(self, pane, text):
-        """Say it to the agent there. The app types only while the agent is still idle, or still working, and looks again after
+    def tell(self, pane, text, away=None):
+        """Say it to the agent there. `away` says, during the wait, why it must not go in any more. The app types only while the agent is still idle, or still working, and looks again after
         waiting for a person's draft. It has no such condition for `done`, which Claude is after every turn, and it notices an
         ended agent up to about 0.6 s late: a text that arrives then still reaches the shell. That can only be reported, so look again."""
         g = self.get(pane)
         if not self.agent(g):
             raise Stop(f"no agent runs in {pane}; nothing was sent")
         word = g["status"].get("state")
-        got = self.deliver(g["address"], text, lambda: self.agent(self.get(pane)), *(["--if", word] if word in ("idle", "working") else []))
+
+        def fits():
+            why = away() if away else ""
+            if why:
+                raise Stop(why)
+            return self.agent(self.get(pane))
+        got = self.deliver(g["address"], text, fits, *(["--if", word] if word in ("idle", "working") else []))
         time.sleep(APP_LAG)
         try:
             agent, shell = self.front(pane)
@@ -991,8 +1016,8 @@ class App(Ui):
                 pause = 0.5
                 try:
                     why = "" if fits() else "another program is in front now"
-                except Stop as exc:
-                    why = str(exc)
+                except Exception as exc:         # whatever went wrong: a send nobody watches is not left running
+                    why = str(exc) or type(exc).__name__
                 if not why and time.time() >= end:
                     why = "a person's draft is still there"
                 if why:

@@ -555,6 +555,16 @@ Touches: scripts/resolve-identifiers.py · templates/verify-contracts.md
 - [ ] **Script and CI inputs have no declaration home, so `names-resolve` fails on them in every unit that touches an ops script.** 11.2: `FOLLOW_SLEEP`, `HC_TERMINAL_ID` (ai-skills); `RENDER_ENV_DIR`, `DEPLOY_USER`, `TEST_PKGS`, `SYNC_OUTCOME`, `SWAP_EPOCH` (infra). 11.4: `GO_BIN`, `COVER_OUT`, `COUNT1_PKGS`, `TEST_PKGS`, set by `_reusable-ci.yml` steps. The flags are correct by design: a default doesn't make a name safe, since a misspelt read silently takes the default. Function reads assigned later at top level aren't traced, also on purpose. Fix: give scripts a declaration form the tool accepts, such as a `# env: NAME — purpose` header in the script or a workflow `env:` key naming it. Then declare these names once.
 - [ ] **/verify can't isolate a unit merged to main alongside other scopes.** The judge takes one `base..head` per repo. 11.2 merged through #59 and #63 between scope 12, `pha-handover` and #54, so every range that holds 11.2's work also holds theirs. The judge then failed `p2-no-overbuild` and `p2-scope-deliverables` on #54's footprint follow, and the gate wanted reviews of other PRs' commits. Fix: let a unit's range be the union of its review lineages' ranges from `review-<unit>.jsonl`, not a span on trunk.
 
+## /promote after the 11.3 run and verify (2026-12-29)
+Source: verify 11.3 run 11.3-20261228T032009-48f9 (kalpa-docs verify-evidence/ai-skills/11-ship-skill-engine/verify-11.3-report.md); promote run 20261228-193456-b0d5
+Touches: scripts/ship.py · wellmed-infrastructure .github/workflows · wellmed-hq cd-prod.yml
+Fleet workflow items ride the next real promote of that repo, never a run of their own (value bar).
+- [ ] **HQ prod CD skips on a push to main.** infra #728 runs unit tests on push only for develop or `go_test_cache`; HQ `cd-prod.yml` has `deploy-production: needs: ci`, so the deploy is skipped. Fix: `go_test_cache: true` in HQ cd-prod. Until then an HQ main merge needs `gh workflow run cd-prod.yml --ref main`.
+- [ ] **Nightly back-merge containment differs from the engine's.** `_reusable-nightly-backmerge.yml:165` checks each historical change against the lower tree; `ship.py` `contain` checks the hotfix edit still exists on the higher tip and whether a revert restored the merge base. A reverted hotfix is judged differently by the two.
+- [ ] **No fixture checks a workflow-only payload against the fleet's CD path filters.** 11.3's workflow edits deployed fe and HQ to prod for nothing; a plan line could say which repos a payload will redeploy.
+- [ ] **After-main script gets every moved repo**, not only those that deployed; heal PRs could auto-rerun once on any red; a false "heal would drop hotfix"; no build check of `-X ours` heal results.
+- [ ] **Two weak 11.3 rows.** `promote-workflow-gone` greps a mutable `origin/develop` and `!` turns a git error into a pass; `no-standing-promote-prs` is one open-PR snapshot (record the push SHA, wait for its runs, read reopen events).
+
 ## Heavy work queue (Plan 12.2)
 Source: plans/archive/12-heavy-work-queue/progress.md
 Touches: ai-skills, dev-workbench · scripts/snapshot_lib.py, scripts/heavy.py, scripts/port-driver.py

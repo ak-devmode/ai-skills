@@ -20,7 +20,10 @@ class TestWait(unittest.TestCase):
         self.status = {}    # pane -> herdr status
         self.ls.sh = lambda machine, script: "".join(f"{n}.done\t{b}\n" for n, b in self.done.items())
         self.ls.pane_status = lambda machine, pane: self.status.get(pane, "working")
-        self.ls.time.sleep = lambda s: None
+        # `time` is shared by the whole test process: put sleep back, or later tests' slow servers answer at once
+        sleep = mock.patch.object(self.ls.time, "sleep", lambda s: None)
+        sleep.start()
+        self.addCleanup(sleep.stop)
 
     def tearDown(self):
         self.home.stop()

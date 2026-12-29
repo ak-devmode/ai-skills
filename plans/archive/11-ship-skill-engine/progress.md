@@ -7,12 +7,11 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 <!-- plans-index:begin -->
 | # | Status | Folder | Description | Created by |
 |---|---|---|---|---|
-| 11 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Builds /ship: a deterministic Python engine plus a thin skill that takes a list of scopes and a destination level and promotes exactly those scopes' commits level by level, in producer-to-consumer order, proving every deploy by host image tag. It replaces whole-tip promotion with commit-by-commit picks at every boundary and heals history with a -s ours back-merge, stopping on any hotfix the lower level lacks. Works for any project with a ship.toml (WellMed and PMG at launch), prints one line per step, and retires promote-train.py plus the fleet's auto-promote workflow. | Alex |
-| 11.1 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 1 — engine (init/plan/run/resume), ship.toml + local.toml, progress.md PR block for /scope + /plan, prod gate token, /ship skill; dry runs reviewed by Alex. | Alex |
-| 11.2 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 2 — live proof: backbone lint-timeout fix to main, a multi-tier Kalpa run, one PMG run; then retire promote-train and flip the /ship N/A rule. | Alex |
-| 11.3 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 3 — delete the fleet promote workflow, 13 caller stubs, refactor-pause and the draft-promote CI skip, shipped via /ship. | Alex |
-| 11.4 | 📝 Draft (2026-12-19) | `11-ship-skill-engine/` | Phase 4 — per-package Go test cache in the fleet's shared CI (rolling GOCACHE, saved only on protected-branch pushes), piloted on backbone; runs alongside 11.1, lands before 11.2. | Alex |
-| 11.5 | 📝 Draft (2026-12-28) | `11-ship-skill-engine/` | Phase 5 — /hotfix: land a one-service fix at staging or main, test it once, stamp the same commit back to the lower branches at once, then hand a person the by-hand footprint deploy when a customer needs it now. Starts after 11.2. | Alex |
+| 11 | ✅ Done (2026-12-29) ⚠ verify failed (advisory, 30 checks across 11.1–11.4) — see per-plan rows | `archive/11-ship-skill-engine/` | Builds /ship: a deterministic Python engine plus a thin skill that takes a list of scopes and a destination level and promotes exactly those scopes' commits level by level, in producer-to-consumer order, proving every deploy by host image tag. It replaces whole-tip promotion with commit-by-commit picks at every boundary and heals history with a -s ours back-merge, stopping on any hotfix the lower level lacks. Works for any project with a ship.toml (WellMed and PMG at launch), prints one line per step, and retires promote-train.py plus the fleet's auto-promote workflow. | Alex |
+| 11.1 | ✅ Done (2026-12-29) ⚠ judge: review claude-fallback codex timed out ⚠ verify advisory: 11 blocked — see verdict-gate.py --unit 11.1 | `archive/11-ship-skill-engine/` | Phase 1 — engine (init/plan/run/resume), ship.toml + local.toml, progress.md PR block for /scope + /plan, prod gate token, /ship skill; dry runs reviewed by Alex. | Alex |
+| 11.2 | ✅ Done (2026-12-29) ⚠ judge: review claude-lean mode: lean (flag) ⚠ verify advisory: 8 blocked — see wellmed/kalpa-docs/verify-evidence/ai-skills/11-ship-skill-engine/verify-11.2-report.md | `archive/11-ship-skill-engine/` | Phase 2 — live proof: backbone lint-timeout fix to main, a multi-tier Kalpa run, one PMG run; then retire promote-train and flip the /ship N/A rule. | Alex |
+| 11.3 | ✅ Done (2026-12-29) ⚠ verify advisory: 5 blocked — see wellmed/kalpa-docs/verify-evidence/ai-skills/11-ship-skill-engine/verify-11.3-report.md | `archive/11-ship-skill-engine/` | Phase 3 — delete the fleet promote workflow, 13 caller stubs, refactor-pause and the draft-promote CI skip, shipped via /ship. | Alex |
+| 11.4 | ✅ Done (2026-12-29) ⚠ verify advisory: 6 blocked — see wellmed/kalpa-docs/verify-evidence/ai-skills/11-ship-skill-engine/verify-11.4-report.md | `archive/11-ship-skill-engine/` | Phase 4 — per-package Go test cache in the fleet's shared CI (rolling GOCACHE, saved only on protected-branch pushes), piloted on backbone; runs alongside 11.1, lands before 11.2. | Alex |
 <!-- plans-index:end -->
 
 ## Operating Contract (pinned — survives compaction; re-read on every resume)
@@ -29,11 +28,11 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
    Still ask on: prod merges, org/ruleset changes, anything that changes the end state.
 
 ## Resume Context
-**Scope:** ai-skills/plans/11-ship-skill-engine/scope.md
-**Last action:** (2026-12-27) 11.2 live: /promote ran Kalpa staging and main (179, infra #694/#700); per-level locks (#51), stay-awake + prereq diagnostic (#52) merged; promote-train retired on this branch (#59). Review rounds r5–r9 recorded 30 findings: docs ones fixed or rejected here, the code ones in lanes 11.2-engine, 11.2-merge (ai-skills, MBA) and 11.2-infra (wellmed-infrastructure, homelab2026)
-**Next action:** collect the three lanes, dispose every r5–r9 finding (`review.py dispose`), re-review the fix ranges, `accept`; then /verify 11.2 and 11.4; then 11.3 (retire `_reusable-promote.yml`, its 13 caller stubs, refactor-pause and the draft-promote CI skip; nightly-backmerge respects the /promote lock)
-**Open blockers:** none from Alex beyond the PR merges (#59, dev-workbench #10)
-**Key files changed:** scripts/ship.py, scripts/ship_lib.py, scripts/app_lib.py, scripts/driver-merge.py, scripts/ship-handoff.py, promote/SKILL.md; kalpa-docs/ship.toml, pmg-docs/ship.toml; wellmed-infrastructure operations/production-deploy.sh, .github/workflows/_reusable-ci*.yml
+**Scope:** ai-skills/plans/archive/11-ship-skill-engine/scope.md
+**Last action:** (2026-12-29) closed out. 11.1–11.4 done and verified (advisory, accepted at the run cap / run 1 per Alex). 11.3 promote run 20261228-193456-b0d5 DONE. 11.5 split to scope 14. Ran without a closeout ledger beyond reconstructed bases, so §3/§4/§10 ledger steps were skipped. 11.1's verdict of record is `artifacts/verify-11.1.jsonl` (run 3 final, Alex 78 A), written before the evidence home was declared, so the gate reads no 11.1 verdict in the evidence home; not re-run.
+**Next action:** none here. Residuals: plans/TO-DO.md (§ "/promote after the 11.3 run and verify", "/promote engine — deferred at 11.2 review round 3", "names-resolve flags script inputs"); failed verify checks in the private TO-DO (kalpa-docs verify-evidence/ai-skills/TO-DO.md).
+**Open blockers:** none. Closeout test run (2026-12-29, heavy 321b765a): 1417 tests, 2 failures, neither in scope 11 code — `test_packet.py` "Blocked" assertion (scope 13.2 card work landed today, 25b95a6) and `test_verdict_gate_limits` peak memory 162 MB vs a 150 MB ceiling on homelab.
+**Key files changed:** scripts/ship.py, scripts/ship_lib.py, scripts/app_lib.py, scripts/driver-merge.py, scripts/ship-handoff.py, promote/SKILL.md; kalpa-docs/ship.toml, pmg-docs/ship.toml; wellmed-infrastructure workflows
 
 ---
 
@@ -91,6 +90,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 - (2026-12-23) Alex: per-level locks — "if one scope is finishing up a merge to main why would another on the same repo not be able to merge in to dev?" Lane 11.2-locks: one lock per (repo, level), held only while writing it; a busy level queues (`wait` line, ship.toml `lock_wait_minutes`, default 180) instead of STOP. ai-skills #51.
 - (2026-12-24) ai-skills #52: run/resume hold `caffeinate -is -w <pid>` on macOS (subprocess timeouts use a clock that stops in sleep); a partial landing whose files an unlisted develop PR touched first names that PR ("needs #123 … add its scope"; satu-sehat #124 needed scope 246); the prerequisite lookup no longer passes a pathspec to `git log --first-parent`, which hid PR merges TREESAME to their feature side. The 247 session fixed false partial landings from shared lockfile lines and files the target lacks (4531d75).
 - (2026-12-26) Task 2.4 cleanup: promote-train retired; /scope makes /promote YES for a deployable scope and drops the /ship-always-N/A rule; /concurrency §8 and README name /promote; global CLAUDE.md lines (dev-workbench #10); the waterfall memory points at /promote. 250 and 246 are being trialled by Alex in another pane.
+- (2026-12-29) 11.3 promote run 20261228-193456-b0d5 DONE 16:15 (main proven on every repo, Padma follow-up ran). 11.5 /hotfix split to its own scope 14 (14.1) so scope 11 can close with the engine proven (Alex). ai-skills #77: prod yes asked first and kept in the journal across resumes, desktop notification on STOP/DONE, update waits keyed by head SHA.
 
 ---
 
@@ -118,18 +118,18 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 
 | # | Plan File | Phase | Status | Notes |
 |---|-----------|-------|--------|-------|
-| 11.1 | 11.1-ship-skill-engine-PLAN.md | Phase 1 — Engine, config, skill | Draft | |
-| 11.2 | 11.2-ship-skill-engine-PLAN.md | Phase 2 — Live proof | Draft | |
-| 11.3 | 11.3-ship-skill-engine-PLAN.md | Phase 3 — Retire fleet promote workflow | Draft | |
-| 11.4 | 11.4-ship-skill-engine-PLAN.md | Phase 4 — Per-package Go test cache | Draft | alongside 11.1; before 11.2 |
-| 11.5 | 11.5-ship-skill-engine-PLAN.md | Phase 5 — Hotfix skill | Draft | added 2026-12-28 (Alex); after 11.2 |
+| 11.1 | 11.1-ship-skill-engine-PLAN.md | Phase 1 — Engine, config, skill | ✅ Done (2026-12-29) | |
+| 11.2 | 11.2-ship-skill-engine-PLAN.md | Phase 2 — Live proof | ✅ Done (2026-12-29) | |
+| 11.3 | 11.3-ship-skill-engine-PLAN.md | Phase 3 — Retire fleet promote workflow | ✅ Done (2026-12-29) | |
+| 11.4 | 11.4-ship-skill-engine-PLAN.md | Phase 4 — Per-package Go test cache | ✅ Done (2026-12-29) | alongside 11.1; before 11.2 |
+| 11.5 | moved | Phase 5 — Hotfix skill | Moved | split to scope 14 as 14.1 (2026-12-29, Alex) |
 
 ---
 
 ## Artifacts
 - verify 11.2 run 11.2-20261228T031948-0bb1 (codex judge, full mode): ADVISORY, would block (8). Stopped at run 1 and accepted (Alex, 2026-12-28: "i take your recommendations"). No range isolates 11.2: it merged to main alongside scope 12 and #54, so `p2-no-overbuild` and `p2-scope-deliverables` judged other PRs. names-resolve flags script knobs (TO-DO). `p2-rejections-justified` and `up-to-date-rule` are inconclusive on evidence the judge can't reach. Report: wellmed/kalpa-docs/verify-evidence/ai-skills/11-ship-skill-engine/verify-11.2-report.md (private home); summary: artifacts/verify-11.2-summary.jsonl.
 - verify 11.4 run 11.4-20261228T032020-8ed4 (codex judge): ADVISORY, would block (6). `go-cache-push-only-save` and `p4-no-overbuild` pass. `go-cache-warm-hit` and `p4-scope-deliverables` are inconclusive with no CI-log proof of cache hits per level (open evidence item). The 3 SHA-outside-range blocks come from the local infra checkout sitting on another session's branch. Report: same private home, verify-11.4-report.md.
-- verify 11.3: runner rows pass (run 11.3-20261228T032009-48f9); the judge waits for the 11.3 promote run, since `no-standing-promote-prs` needs it finished.
+- verify 11.3 run 11.3-20261228T032009-48f9 (codex judge, full mode): ADVISORY, would block (5). Accepted at run 1 like 11.2/11.4 (Alex standing "i take your recommendations"). Real finding: nightly back-merge containment differs from the engine's on a reverted hotfix (TO-DO, rides the next real infra promote). The 11.3 rollout took two runs, not one, and redeployed fe and HQ to prod (TO-DO). Stale testing-architecture 5.2.5 fixed (kalpa-docs fca73e64). 3 SHA-outside-range blocks: the local infra checkout sits on another session's branch. no-standing-promote-prs passes on a 09:00Z snapshot. Report: same private home, verify-11.3-report.md.
 - artifacts/review-11.1-r1.md — 11.1 codex review round 1
 - artifacts/review-11.1-r2.md — 11.1 codex review round 2 (b59c595..acbf067): DO NOT SHIP, 6 blocking, 8 [CASCADE] — loop stopped for reframe
 - artifacts/review-11.1-r3.md — 11.1 codex review round 3 (b59c595..0c132c0): DO NOT SHIP at the round cap, 6 blocking + 3 should-fix; [CONVERGENCE] ship.py + ship_lib.py; reframe (review-only promotion identity, drop --admin) accepted by the judge but overturns D40, so it's Alex's call

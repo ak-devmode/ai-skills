@@ -34,9 +34,11 @@ owner: driver-merge has the same App approve the judged head, updates the branch
 moved, re-waits the required checks and merges without `--admin`. Only an owner without the App
 (ak-devmode personal repos) keeps driver-merge's narrow `--admin` case.
 
-Prod is gated in the engine, not here: a `--to main` run asks for `yes` on its own TTY ONCE, as
-its first act, bound to the plan's intent hash (scopes, PRs, repos, migrations), and re-checks
-that hash before every main merge. Everything after the `yes` — staging, main, the deploy proofs,
+Prod is gated in the engine, not here: a `--to main` run asks for `yes` on its own TTY ONCE,
+straight after it prints the plan and before any other read, bound to the plan's intent hash
+(scopes, PRs, repos, migrations), and re-checks that hash before every main merge. The `yes` is
+kept in the run's journal, so a resume of the same intent never asks again; a changed intent
+does (Alex, 2026-12-29). Never write a `prod-confirm` journal line yourself. Everything after the `yes` — staging, main, the deploy proofs,
 the `[after.main]` script — runs unattended (Alex, 2026-12-25: a run that waits for him halfway
 is a run that did not happen). The run to main is Alex's to launch (§3.3, Alex 72): this skill
 hands him the one `run … --to main` line and never runs it, resumes it or types into its pane
@@ -203,7 +205,11 @@ first thing a `--to main` run prints; if Alex has not answered it, say so, then 
 
 3.5 Resume is the same command shape: `ship.py resume <run>` in the same pane; a run the app opened (§3.2) has ended with its terminal, so
 start the resume in a new lane and keep the old one to read. The engine
-re-observes the world, so a resume after a crash or a STOP never repeats a done action. A `--to main` run is resumed the same way it was launched: hand Alex the `resume` line.
+re-observes the world, so a resume after a crash or a STOP never repeats a done action. A `--to main` run whose every main merge is proven and whose STOP is in the heal (staging or
+develop) is yours to resume: fix it per §4 and run the `resume` in the run's pane (Alex,
+2026-12-29). A main CD failure, a STOP before a main merge, or an `[after.main]` failure is
+his: hand him the `resume` line. Watch every run from the `yes` on (a background wait on
+`DONE|STOP`), and relay a STOP the moment it lands; the engine also raises a macOS notification.
 
 3.5.1 **After main.** `[after.main] script` in ship.toml runs once every main deploy is proven, given
 the repos the run moved (Kalpa: `scripts/footprint-follow.sh` puts the same services on the Padma

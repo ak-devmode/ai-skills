@@ -8,9 +8,9 @@ Approach: started at login (scripts/login/), it loops every 5 seconds over three
   3. for each, one line typed to that terminal: `card <id> was answered`. Never the question or the
      answer: the agent gets the words from `card.py read`.
 Before typing, and again while a person's draft holds the line back, it makes sure whose terminal it is
-(dispatch log, and the take-over kept in turns/), that the card is still its driver's, and that the agent is
-at its input line (herdr-ui.py). If not,
-nothing is typed and the card shows why. The line is said again after 2 minutes, then every 10.
+(dispatch log, and the take-over kept in turns/), that the card is still its driver's, and that the agent
+is at its input line (herdr-ui.py). If not, nothing is typed and the card shows why. The line is said again
+after 2 minutes, then every 10.
 What was said when is kept in memory: a restart says it once more, which does no harm.
 
 Usage: answer-collector.py [--once]        --once: one round, then exit

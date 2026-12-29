@@ -450,7 +450,12 @@ def save_waits(scope):
 # ---------- commands -----------------------------------------------------------------------
 
 def text(value):
-    return sys.stdin.read().strip() if value == "-" else value
+    return his(value).strip() if value == "-" else value
+
+
+def his(value):
+    """Alex's words: from stdin, too, as they are."""
+    return sys.stdin.read() if value == "-" else value
 
 
 def fill(card):
@@ -606,7 +611,7 @@ def cmd_decide(a):
             raise Refuse("say what was decided")
         body = {"decision": text(a.decision), "turn": turn_for(view, a.id, scope)}
         if a.words is not None:
-            body["words"] = text(a.words)
+            body["words"] = his(a.words)
     told(post("decide", f"/api/cards/{a.id}/decide", scope, a.id, **body), f"DECIDED {a.id}")
     save_waits(scope)
     return 0
@@ -614,7 +619,7 @@ def cmd_decide(a):
 
 def cmd_said(a):
     view, scope = find(a.id, a.scope)
-    return told(post("said", f"/api/cards/{a.id}/said", scope, a.id, turn=turn_for(view, a.id, scope), words=text(a.words)),
+    return told(post("said", f"/api/cards/{a.id}/said", scope, a.id, turn=turn_for(view, a.id, scope), words=his(a.words)),
                 f"His words are on card {a.id}. It is not decided: he confirms them there")
 
 

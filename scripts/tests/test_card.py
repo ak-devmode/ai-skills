@@ -15,6 +15,7 @@ import re
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -243,6 +244,19 @@ class Life(CardBase):
         cid = self.raised(at=LANE)
         self.card("decide", cid, "Hidden", "--words", "hide them", at=LANE)         # the lane that asked may, too
         self.assertEqual((self.stands(cid), self.store.cards[cid]["answer"]["words"]), ("decided", "hide them"))
+
+    def test_his_words_from_stdin_stay_as_they_are(self):  # r2-09
+        self.owned()
+        words = "  - hide them\n      - all\n"
+        for door, args in (("two-way", ("decide", "Hidden", "--words", "-")), ("one-way", ("said", "-"))):
+            with mock.patch.object(sys, "stdin", io.StringIO(words)):
+                self.card(args[0], self.raised(door=door), *args[1:])
+            self.assertEqual(self.posts("/" + args[0])[-1]["words"], words)
+        with mock.patch.object(sys, "stdin", io.StringIO(" Hidden\n")):
+            cid = self.raised()
+            self.store.alex(cid, option="2")
+            self.card("decide", cid, "-")
+        self.assertEqual(self.store.cards[cid]["decision"], "Hidden")
 
     def test_no_longer_needed_and_an_alarm_that_is_over(self):
         self.owned()

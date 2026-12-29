@@ -69,8 +69,12 @@ def unshown(machine):
 
 
 def round_(due):
-    """One round. `due`: {(card, turn): [next time, times told, why it was last blocked]}. False when the queue does not answer."""
-    card.deliver()
+    """One round. `due`: {(card, turn): [next time, times told, why it was last blocked, the id of that report]}. False when the
+    queue does not answer."""
+    sent = card.deliver()
+    for seen in due.values():
+        if sent.get(seen[3], ("",))[0] == "refused":
+            seen[2] = None                        # the card does not show it, so it is said again
     machine, now = card.load("herdr-ui").this_machine(), time.time()
     got = card.get("/api/cards", machine=machine, unread=1)
     if got is None:
@@ -79,7 +83,7 @@ def round_(due):
     for key in set(due) - set(waiting):
         del due[key]
     for key, view in waiting.items():
-        seen = due.setdefault(key, [0, 0, (view["delivery"] or {}).get("why")])
+        seen = due.setdefault(key, [0, 0, (view["delivery"] or {}).get("why"), None])
         if now < seen[0]:
             continue
         try:
@@ -96,7 +100,10 @@ def round_(due):
         seen[2] = why or None
         print(f"{card.utc()} {view['id']} {view['owner']}: {why or 'told'}", flush=True)
         body = {"id": card.new_id("ev-"), "by": view["owner"], "turn": view["turn"], "result": "blocked" if why else "told", **({"why": why} if why else {})}
-        card.deliver(card.item(f"/api/cards/{view['id']}/delivery", body, view["scope"], view["id"], view["owner"]))
+        seen[3] = body["id"]
+        sent = card.deliver(card.item(f"/api/cards/{view['id']}/delivery", body, view["scope"], view["id"], view["owner"]))
+        if sent.get(body["id"], ("",))[0] == "refused":
+            seen[2] = None
     return True
 
 

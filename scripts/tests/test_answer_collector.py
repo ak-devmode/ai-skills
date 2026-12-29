@@ -167,6 +167,23 @@ class NotTold(Collect):
         self.round(5)
         self.assertEqual((self.got(), self.got(LANE)), ([], [self.line(cid)]))
 
+    def test_a_refused_report_is_made_again(self):  # r1-19
+        """Refused at once, or later out of the outbox, where it goes to refused/ like any other write."""
+        cid = self.answered()
+        self.put(DRIVER, screen=PROMPT)
+        real = self.store.handle
+        no = lambda status, error: lambda path, body: (status, {"error": error, "why": "x"}) if path.endswith("/delivery") else real(path, body)
+        for answers, kept in (([(400, "invalid")], 0), ([(503, "unavailable"), (400, "invalid")], 1)):
+            self.due.clear()
+            for a in answers:
+                self.store.handle = no(*a)
+                self.round(5 if a[0] == 400 else 60)
+            self.assertEqual((len(self.box()), len(self.box("refused"))), (0, kept))
+            self.assertIsNone(self.store.cards[cid]["delivery"])
+        self.store.handle = real
+        self.round(60)
+        self.assertEqual(self.store.cards[cid]["delivery"]["result"], "blocked")
+
     def test_an_odd_card_does_not_keep_the_others(self):
         ids = [self.answered(), self.raised()]
         self.store.alex(ids[1], option="1")

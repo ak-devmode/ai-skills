@@ -257,7 +257,7 @@ def item(path, body, scope, card, by):
 def deliver(own=None):
     """Send the outbox, oldest first, `own` (just written) included: {id: (ok|refused|queued, reply)}. What is missing there was
     not tried: it waits behind another.
-    A refused write goes to refused/, except `own`: its command says so at once. So does the collector for a delivery report.
+    A refused write goes to refused/, except `own`: its command says so at once, and the collector reports anew.
     A raise whose ruling no longer counts goes again without it, as a new card: `own` finds its id in the reply, for any other
     the old one is in refused/ and names it."""
     out, scopes, cards = {}, set(), set()
@@ -306,7 +306,7 @@ def deliver(own=None):
             name = os.path.basename(path)
             if how == "ok" and it["path"].endswith("/read"):
                 os.replace(path, os.path.join(folder("unshown"), name))
-            elif how == "ok" or own and first == own["body"]["id"] or it["path"].endswith("/delivery"):
+            elif how == "ok" or own and first == own["body"]["id"]:
                 os.unlink(path)
             else:
                 refuse(path, it, reply)

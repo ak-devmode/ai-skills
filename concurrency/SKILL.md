@@ -505,7 +505,7 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
 - **Teardown is triggered by moving on, not by a separate ask** (`herdr` §3, Alex
   2026-10-05). Lane, review and fix panes stay open after their markers. When Alex accepts
   the phase's verification or review, approves the merge, or closes the wave or scope, the
-  driver closes those lanes from its own pane (`herdr-ui.py close <lane>`, `herdr` §5) and runs (or, if auto mode refuses, hands
+  driver closes those lanes from its own pane (`herdr-ui.py close <lane>`, after the last one `close-tabs`: `herdr` §5) and runs (or, if auto mode refuses, hands
   over in that same reply) the teardown script below. Live and unmerged lanes stay.
 - **Wave teardown = one script for Alex**, from `templates/teardown.sh.template` (`/closeout`
   §13.6a): slot releases and fallback worktrees, merged lane branches (local + origin), lane

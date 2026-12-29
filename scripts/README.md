@@ -24,7 +24,7 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `repo-graph-check.py` | a four-way SHA/branch classification written as steps | /plan §5.6.1 |
 | `ledger-init.sh` | "copy the template, append a phase header" prose; `--repo` records the unit's base SHA for the gate | /plan §5.13 |
 | `dispatch-log.py` | hand-written JSONL lines | /concurrency §6, §7.1 |
-| `herdr-ui.py` | the only script that runs Herdr, in the app or the terminal version, picked from the environment. `reply` is refused unless that agent is at its input line; `close` and `name` need the terminal's own id. Known gap: in the app a text can reach a shell when the agent ends just before the typing; that is always reported | `port-driver.py`, `herdr-pane.sh`, `herdr-slot.py`, `lane-signal.py`, `placement.py`, `ship-handoff.py` |
+| `herdr-ui.py` | the only script that runs Herdr, in the app or the terminal version, picked from the environment. `reply` is refused unless that agent is at its input line; `close` and `name` need the terminal's own id. In the app it keeps the lanes grid itself: empty places are notices, and `close-tabs` closes the tabs without a lane. Known gap: in the app a text can reach a shell when the agent ends just before the typing; that is always reported | `port-driver.py`, `herdr-pane.sh`, `herdr-slot.py`, `lane-signal.py`, `placement.py`, `ship-handoff.py` |
 | `herdr-slot.py` | the terminal version's 3x2 lanes grid, behind `herdr-ui.py start` and `close`; and the limit on working agents for both Herdrs | herdr §5, /concurrency §6 |
 | `port-driver.py` | move a Claude driver, its lanes and their unsaved work to another machine and back: `plan`, `stop-lanes`, `go`; both Herdrs; never copies project memory or secret-looking files | /port-to-homelab |
 | `heavy.py` | big tests and builds piling up on the laptop, and lanes starting their own Postgres — runs a command on another machine with the folder's exact files: one queue per machine, a memory limit per job, own database and broker, reattach; exit 75 with a last line "THE QUEUE FAILED" = no test result. Private config in dev-workbench, none = run here | /plan §6.3.1, /concurrency, /review, herdr |
@@ -233,7 +233,7 @@ by `test_entrypoint.py`'s compile check.
       --pane is required; machine defaults to this host. Who is a driver, and when a pane stops being a lane's,
       is /plan §5.8.2. `--status driver` refuses (exit 3) a pane a lane has, no session id, and an
       unreadable log. The driver writes a lane's record BEFORE launching it.
-    herdr-ui.py [--ui app|tui] [--machine HOST] start NAME [--cwd --scope --workspace --over] -- CMD  |  name | read | send | reply | wait | list | close  |  terminal ARGS  |  selftest
+    herdr-ui.py [--ui app|tui] [--machine HOST] start NAME [--cwd --scope --workspace --over] -- CMD  |  name | read | send | reply | wait [--output TEXT | --regex PATTERN] | list | close [--force]  |  close-tabs [--scope --workspace]  |  terminal ARGS  |  selftest
         exit 3: the environment names neither Herdr, or both · 4 start: past 8 working agents on the MBA (--over)
     herdr-slot.py claim [--scope --name --cwd --workspace --machine --over]  |  helper  |  free <pane> [--force]  |  status
     heavy.py [--db VERSION] [--mq] [--bring PATH]... [--history] [--timeout MIN] [--here] -- COMMAND  |  status  |  result <id> [--json]  |  cancel <id>

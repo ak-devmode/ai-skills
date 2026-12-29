@@ -667,7 +667,7 @@ don't move files.
 version, /closeout follows automatically. The point of factoring archive logic
 into /plan §11 is exactly to avoid two skills having drifting implementations.
 
-13.6 **herdr worktree teardown (when the scope had one).** If this scope's work
+13.6 **herdr worktree teardown (when the scope had one).** In the app, close the scope's empty lanes tabs: `~/Projects/ai-skills/scripts/herdr-ui.py close-tabs --scope <N>`. If this scope's work
 ran in a herdr worktree-workspace (`/plan` §5.8.1, terminal version only), tear it down once
 the branch has merged and the scope is archived, so nothing dangles:
 - `herdr worktree remove --workspace <id>` (find it via `herdr workspace list`);

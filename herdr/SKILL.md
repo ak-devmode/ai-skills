@@ -166,10 +166,12 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
   ```
   ~/Projects/ai-skills/scripts/herdr-ui.py [--machine HOST] start "<task>" --scope <scope> --cwd <checkout> -- <command>
   ```
-  It takes the next empty place, else refills a hole, else opens a new tab of six, and prints the
-  lane's address. Before the command runs, the shell is in `--cwd` and the dispatch log of the lane's
+  It takes the next empty place, else puts a broken grid right, else opens a new tab of six, and prints the
+  lane's address. Before the command runs, it is in `--cwd` and the dispatch log of the lane's
   own machine says it is a lane's, so nothing there can register as a driver. A start that fails
-  prints no address: read its reason before trying again. Variables go behind `env`:
+  prints no address: read its reason before trying again. In the app an empty place is a notice, not a
+  shell: nothing can be typed or started in it. A lanes tab resized by hand is left alone; the next lane
+  opens another one. Variables go behind `env`:
   `-- env CLAUDE_CODE_DISABLE_1M_CONTEXT=1 claude-int --model opus … "<prompt>"`. Never run
   `herdr pane split`, `tab create` or `workspace create` for an agent.
 - **On another machine** it refuses while the ai-skills clone there is behind origin/main, and prints
@@ -178,8 +180,10 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
   here: that lane has no place in the grid and nests under its driver in the sidebar.
 - **Finished: `herdr-ui.py close <lane>`, never `herdr pane close`** or closing it by hand. It ends the
   idle agent, releases the terminal (only this does; a `done` record leaves it a lane's) and keeps
-  the place, so its neighbours do not grow into the hole. The app closes a tab with its last lane; in the
-  terminal version close the tab once every slot is free.
+  the place, so its neighbours do not grow into the hole. Without `--force` it refuses anything but an idle
+  agent, an idle shell or a program that has ended. No tab closes by itself: at the end of the run
+  `herdr-ui.py close-tabs --scope <scope>` closes the app's lanes tabs without a lane; in the terminal
+  version close the tab once every slot is free.
 - **How many (Alex, 2026-12-24):** 4-6 working agents on the MBA is normal, across all
   workspaces and both Herdrs. 7-8 is a stopgap and prints a warning. Past 8 `start` exits 4: ask Alex,
   then pass `--over`, or place the lane on homelab2026, which has no limit here. A lane opening its own

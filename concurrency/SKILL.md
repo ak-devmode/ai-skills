@@ -389,6 +389,7 @@ A lane's question to Alex is a packet, not prose in a pane. `scripts/README.md` 
      `python3 -c 'import os,subprocess,sys; subprocess.run([os.path.expanduser("~/Projects/ai-skills/scripts/herdr-ui.py"),"reply",sys.argv[1],open(sys.argv[2]).read()],check=True)' <lane> <file>`
      (a box pane: `"--machine","<host>",` before `"reply"`). It refuses when the tag names another
      terminal or the agent is not at its input line. `reply <lane> "<reply>"` is not the form.
+     In the terminal version then check that it was submitted, as in §7.2 (+ `enter` if it still sits in the input box).
 
   The lane runs `check-reply` itself the same way (`/plan` §6.9 step 5), acts on the
   answer, runs `packet.py close <id>`, and resumes.

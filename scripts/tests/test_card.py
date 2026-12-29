@@ -703,9 +703,11 @@ class Read(CardBase):
         cid = self.answered()
         self.store.lose = 1
         self.assertNotIn("Hide them", self.card("read", cid, rc=1))
-        self.assertIn("Hide them", self.card("read", cid))
-        self.assertNotIn("ALREADY READ", self.card("read", cid).split("Alex answered")[1])
+        again = self.card("read", cid)
+        self.assertIn("Hide them", again)
+        self.assertNotIn("ALREADY READ", again)
         self.assertEqual(self.box() + self.box("unshown"), [])
+        self.assertIn("ALREADY READ", self.card("read", cid))          # on purpose, a second time
 
     def test_a_read_sent_by_the_collector_is_not_lost(self):
         cid = self.answered()

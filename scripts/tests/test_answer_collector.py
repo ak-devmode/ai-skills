@@ -185,6 +185,16 @@ class NotTold(Collect):
             self.round()
         self.assertEqual((self.got(), self.results()), ([], []))
 
+    def test_read_since_the_round_began(self):  # r2-10
+        cid, real = self.answered(), COLLECTOR.not_its_driver
+
+        def late(view, term):
+            self.card("read", cid)
+            return real(view, term)
+        with mock.patch.object(COLLECTOR, "not_its_driver", late):
+            self.round()
+        self.assertEqual((self.got(), self.results(), self.store.cards[cid]["delivery"]["result"]), ([], [], "read"))
+
     def test_the_card_moves_on_while_a_draft_holds_the_line(self):  # r2-02
         """The adapter asks again during the wait (test_herdr_ui.py); here, what the collector answers it then."""
         real, typed, moved = COLLECTOR.card.load, [], []

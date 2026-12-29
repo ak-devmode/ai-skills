@@ -53,7 +53,8 @@ def tell(view):
     def stale():
         why = not_its_driver(view, term)
         now = card.get(f"/api/cards/{view['id']}")
-        if not now or any(now[k] != view[k] for k in ("state", "owner", "turn")):
+        read = lambda v: (v["delivery"] or {}).get("result") == "read"          # one from unshown() was read before this round
+        if not now or any(now[k] != view[k] for k in ("state", "owner", "turn")) or read(now) and not read(view):
             moved.append(now)
             return "the card has moved on"
         return why

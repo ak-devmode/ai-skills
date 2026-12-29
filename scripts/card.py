@@ -42,6 +42,7 @@ import re
 import secrets
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 
@@ -187,7 +188,17 @@ def drop(path):
 # ---------- the queue ----------------------------------------------------------------------
 
 def call(method, path, body=None, timeout=TIMEOUT):
-    """(status, reply). Status 0: no usable reply, so whether it arrived is unknown. A redirect is not followed."""
+    """(status, reply). Status 0: no usable reply, so whether it arrived is unknown. `timeout` is for all of it: a socket's own
+    starts again at every byte, and the outbox is locked meanwhile."""
+    box = [(0, {"why": f"no whole reply within {timeout:g} seconds"})]
+    t = threading.Thread(target=lambda: box.append(ask(method, path, body, timeout)), daemon=True)
+    t.start()
+    t.join(timeout)
+    return box[-1]
+
+
+def ask(method, path, body, timeout):
+    """One request, as `call` wants it. A redirect is not followed."""
     try:
         url = urllib.parse.urlsplit(queue_url())
         if not url.hostname:

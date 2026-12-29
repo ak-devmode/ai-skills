@@ -12,8 +12,10 @@ import io
 import json
 import os
 import re
+import socket
 import subprocess
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -591,6 +593,23 @@ class Outbox(CardBase):
         self.store.handle = lambda path, body: (302, {}) if body else real(path, body)
         self.raised()
         self.assertEqual(len(self.box()), 1)
+
+    def test_a_reply_that_drips_does_not_hold_the_outbox(self):  # r1-17
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            def drip():
+                with contextlib.suppress(OSError):
+                    s = server.accept()[0]
+                    s.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\n")
+                    for _ in range(40):
+                        s.sendall(b" ")
+                        time.sleep(0.1)
+                    s.close()
+            threading.Thread(target=drip, daemon=True).start()
+            self.env["DECISION_QUEUE_URL"] = f"http://127.0.0.1:{server.getsockname()[1]}"
+            t0 = time.time()
+            with self.as_(DRIVER):
+                self.assertEqual(CARD.call("GET", "/api/cards", timeout=0.5)[0], 0)
+            self.assertLess(time.time() - t0, 2)
 
     def test_an_address_that_cannot_be_used(self):  # r1-18
         self.env["DECISION_QUEUE_URL"] = "http://localhost:bad"

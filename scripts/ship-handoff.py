@@ -215,11 +215,14 @@ def herdr_ui():
 
 
 def pane_state(pane):
-    """`gone`, `stopped` (the watch ended: /ship prints a `Stopped watching` line) or `live`."""
-    ui = herdr_ui().for_address(pane, run=sh)
-    if not ui.exists(pane):
-        return "gone"
-    if ui.kind == "app" and ui.ended(pane):
+    """`gone`, `stopped` (the watch ended: /ship prints a `Stopped watching` line), `live`, or `unknown` after a failed look."""
+    mod = herdr_ui()
+    ui = mod.for_address(pane, run=sh)
+    try:
+        got = ui.get(pane)
+    except mod.Stop as exc:
+        return "gone" if "not_found" in str(exc) else "unknown"
+    if ui.kind == "app" and got.get("state") != "live":      # the app keeps a terminal whose program has ended
         return "stopped"
     _, out, _ = ui.look(pane, "--lines", "200") if ui.kind == "tui" else ui.look(pane, 200)
     return "stopped" if re.search(r"^\W*Stopped watching", out, re.M) else "live"
@@ -232,7 +235,7 @@ def cmd_wait(a):
         route, why = driver_check(a)
         if route == "ship":
             state = pane_state(a.pane)
-            if state != "live":
+            if state in ("gone", "stopped"):
                 route, why = "gave-up", f"/ship's watch is {state} and the PR still needs it: {why}"
         same = same + 1 if route == last else 1
         last = route

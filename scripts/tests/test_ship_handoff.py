@@ -271,6 +271,7 @@ class WaitTest(Base):
                 ("watch ended, still red", ["ship", "ship"], "stopped", 1, "gave-up"),
                 ("pane closed, still red", ["ship", "ship"], "gone", 1, "gave-up"),
                 ("never ends", ["ship"] * 50, "live", 1, "timeout"),
+                ("a watch that cannot be looked at", ["ship", "ship", "merge", "merge"], "unknown", 0, "merge"),
                 ("check unreadable", [None] * 50, "live", 1, "timeout")):
             with self.subTest(name):
                 rc, out = self.wait(routes, state)
@@ -297,10 +298,15 @@ class WaitTest(Base):
                            ("boom", (None, "boom"))):
             with mock.patch.object(sho, "sh", lambda *b, **k: (1, text, "")):
                 self.assertEqual(sho.driver_check(a), want)
-        for rc, text, want in ((1, "", "gone"), (0, "● Stopped watching #7: error\n", "stopped"), (0, "watching\n", "live"),
-                               (0, "it says when it has Stopped watching\n", "live")):
-            with mock.patch.object(sho, "sh", lambda *b, **k: (rc, text, "")):
+        pane = json.dumps({"result": {"pane": {"pane_id": "p"}}})
+        for look, text, want in ((( 1, "", '{"error":{"code":"pane_not_found"}}'), "", "gone"), ((127, "", "timed out"), "", "unknown"), ((0, "{}", ""), "", "unknown"),
+                                 ((0, pane, ""), "● Stopped watching #7: error\n", "stopped"), ((0, pane, ""), "watching\n", "live"),
+                                 ((0, pane, ""), "it says when it has Stopped watching\n", "live")):
+            with mock.patch.object(sho, "sh", lambda cmd, **k: look if "get" in cmd else (0, text, "")):
                 self.assertEqual(sho.pane_state("p"), want)
+        for look, want in (((3, "", '{"error":{"kind":"not_found"}}'), "gone"), ((127, "", "timed out"), "unknown"), ((0, "[]", ""), "unknown")):
+            with mock.patch.object(sho, "sh", lambda cmd, **k: look):
+                self.assertEqual(sho.pane_state("t5"), want)
         for state, want in (("finished", "stopped"), ("live", "live")):      # the app keeps a terminal whose program has crashed
             got = lambda cmd, **k: (0, json.dumps({"address": "t5", "state": state}) if cmd[1] == "get" else "watching\n", "")
             with mock.patch.object(sho, "sh", got):

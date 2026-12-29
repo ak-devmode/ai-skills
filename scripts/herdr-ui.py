@@ -392,9 +392,6 @@ class Tui(Ui):
         except (ValueError, KeyError):
             return "unreachable"
 
-    def exists(self, lane):
-        return self.run(self.h + ["pane", "get", lane])[0] == 0
-
     def type(self, pane, line):
         """Type a shell line into the pane: (exit code, stdout, stderr)."""
         return self.run(self.h + ["pane", "run", pane, line])
@@ -695,15 +692,6 @@ class App(Ui):
             return self.state(g) if self.same(g["address"], self.at(lane)) else "unreachable"
         except (ValueError, KeyError):
             return "unreachable"
-
-    def exists(self, lane):
-        return self.status(lane) != "unreachable"
-
-    def ended(self, lane):
-        """Whether its program is known to have ended. The app keeps such a terminal to be read; a failed look says nothing."""
-        with contextlib.suppress(Stop):
-            return self.get(lane)["state"] != "live"
-        return False
 
     def list(self):
         rows = run_json(["hc", "ls", "--json"])["terminals"]

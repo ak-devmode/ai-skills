@@ -821,7 +821,9 @@ class App(Ui):
             if f.get("argv") and self.GATE not in f["argv"] and f.get("name") not in ("stty", "env"):       # env only makes way for the command
                 return ""
             if time.time() >= end:
-                return "the gate still has it"
+                if self.GATE in (f.get("argv") or []):
+                    return "the gate still has it"
+                raise Stop(f"what runs in it is not known ({f.get('name') or 'no program is shown'})")
             time.sleep(0.2)
 
     def driver(self):

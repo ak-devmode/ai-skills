@@ -738,6 +738,9 @@ class Grid(Base):
         """One failed look after the word went in once ended a lane at work."""
         fine = {"state": "live", "foreground": {"pid": 7, "name": "sleep", "argv": ["sleep", "9"]}}
         self.assertEqual(self.began(UI.Stop("timed out"), fine), "")
+        for unclear in ({"state": "live"}, {"state": "live", "foreground": None}, {"state": "live", "foreground": {"pid": 7, "name": "env", "argv": ["env", "x"]}}):
+            with self.assertRaisesRegex(UI.Stop, "not known"):
+                self.began(unclear)
         env = self.cockpit()
         with unittest.mock.patch.object(UI.App, "began", side_effect=UI.Stop("timed out")):
             said = self.lane(env, "l0", rc=1)

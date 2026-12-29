@@ -659,7 +659,10 @@ class Grid(Base):
                                            env=env, check=True, capture_output=True))
             return real(ui, what, *args)
         with unittest.mock.patch.object(UI.App, "do", do):
-            said = self.ui(env, "close-tabs", "--scope", "13")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), unittest.mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(UI.main(["close-tabs", "--scope", "13"]), 1, "it should have closed, and did not")
+            said = out.getvalue()
         (theirs,) = set(self.now()["t"]) - {"t1"}
         self.assertEqual(self.tabs()["13 lanes"], [theirs])
         self.assertRegex(said, f"^open\t13 lanes\t.*{theirs}")

@@ -1219,14 +1219,14 @@ class App(Ui):
             return f"what nobody can say now ({exc})"
 
     def close_tabs(self, scope=None, workspace=None):
-        """Close this driver's lanes tabs that hold nothing but empty places: [(name, "" or why it is still open)]. One whose
-        six lanes ended by themselves holds nothing, and the app has dropped it."""
+        """Close this driver's lanes tabs that hold nothing but empty places: [(name, how many lanes keep it, else "" or why it did
+        not close)]. The app has dropped a tab by itself when its last terminal ended with no empty place beside it."""
         driver, _, space, scope = self.whose(scope, workspace)
         if not space:
             raise Stop("no space here shows this driver, so it has no lanes tabs")
         mine = {"driver": driver, "scope": scope}
         with slots().Lock():
-            return [(g.name, f"it has {len(g.lanes)} lanes" if g.lanes else self.clear(space["id"], mine, g.tab)) for g in self.grids(space["id"], mine)]
+            return [(g.name, len(g.lanes), "" if g.lanes else self.clear(space["id"], mine, g.tab)) for g in self.grids(space["id"], mine)]
 
     def start_in(self, pane, label, argv, folder=None):
         try:
@@ -1463,9 +1463,9 @@ def main(argv):
             if ui.kind != "app":
                 raise Stop("the terminal version keeps its lanes tabs")
             rows = ui.close_tabs(a.scope, a.workspace)
-            for name, left in rows:
-                print(f"{'open' if left else 'closed'}\t{name}\t{left}")
-            return 0
+            for name, lanes, left in rows:
+                print(f"{'open' if lanes or left else 'closed'}\t{name}\t{f'it has {lanes} lanes' if lanes else left}")
+            return 1 if any(left for _, _, left in rows) else 0
         if bool(TERMINAL.fullmatch(a.lane)) != (ui.kind == "app"):
             raise Stop(f"{a.lane} is not an address of {'the Herdr app' if ui.kind == 'app' else 'the terminal version'}")
         if a.cmd == "read":

@@ -12,7 +12,7 @@ queue never fails the caller: the packet is printed with a `Blocked` note, exit 
 harness error; the stop is the caller's (`PARKED <id>`), not this script's.
 
 Lane identity = machine/workspace/agent. In herdr: hostname, $HERDR_WORKSPACE_ID,
-$HERDR_AGENT_NAME (else $HERDR_PANE_ID). Outside herdr: hostname, cwd-<name>-<hash of the
+$HERDR_AGENT_NAME (else $HERDR_PANE_ID, else the Herdr app's $HC_TERMINAL_ID). Outside herdr: hostname, cwd-<name>-<hash of the
 repo toplevel>, session-<$CLAUDE_CODE_SESSION_ID | $CLAUDE_SESSION_ID | $CODEX_SESSION_ID>.
 With no session id the agent is `session-none`, which two lanes can share: `new` warns on
 stderr, `check-reply` refuses unless --lane names the lane (cannot prove whose reply it is). The reply the page hands Alex opens with
@@ -133,12 +133,33 @@ def lane_identity():
         agent = os.environ["PACKET_AGENT"]
     if not agent and os.environ.get("HERDR_PANE_ID"):
         agent = os.environ["HERDR_PANE_ID"]
+    agent = agent or app_terminal()
     if not ws or not agent:  # outside herdr: machine + repo toplevel + session id
         top = toplevel()  # not cwd: a subdirectory must resolve to the same lane
-        sid = session_id()
         ws = ws or f"cwd-{os.path.basename(top)}-{hashlib.sha1(top.encode()).hexdigest()[:6]}"
-        agent = agent or f"session-{sid[:12] or 'none'}"
+        agent = agent or session_agent()
     return machine, clean(ws), clean(agent)
+
+
+def app_terminal():
+    """This session's terminal in the Herdr app (`t7`), '' elsewhere and where the environment names both Herdrs."""
+    return "" if herdr_clash() else (os.environ.get("HC_TERMINAL_ID") or "").strip()
+
+
+def herdr_clash():
+    """Why this session cannot tell which Herdr it is in, '' when it can: herdr-ui.py's rule, the same in every script.
+    Nothing here may pick one of the two, because a card or a merge would then carry another terminal's identity."""
+    return _load("herdr-ui").clash()
+
+
+def identity_clash():
+    """herdr_clash(), unless this lane's identity is set by hand, which picks nothing."""
+    return "" if os.environ.get("PACKET_AGENT") and os.environ.get("PACKET_WORKSPACE") else herdr_clash()
+
+
+def session_agent():
+    """The agent part of a lane outside herdr, and of cards made in the app before they carried its terminal id."""
+    return f"session-{session_id()[:12] or 'none'}"
 
 
 def lane_tag(m, w, a, pid):
@@ -230,7 +251,8 @@ def this_machine():
 
 
 def latest_record(pane, blank_is_here=False, path=None):
-    """(record or None, '') — the latest dispatch-log record for `pane` on this host — or
+    """(record or None, '') — the latest dispatch-log record for `pane` (a pane of the terminal
+    version, or a terminal id of the Herdr app; older records have only a pane) on this host — or
     (None, why) when the log cannot be read. A missing log is no record. A record counts only when
     its machine is this host (10.3-r4-03: pane ids are per herdr server); `blank_is_here` also
     counts a record with no machine, for a check where counting it is the closed side
@@ -246,7 +268,7 @@ def latest_record(pane, blank_is_here=False, path=None):
                 if not isinstance(rec, dict):
                     return None, f"{path}:{n} is not a record"
                 host = str(rec.get("machine") or "").strip().lower()
-                if rec.get("pane_id") == pane and (host == me or (blank_is_here and not host)):
+                if pane in (rec.get("pane_id"), rec.get("terminal_id")) and (host == me or (blank_is_here and not host)):
                     last = rec
     except FileNotFoundError:
         return None, ""
@@ -289,7 +311,17 @@ def driver_identity(args):
     passes --driver. Closing it needs a lane record written at pane creation."""
     if not getattr(args, "driver", False):
         return False, "not a driver (no --driver)"
+    if herdr_clash():
+        return False, f"--driver refused: {herdr_clash()}, so whose registration counts is unknown — not a driver (fail closed)"
     pane = (os.environ.get("HERDR_PANE_ID") or "").strip()
+    if not pane and app_terminal():  # a terminal the log knows as an open lane is a lane; a missing record: plan 13.1 Task 1.5
+        rec, why = latest_record(app_terminal(), blank_is_here=True)
+        if why:
+            return False, f"--driver refused: dispatch log unreadable ({why}) — not a driver (fail closed)"
+        if rec and rec.get("kind") != "driver" and rec.get("status") in OPEN_LANE:
+            return False, (f"--driver refused: terminal {app_terminal()} is a lane (task {rec.get('task')}, {rec.get('status')}). "
+                           "A lane never merges or POSTs: stop, do not re-run.")
+        return True, f"--driver (Herdr app terminal {app_terminal()})"
     if not pane:
         return True, "--driver (outside herdr)"
     rec, why = driver_registration(pane)
@@ -778,11 +810,18 @@ def cmd_check_reply(args):
     m, w, a, pid = tags[0]
     if not TAG_RE.match(text.lstrip()):
         return refuse("lane tag malformed")
+    if identity_clash():
+        return refuse(identity_clash())
     me = tuple(args.lane.split("/")) if args.lane else lane_identity()
     if not args.lane and me[2] == "session-none":
         return refuse("this lane has no session id, so its identity is shared; pass --lane M/W/A")
     if len(me) != 3:
         return refuse("--lane must be machine/workspace/agent")
+    term, own = app_terminal(), lane_identity()
+    if re.fullmatch(r"t[0-9a-z]{1,8}", a) and (m, a) != (own[0], own[2]):  # an app terminal's card is answered there only, whatever --lane says
+        return refuse(f"the card is from terminal {a} on {m}, this is " + (f"terminal {term}" if term else f"{own[2]} on {own[0]}"))
+    if term and session_id() and (m, w, a) == (me[0], me[1], session_agent()):
+        me = (m, w, a)                       # a card this session made before cards carried the terminal
     if (m, w, a) != tuple(me):
         return refuse(f"tag is for lane {m}/{w}/{a}, this lane is {'/'.join(me)}")
     try:
@@ -925,6 +964,9 @@ def main(argv):
     args = ap.parse_args(argv)
     if args.cmd == "new" and args.door != "info" and not args.option:
         ap.error("new: at least one --option is required for a one-way/two-way packet")
+    if args.cmd in ("new", "close", "stale", "touch", "event") and identity_clash():
+        print(f"packet.py: refused: {identity_clash()}, so whose card this is is unknown", file=sys.stderr)
+        return 1
     return {"new": cmd_new, "close": cmd_close, "stale": cmd_stale, "touch": cmd_touch,
             "event": cmd_event, "check-reply": cmd_check_reply, "flush": cmd_flush}[args.cmd](args)
 

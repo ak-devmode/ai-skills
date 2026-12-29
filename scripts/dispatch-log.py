@@ -21,18 +21,21 @@ is not the driver, so a registration nobody closed is harmless). A registration 
   * no session id is in the environment — an unbound registration could be inherited by
     whatever session herdr later puts in the pane id
   * the log cannot be read — an open lane record cannot be ruled out (fail closed)
+  * the environment names both the Herdr app and the terminal version, whatever --pane says
 A --machine naming another host is a usage error for a registration: a driver registers where
 it runs; placement.py unloadable raises and writes nothing (fail closed — a registration under
 a name packet.py would not match is no registration). Any later record for the pane id closes
 the registration; the driver closes its own with --status done at scope end (/plan).
 
---pane is required (and non-blank) for every status: a `driver` record registers the driver,
+--pane, or --terminal in the Herdr app, is required (and non-blank) for every status. A --terminal
+record has `terminal_id` and no `pane_id`. A driver in the app may leave both out: its own
+$HC_TERMINAL_ID is used. Why it is required: a `driver` record registers the driver,
 and any later record for the pane id — a lane dispatched into it, the driver's `done` — closes
 it; a record with no pane could do neither, so it is a usage error, not a write.
 
 Usage:
   dispatch-log.py --scope S --status driver --pane "$HERDR_PANE_ID"   (the driver, /plan Phase 0)
-  dispatch-log.py --scope S --task T --status {dispatched,done,blocked,failed} --pane P
+  dispatch-log.py --scope S --task T --status {dispatched,done,blocked,failed} (--pane P | --terminal T)
                   [--seat X] [--branch B] [--worktree W] [--tail TEXT]
                   [--machine HOST] [--account KEY]   (default this host; a box lane names the box:
                                                        pane ids are per server)
@@ -91,19 +94,32 @@ def main(argv):
     ap.add_argument("--scope", required=True)
     ap.add_argument("--task")
     ap.add_argument("--status", required=True, choices=STATUSES)
-    ap.add_argument("--pane", required=True)
+    ap.add_argument("--pane", default="")
+    ap.add_argument("--terminal", default="")
     for opt in ("seat", "branch", "worktree", "machine", "account", "tail"):
         ap.add_argument(f"--{opt}")
     ap.add_argument("--log", default=os.path.expanduser("~/.config/herdr/concurrency-log.jsonl"))
     a = ap.parse_args(argv)
-    if not a.pane.strip():
-        ap.error("--pane must name the herdr pane")
+    unnamed = not a.pane.strip() and not a.terminal.strip()
+    if a.status == "driver" or a.task == "driver" and unnamed:                # both speak for this very terminal
+        clash = packet().herdr_clash()
+        if clash:
+            print(f"dispatch-log: driver registration refused: {clash}", file=sys.stderr)
+            return 3
+    if (a.status == "driver" or a.task == "driver") and unnamed and not os.environ.get("HERDR_PANE_ID"):
+        a.terminal = a.terminal or os.environ.get("HC_TERMINAL_ID", "")   # a driver registers its own terminal
+    host_part, _, a.terminal = a.terminal.strip().rpartition("/")         # `machine/t7` is t7 on that machine
+    if bool(a.pane.strip()) == bool(a.terminal):
+        ap.error("name the herdr pane (--pane) or the Herdr app's terminal (--terminal), one of them")
+    if host_part and a.machine and a.machine.strip().lower() != host_part.lower():
+        ap.error(f"--terminal is on {host_part}, --machine says {a.machine}")
+    a.machine = a.machine or host_part.lower() or None
     if a.status == "driver":
         host = this_host()
         if a.machine and a.machine.strip().lower() != host:
             ap.error(f"--status driver registers this host ({host}); --machine {a.machine} is another")
         a.machine, a.task = host, a.task or "driver"
-        why = refuse_registration(a.pane, a.log)
+        why = refuse_registration(a.pane.strip() and a.pane or a.terminal, a.log)
         if why:
             print(f"dispatch-log: driver registration refused: {why}", file=sys.stderr)
             return 3
@@ -114,7 +130,9 @@ def main(argv):
 
     rec = {"ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
            **({"kind": "driver"} if a.status == "driver" else {}), "scope": a.scope, "task": a.task, "seat": a.seat, "branch": a.branch,
-           "worktree": a.worktree, "pane_id": a.pane, "status": a.status}
+           "worktree": a.worktree, "pane_id": a.pane or None, "status": a.status}
+    if a.terminal:
+        rec["terminal_id"] = a.terminal
     # pane ids are per herdr server, so a box lane's record says which machine (scope 3, plan 3.4)
     if a.status == "driver":
         rec["session"] = packet().session_id()

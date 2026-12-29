@@ -17,7 +17,7 @@ class Server:
 
     def __init__(self):
         self.ids = itertools.count(1)
-        self.tabs, self.panes, self.ran = [], {}, []
+        self.tabs, self.panes, self.ran, self.moved = [], {}, [], {}
         self.tab("w1", "main")
 
     def tab(self, ws, label):
@@ -28,7 +28,7 @@ class Server:
     def pane(self, tab, rect):
         p = f"w1:p{next(self.ids)}"
         self.panes[p] = {"pane_id": p, "tab_id": tab, "workspace_id": tab.split(":")[0], "rect": rect,
-                         "agent_status": "unknown", "cwd": "/old", "busy": False}
+                         "agent_status": "unknown", "cwd": "/old", "busy": False, "terminal_id": f"term_{p}", "meta": {}}
         return p
 
     def split(self, pane, direction, ratio):
@@ -53,7 +53,7 @@ class Server:
     def sh(self, cmd):
         if cmd[0].endswith("herdr-pane.sh"):
             if cmd[1] == "name":
-                self.panes[cmd[2]]["label"] = cmd[3]
+                self.panes[cmd[2]].update(label=cmd[3], meta={**self.panes[cmd[2]]["meta"], cmd[cmd.index("--source") + 1] if "--source" in cmd else "concurrency": cmd[3]})
                 return 0, "", ""
             a1 = self.tab(cmd[cmd.index("--workspace") + 1], cmd[2])
             a3 = self.split(a1, "right", 0.333)
@@ -70,6 +70,14 @@ class Server:
             res = {"panes": list(self.panes.values())}
         elif a[:2] == ["workspace", "list"]:
             res = {"workspaces": [{"workspace_id": "w1", "label": "Iris"}]}
+        elif a[:2] == ["pane", "get"]:
+            p = self.moved.get(a[2], a[2])
+            if p not in self.panes:
+                return 1, "", "pane_not_found"
+            res = {"pane": self.panes[p]}
+        elif a[:2] == ["pane", "report-metadata"]:
+            if "--clear-display-agent" in a:
+                self.panes[a[2]]["meta"].pop(a[a.index("--source") + 1], None)
         elif a[:2] == ["pane", "layout"]:
             tab = self.panes[a[3]]["tab_id"]
             res = {"layout": {"panes": [{"pane_id": p["pane_id"], "rect": dict(zip(("x", "y", "width", "height"), p["rect"]))}
@@ -96,8 +104,9 @@ class TestSlot(unittest.TestCase):
         self.addCleanup(env.stop)
         self.s, self.m = Server(), load("herdr-slot.py")
         self.m.sh = self.s.sh
-        self.m.socket.gethostname = lambda: "ak-mba2025.local"
-        self.addCleanup(setattr, self.m.socket, "gethostname", __import__("socket").gethostname)
+        host = mock.patch.object(self.m.socket, "gethostname", return_value="ak-mba2025.local")
+        host.start()
+        self.addCleanup(host.stop)
 
     def go(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -191,12 +200,36 @@ class TestSlot(unittest.TestCase):
 
     def test_free_keeps_the_pane(self):
         lane = self.claim("--name", "t")[1].split()[0]
+        self.s.panes[lane]["meta"]["port"] = "old"                      # a name given before 13.1
         done = lambda *_: self.s.panes[lane].update(busy=False, agent=None)
         with mock.patch.object(self.m.os, "kill", side_effect=done), mock.patch.object(self.m.time, "sleep"):
             self.assertEqual(self.go("free", lane)[0], 0)
         self.assertIn(lane, self.s.panes)
         self.assertNotIn("label", self.s.panes[lane])
+        self.assertEqual(self.s.panes[lane]["meta"], {})
         self.assertEqual(self.claim()[1].split()[0], lane)
+
+
+    def test_a_label_that_does_not_clear_is_an_error(self):
+        lane = self.claim("--name", "t")[1].split()[0]
+        self.s.panes[lane].update(busy=False, agent=None)
+        self.m.write_claims({f"{self.m.Herdr().host}:{lane}": self.m.time.time()})
+        real = self.s.sh
+        self.m.sh = lambda cmd: (1, "", "no") if "report-metadata" in cmd else real(cmd)
+        rc, out, err = self.go("free", lane)
+        self.assertEqual((rc, out, "report-metadata failed" in err), (1, "", True), err)
+        self.assertTrue(self.m.read_claims(), "the slot is still claimed")
+        self.m.sh = real
+        self.assertEqual(self.go("free", lane)[0], 0, "and can be freed again")
+
+    def test_never_frees_its_own_pane(self):
+        lane = self.claim("--name", "t")[1].split()[0]
+        self.s.moved["w8:p1"] = lane                                  # this pane before it was moved here
+        with mock.patch.object(self.m.os, "kill", side_effect=AssertionError("killed itself")):
+            for own, extra in ((lane, []), (lane, ["--machine", self.m.socket.gethostname().split(".")[0]]), ("w8:p1", [])):
+                with mock.patch.dict(os.environ, HERDR_PANE_ID=own):
+                    rc, _, err = self.go("free", lane, "--force", *extra)
+                self.assertEqual((rc, "own pane" in err), (1, True), (own, extra, err))
 
 
 class TestGate(unittest.TestCase):

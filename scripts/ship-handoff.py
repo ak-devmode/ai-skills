@@ -21,6 +21,7 @@ Exit:   0 pane ready / retry (merge or review) · 1 for Alex (alex, gave-up, tim
 import argparse
 import contextlib
 import fcntl
+import importlib.util
 import json
 import os
 import re
@@ -181,8 +182,9 @@ def cmd_open(a, cfg):
         count_handoff(wt, a.pr, -1)  # nothing launched; past this point the attempt stays spent
         raise Refused(f"no helper pane: {err.strip()[:200]}")
     sh([helper, "name", pane, f"ship {a.repo} #{a.pr}", "--source", "promote"])  # a label; not worth failing on
-    sh(["herdr", "pane", "wait-output", pane, "--regex", r"\S", "--timeout", "10000"])  # the shell's prompt
-    rc, _, err = sh(["herdr", "pane", "run", pane, f"{a.launcher} --permission-mode auto"])
+    ui = herdr_ui().Tui(run=sh)  # the helper pane is a pane of the terminal version
+    sh(ui.cmd(None, "pane", "wait-output", pane, "--regex", r"\S", "--timeout", "10000"))  # the shell's prompt
+    rc, _, err = ui.type(pane, f"{a.launcher} --permission-mode auto")
     if rc:
         raise Refused(f"pane {pane} opened but Claude did not start: {err.strip()[:200]}")
     print(f"PANE {pane}")
@@ -199,12 +201,20 @@ def driver_check(a):
     return (m.group(1), m.group(2) or "eligible") if m else (None, (err or out).strip()[-200:])
 
 
+def herdr_ui():
+    """herdr-ui.py, the one script that names the herdr programs."""
+    spec = importlib.util.spec_from_file_location("herdr_ui", os.path.join(os.path.dirname(os.path.abspath(__file__)), "herdr-ui.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def pane_state(pane):
     """`gone`, `stopped` (the watch ended: /ship prints a `Stopped watching` line) or `live`."""
-    rc, _, _ = sh(["herdr", "pane", "get", pane])
-    if rc:
+    ui = herdr_ui().for_address(pane, run=sh)
+    if not ui.exists(pane):
         return "gone"
-    _, out, _ = sh(["herdr", "pane", "read", pane, "--lines", "200"])
+    _, out, _ = ui.look(pane, "--lines", "200") if ui.kind == "tui" else ui.look(pane, 200)
     return "stopped" if re.search(r"^\W*Stopped watching", out, re.M) else "live"
 
 

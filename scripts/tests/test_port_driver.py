@@ -13,6 +13,7 @@ import unittest
 from _helpers import load
 
 pd = load("port-driver.py")
+ui = load("herdr-ui.py")
 REF = "refs/ported/t/r1"
 
 
@@ -192,9 +193,9 @@ class Small(unittest.TestCase):
 
     def test_never_ready_while_claude_asks_something(self):
         ask = "This session belongs to another account\n ❯ Exit Claude Code\n   Change login\n enter to confirm · esc to exit"
-        self.assertIn("asking", pd.wait_ready(lambda: ask, 5))
-        self.assertIn("did not appear", pd.wait_ready(lambda: "Loading", 1))
-        self.assertEqual(pd.wait_ready(lambda: "────\n❯ \n────\n ⏵⏵ accept edits on", 5), "")
+        self.assertIn("asking", ui.wait_ready(lambda: ask, 5))
+        self.assertIn("did not appear", ui.wait_ready(lambda: "Loading", 1))
+        self.assertEqual(ui.wait_ready(lambda: "────\n❯ \n────\n ⏵⏵ accept edits on", 5), "")
 
     def test_on_disk_spelling(self):
         with tempfile.TemporaryDirectory() as t:

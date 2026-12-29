@@ -21,13 +21,14 @@ START = re.compile(r"\bheavy(?:\.py\s+vm|_vm\.py)\s+up\b")
 
 
 def lane():
-    """Whether this herdr pane is a dispatched lane; a log that cannot be read counts as one."""
-    pane = (os.environ.get("HERDR_PANE_ID") or "").strip()
-    if not pane:
-        return False
+    """Whether this terminal is a dispatched lane, in either Herdr; a log that cannot be read counts as one.
+    Where the environment names both, one of them being a lane is enough."""
     import packet
-    rec, why = packet.latest_record(pane, blank_is_here=True)
-    return bool(why or rec and rec.get("kind") != "driver" and rec.get("status") in packet.OPEN_LANE)
+    for here in filter(None, ((os.environ.get(k) or "").strip() for k in ("HERDR_PANE_ID", "HC_TERMINAL_ID"))):
+        rec, why = packet.latest_record(here, blank_is_here=True)
+        if why or rec and rec.get("kind") != "driver" and rec.get("status") in packet.OPEN_LANE:
+            return True
+    return False
 
 
 def decide(call):

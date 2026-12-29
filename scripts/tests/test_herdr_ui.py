@@ -1,0 +1,889 @@
+"""Tests for scripts/herdr-ui.py (scope 13, plan 13.1 Task 1.3).
+
+Approach: one fake program stands in for `herdr`, `hc` and `herdr-app` on PATH, keeps its terminals in a JSON file and logs
+every call, so one table of steps runs through the command line against both. LanesSurvive holds the --outlive-parent rule,
+Replies the routing of an answer, NoDirectCalls the rule that no other script names the programs. HOME is a throwaway folder.
+"""
+import ast
+import contextlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+import unittest
+import unittest.mock
+
+from _helpers import REPO, SCRIPTS, load, run
+
+UI = load("herdr-ui.py")
+FAKE = "#!" + sys.executable + r''' -IS
+# What each answers is copied from the real programs (herdr --skill, hc --help, and calls tried on throwaway terminals).
+import json, os, re, socket, sys, time
+me, a = os.path.basename(sys.argv[0]), sys.argv[1:]
+path = os.environ["FAKE_STATE"]
+st = json.load(open(path))
+st["calls"].append([me] + a)
+T, S, HOST = st["t"], st["s"], socket.gethostname().split(".")[0].lower()
+out, rc = {}, 0
+def done():
+    json.dump(st, open(path, "w"))
+    print(out if isinstance(out, str) else json.dumps({"result": out} if me == "herdr" else out), end="")
+    sys.exit(rc)
+def fail(code, kind, text):
+    global rc, out
+    rc, out = code, {} if me == "herdr" else ""
+    if me == "herdr": print(text, file=sys.stderr)
+    elif me == "hc": print(json.dumps({"error": {"kind": kind, "message": text}}), file=sys.stderr)
+    else: out = {"error": text}
+    done()
+def new(**more):
+    return dict({"name": "", "cwd": "/x", "state": "live", "status": None, "agent": None, "prog": "", "screen": "", "ran": [], "got": [],
+                 "labels": {}, "meta": {}, "agent_name": None, "ws": "w1", "tab": "w1:t1"}, **more)
+def number():
+    st["n"] += 1
+    return st["n"]
+def shell(t, line):
+    """A shell runs the line: a cd that fails stops what follows it."""
+    t["ran"].append(line)
+    m = re.match(r"cd (\S+) && (.*)", line, re.S)
+    if m:
+        d = os.path.expanduser(m[1].strip("'"))
+        if not os.path.isdir(d):
+            t["screen"] += "cd: no such file or directory: " + d + "\n"
+            return
+        t["cwd"], line = d, m[2]
+    if line.startswith("echo "): t["screen"] += line[5:].replace('"', "") + "\n"
+    elif line.split()[:1] == ["claude"]: claude(t)
+    else: t["prog"] = line
+def claude(t):
+    t.update(agent="claude", status="idle", prog="claude")
+    t["screen"] += "\n\u276f \n"
+def typed(t, text):
+    t["screen"] += text + "\n"
+    if t["agent"]:
+        t["got"].append(text)
+        t["screen"] += "\n\u276f \n"
+    elif t["prog"]: t["screen"] += "LANE-REPORT " + text + "\n"
+    else: shell(t, text)
+def front(t):
+    """The process in front: the shell, or what it runs. No real process has that number, so nothing can be ended by it."""
+    return {"pid": 99999999, "name": t["prog"].split()[0]} if t["prog"] else {"pid": 1, "name": "zsh"}
+def opt(k, d=None):
+    return a[a.index(k) + 1] if k in a else d
+
+if me == "herdr":
+    if a[:1] == ["--machine"]:
+        a = a[2:]
+    pane = lambda p: {"pane_id": p, "tab_id": T[p]["tab"], "workspace_id": T[p]["ws"], "terminal_id": "term_" + p, "label": T[p]["name"], "cwd": T[p]["cwd"],
+                      "agent": T[p]["agent"], "agent_status": T[p]["status"] or "unknown"}
+    agent = lambda p: dict(pane(p), **({"name": T[p]["agent_name"]} if T[p]["agent_name"] else {}))
+    two, p = a[:2], a[2] if len(a) > 2 else ""
+    p = st["moved"].get(p, p)                   # a moved pane still answers to its old id
+    if two == ["workspace", "list"]: out = {"workspaces": [{"workspace_id": k, "label": v["name"]} for k, v in S.items()]}
+    elif two == ["workspace", "create"]:
+        w = "w%d" % number()
+        S[w] = {"name": opt("--label")}
+        T[w + ":p1"] = new(cwd=opt("--cwd"), ws=w, tab=w + ":t1")
+        out = {"workspace": {"workspace_id": w}, "tab": {"tab_id": w + ":t1"}, "root_pane": pane(w + ":p1")}
+    elif two == ["workspace", "close"]:
+        if st["stuck"] or p not in S: fail(1, "", "workspace_not_closed")
+        del S[p]
+    elif two == ["tab", "list"]: out = {"tabs": [{"tab_id": "w1:t1", "workspace_id": "w1", "label": "x lanes"}]}
+    elif two == ["tab", "rename"]: pass
+    elif two == ["pane", "list"]: out = {"panes": [pane(x) for x in T]}
+    elif two == ["pane", "process-info"]: out = {"process_info": {"shell_pid": 1, "foreground_processes": [front(T[opt("--pane")])]}}
+    elif two == ["pane", "layout"]: out = {"layout": {"panes": [{"pane_id": x, "rect": {"x": 0, "y": 0, "width": 9, "height": 9}} for x in T]}}
+    elif two == ["agent", "start"]:
+        extra = [x for x in a[3:a.index("--")] if x.startswith("--") and x not in ("--kind", "--pane", "--timeout")]
+        if extra: fail(2, "", "unknown option " + extra[0])
+        t = T[opt("--pane")]
+        if t["agent"] or t["prog"]: fail(1, "", "pane is not at a shell prompt")
+        claude(t)
+        t["agent_name"] = p
+    elif p not in T: fail(1, "", "no such pane")
+    elif two == ["pane", "get"]: out = {"pane": pane(p)}
+    elif two == ["agent", "get"]:
+        if not T[p]["agent"]: fail(1, "", "agent_not_found")
+        out = {"agent": agent(p)}
+    elif two == ["pane", "read"]: out = T[p]["screen"]
+    elif two == ["pane", "split"]:
+        x = "%s:p%d" % (T[p]["ws"], number())
+        T[x] = new(cwd=opt("--cwd"), ws=T[p]["ws"], tab=T[p]["tab"])
+        out = {"pane": pane(x)}
+    elif two == ["pane", "rename"]: T[p]["name"] = "" if a[3] == "--clear" else a[3]
+    elif two == ["pane", "report-metadata"]:
+        if "--clear-display-agent" in a: T[p]["meta"].pop(opt("--source"), None)
+        else: T[p]["meta"][opt("--source")] = opt("--display-agent")
+    elif two == ["pane", "run"]: typed(T[p], a[3])
+    elif two == ["agent", "prompt"]:
+        if st["dies"]: T[p].update(agent=None, status=None, prog="")        # it looks at the process in front as it types
+        if not T[p]["agent"]: fail(1, "", '{"error":{"code":"agent_not_found","message":"agent target not found"}}')
+        if T[p]["status"] == "blocked": fail(1, "", '{"error":{"code":"agent_blocked","message":"agent is blocked"}}')
+        typed(T[p], a[3])
+    else: fail(2, "", "unknown command " + " ".join(two))
+elif me == "hc":
+    a = [x for x in a[:a.index("--")] if x != "--json"] + a[a.index("--"):] if "--" in a else [x for x in a if x != "--json"]
+    def find(word):
+        """An address, this machine's name before it or not, else a terminal's name."""
+        host, _, t = word.rpartition("/")
+        if host.lower() == HOST: word = t
+        return word if word in T else next((k for k, v in T.items() if v["name"] == word), None)
+    def row(t):
+        x = T[t]
+        r = {"address": t, "cwd": x["cwd"], "state": x["state"], "agent": x["prog"].split(" ")[0] or "zsh", "turn": None}
+        if x["name"]: r["name"] = x["name"]
+        return r
+    status = lambda x: {"app": "claude-code", "state": x["status"]} if x["agent"] else None
+    if a[0] == "ls": out = {"terminals": [dict(row(x), **({"status": T[x]["status"]} if T[x]["agent"] else {})) for x in T]}
+    elif a[0] == "machine": out = {"machines": [{"name": "box", "state": "connected"}]}
+    elif a[0] == "run":
+        t = (opt("--on") + "/" if "--on" in a else "") + "t9"
+        prog = a[a.index("--") + 1:]
+        T[t] = new(name=opt("--name", ""), cwd=opt("--cwd"), prog=" ".join(prog), parent=os.environ.get("HC_TERMINAL_ID"),
+                   labels=dict(a[i + 1].split("=", 1) for i in range(a.index("--")) if a[i] == "--label"))
+        if prog[0] == "claude": claude(T[t])
+        out = row(t)
+    else:
+        t = find(a[-2] if a[0] == "send" else a[1])
+        if not t: fail(3, "not_found", "no terminal")
+        x = T[t]
+        if a[0] == "send":
+            if st["dies"]: x.update(agent=None, status=None, prog="")
+            if x.get("draft"):                      # held by a person's draft, during which the terminal may change
+                x.update(x.pop("draft"))
+                json.dump(st, open(path, "w"))
+                time.sleep(st["hold"])
+                st = json.load(open(path))
+                T, x = st["t"], st["t"][t]
+            if x["state"] != "live": fail(11, "finished", t + " has finished")
+            word = x["status"] if x["agent"] else None
+            if word == "blocked" and "--force" not in a: fail(9, "blocked", t + " is blocked (waiting)")
+            if "--if" in a and word != opt("--if"): fail(10, "status_mismatch", "%s is %s, not %s" % (t, word or "silent", opt("--if")))
+            if st["late"]: x.update(agent=None, status=None, prog="")          # it has ended, and the app has not noticed yet
+            typed(x, a[-1])
+            json.dump(st, open(path, "w"))
+            time.sleep(st["linger"])                # having typed, it stays to see whether a turn starts
+            out = {"started": None if word is None else word == "working", "status": word, "turn": 0}
+        elif a[0] == "get": out = dict(row(t), status=status(x), labels=x["labels"], parent=x.get("parent"), pid=1,
+                                          foreground=front(x if time.time() > st["behind"] else {"prog": ""}))   # what is in front shows late
+        elif a[0] == "read": out = x["screen"]
+        elif a[0] == "label": x["labels"].update([a[2].split("=", 1)])
+        elif a[0] == "kill": x["state"] = "finished"
+        elif a[0] == "rm":
+            if x["state"] == "live": fail(1, "live", "still running")
+            del T[t]
+        else: fail(2, "usage", "unknown command " + a[0])
+else:
+    def term(cwd):
+        t = "t%d" % number()
+        T[t] = new(cwd=cwd)
+        return t
+    def show(sp, tab, cwd):
+        t, p = term(cwd), "pn%d" % number()
+        S[sp]["tabs"][tab]["terminals"].append({"terminal": t, "pane": p, "app": None, "status": None})
+        return t, p
+    def tab(sp, name, cwd):
+        k = "tb%d" % number()
+        S[sp]["tabs"][k] = {"name": name, "terminals": []}
+        return k, show(sp, k, cwd)[0]
+    def space(name, cwd):
+        k = "sp%d" % number()
+        S[k] = {"name": name, "folder": cwd, "tabs": {}}
+        return (k,) + tab(k, "1", cwd)
+    if a[0] == "ls":
+        out = {"spaces": [dict(v, id=k, machine=None, tabs=[dict(x, id=i) for i, x in v["tabs"].items()]) for k, v in S.items()]}
+    elif a[1] == "space.new":
+        if st["busy"]: space("someone else's", "/theirs")       # other sessions open things in the same moment
+        out = dict(zip(("space", "tab", "terminal"), space(opt("--name"), opt("--folder"))))
+        if st["busy"]: space("someone else's", "/theirs")
+    elif a[1] == "space.close":
+        if st["stuck"] or opt("--id") not in S or opt("--confirmed") != "true": fail(1, "", "no space")
+        del S[opt("--id")]
+        out = {"ok": True}
+    elif a[1] == "tab.new":
+        if st["busy"]: tab(opt("--space"), "someone else's", "/theirs")
+        out = dict(zip(("tab", "terminal"), tab(opt("--space"), opt("--name"), opt("--folder"))), space=opt("--space"))
+        if st["busy"]: tab(opt("--space"), "someone else's", "/theirs")
+    elif a[1] == "pane.split":
+        sp, k = next((s, k) for s, v in S.items() for k, x in v["tabs"].items() if opt("--pane") in [y["pane"] for y in x["terminals"]])
+        if st["busy"]: show(sp, k, "/theirs")
+        t, p = show(sp, k, "/x")
+        out = {"pane": p, "terminal": t}
+        if st["busy"]: show(sp, k, "/theirs")
+    elif a[1] == "pane.rename": st["shown"][opt("--pane")] = opt("--name")
+    else: fail(1, "", "unknown command " + a[1])
+done()
+'''
+OWN = {"tui": {"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_WORKSPACE_ID": "w1"}, "app": {"HC_TERMINAL_ID": "t1"}}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = os.path.realpath(tmp.name)
+        self.state = os.path.join(self.tmp, "state.json")
+        for name in ("herdr", "hc", "herdr-app"):
+            with open(os.path.join(self.tmp, name), "w") as f:
+                f.write(FAKE)
+            os.chmod(f.name, 0o755)
+
+    def world(self, kind):
+        """A fresh fake: the caller's own terminal and, in the terminal version, one empty slot of the grid."""
+        row = lambda: {"name": "", "cwd": "/x", "state": "live", "status": None, "agent": None, "prog": "", "screen": "", "ran": [], "got": [],
+                       "labels": {}, "meta": {}, "agent_name": None, "ws": "w1", "tab": "w1:t1"}
+        with open(self.state, "w") as f:
+            json.dump({"calls": [], "n": 20, "busy": False, "stuck": False, "dies": False, "behind": 0, "late": False, "linger": 0, "hold": 0, "moved": {}, "shown": {}, "s": {"w1": {"name": "x"}} if kind == "tui" else {},
+                       "t": {"w1:p1": row(), "w1:p2": row()} if kind == "tui" else {"t1": row()}}, f)
+        base = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HC_"))}
+        return {**base, **OWN[kind], "HOME": self.tmp, "FAKE_STATE": self.state, "PATH": self.tmp + os.pathsep + os.environ["PATH"]}
+
+    def calls(self, program=None):
+        with open(self.state) as f:
+            return [c for c in json.load(f)["calls"] if program in (None, c[0])]
+
+    def now(self, lane=None):
+        """The fake's state, or one terminal of it."""
+        with open(self.state) as f:
+            st = json.load(f)
+        return st["t"][lane] if lane else st
+
+    def put(self, lane=None, **more):
+        st = self.now()
+        (st["t"][lane] if lane else st).update(more)
+        with open(self.state, "w") as f:
+            json.dump(st, f)
+
+    def ui(self, env, *args, rc=0):
+        """One command line of the adapter, in this process: the fakes are the only programs started."""
+        out, err = io.StringIO(), io.StringIO()
+        with unittest.mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            got = UI.main(list(args))
+        self.assertEqual(got, rc, out.getvalue() + err.getvalue())
+        return (out if rc == 0 else err).getvalue().strip()
+
+
+class BothPrograms(Base):
+    def lane(self, kind, env, *argv):
+        return self.ui(env, "start", "fix-a", "--cwd", self.tmp, *(["--pane", "w1:p2"] if kind == "tui" else []), "--", *argv)
+
+    def test_the_same_steps_in_both(self):
+        for kind, other in (("tui", "hc"), ("app", "herdr")):
+            for argv in (["cat"], ["claude", "--model", "x"]):
+                with self.subTest(kind=kind, argv=argv):
+                    env = self.world(kind)
+                    lane = self.lane(kind, env, *argv)
+                    self.assertEqual(lane, {"tui": "w1:p2", "app": "t9"}[kind])
+                    names = lambda: {r.split("\t")[0]: r.split("\t")[2] for r in self.ui(env, "list").splitlines()}
+                    self.assertEqual(names()[lane], "fix-a")
+                    self.ui(env, "name", lane, "fix-b")
+                    self.assertEqual(names()[lane], "fix-b")
+                    self.ui(env, "send", lane, "hello")
+                    says = "hello" if argv[0] == "claude" else "LANE-REPORT hello"
+                    self.assertIn(says, self.ui(env, "read", lane))
+                    self.ui(env, "wait", lane, "--output", says, "--timeout", "5")
+                    self.ui(env, "wait", lane, "--output", "never", "--timeout", "0", rc=1)
+                    if kind == "tui":
+                        self.put(lane, agent=None, status=None, prog="")       # it has ended; ending one is test_herdr_slot's
+                    self.ui(env, "close", lane)
+                    self.assertFalse(names().get(lane))
+                    if kind == "tui":
+                        self.assertEqual(self.now(lane)["meta"], {}, "no name of the last lane stays on the freed pane")
+                    self.assertFalse(self.calls(other), "only the program the environment names is run")
+
+    def test_refuses_when_the_environment_does_not_say(self):
+        env = self.world("app")
+        self.assertIn("both", self.ui({**env, **OWN["tui"]}, "list", rc=3))
+        self.assertIn("neither", self.ui({k: v for k, v in env.items() if k != "HC_TERMINAL_ID"}, "list", rc=3))
+        self.assertFalse(self.calls())
+        self.ui({**env, **OWN["tui"]}, "--ui", "app", "list")
+
+    def test_refuses_an_address_of_the_other_program(self):
+        for kind, wrong in (("tui", "t9"), ("app", "w1:p2")):
+            self.assertIn("not an address", self.ui(self.world(kind), "read", wrong, rc=1))
+
+    def test_a_missing_lane_is_an_error(self):
+        for kind, gone in (("tui", "w9:p9"), ("app", "t8")):
+            for step in (["read", gone], ["send", gone, "x"], ["wait", gone], ["close", gone]):
+                with self.subTest(kind=kind, step=step):
+                    self.ui(self.world(kind), *step, rc=1)
+
+    def test_never_closes_itself(self):
+        for kind, own in (("tui", "w1:p1"), ("app", "t1")):
+            self.assertIn("own", self.ui(self.world(kind), "close", own, "--force", rc=1))
+
+    def test_other_machine(self):
+        env = self.world("app")
+        self.assertEqual(self.ui(env, "--machine", "box", "start", "a", "--cwd", "/x", "--", "cat"), "box/t9")
+        self.ui(env, "--machine", "box", "send", "t9", "hi")
+        self.assertEqual(self.calls("hc")[-1][-2:], ["box/t9", "hi"])
+        env = self.world("tui")
+        self.ui(env, "--machine", "box", "read", "w1:p2")
+        self.assertEqual(self.calls("herdr")[-1][:5], ["herdr", "--machine", "box", "pane", "read"])
+
+    def test_terminal_passes_everything_through(self):
+        env = self.world("tui")
+        p = run("herdr-ui.py", "terminal", "--machine", "box", "pane", "get", "nope", env=env)
+        self.assertEqual((p.returncode, p.stdout.strip(), p.stderr.strip()), (1, '{"result": {}}', "no such pane"))
+        self.assertEqual(self.calls(), [["herdr", "--machine", "box", "pane", "get", "nope"]])
+
+
+class Callers(Base):
+    """The scripts that used to name the programs, run in each."""
+
+    def test_lane_signal_status(self):
+        ls = load("lane-signal.py")
+        for kind, lane in (("tui", "w1:p2"), ("app", "t1")):
+            env = self.world(kind)
+            with unittest.mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(ls.pane_status(None, lane), "unknown")
+                self.assertEqual(ls.pane_status(None, "w9:p9" if kind == "tui" else "t8"), "unreachable")
+
+    def test_placement_asks_the_program_in_use(self):
+        pl = load("placement.py")
+        for kind, says in (("tui", "herdr server answers"), ("app", "Herdr app: connected")):
+            with unittest.mock.patch.dict(os.environ, self.world(kind), clear=True):
+                self.assertEqual(pl.reachable("box", "here", 20), (True, says))
+        with unittest.mock.patch.dict(os.environ, self.world("app"), clear=True):
+            self.assertFalse(pl.reachable("elsewhere", "here", 20)[0])
+
+    def test_pane_script_names_a_pane(self):
+        env = self.world("tui")
+        p = run("herdr-pane.sh", "name", "w1:p2", "fix", "--machine", "box", env=env)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "named w1:p2: fix (source concurrency, machine box)"), p.stderr)
+
+
+class LanesSurvive(Base):
+    def test_every_app_lane_outlives_its_driver(self):
+        for extra in ([], ["--machine", "box"]):
+            env = self.world("app")
+            self.ui(env, *extra, "start", "a", "--cwd", "/x", "--", "cat", "--outlive-parent-is-not-this-word")
+            (call,) = [c for c in self.calls("hc") if c[1] == "run"]
+            self.assertIn("--outlive-parent", call[:call.index("--")])
+
+    def test_no_other_way_to_start_one(self):
+        """Every `hc run` in the adapter outlives its parent or has none."""
+        with open(os.path.join(SCRIPTS, "herdr-ui.py")) as f:
+            lists = [n for n in ast.walk(ast.parse(f.read())) if isinstance(n, ast.List)]
+        words = [[e.value for e in n.elts if isinstance(e, ast.Constant)] for n in lists]
+        runs = [w for w in words if w[:2] == ["hc", "run"]]
+        self.assertTrue(runs)
+        for w in runs:
+            self.assertTrue({"--outlive-parent", "--no-parent"} & set(w), w)
+
+
+class Identity(Base):
+    """Nothing is typed into, renamed or closed unless the program confirms that it is the very terminal named."""
+
+    def quiet(self, env, *step, says=""):
+        """Refused, with every terminal as it was."""
+        before = self.now()["t"]
+        self.assertIn(says, self.ui(env, *step, rc=1))
+        self.assertEqual(self.now()["t"], before, step)
+
+    def test_a_name_is_not_an_address(self):
+        env = self.world("app")
+        self.ui(env, "start", "triage", "--cwd", self.tmp, "--", "cat")          # `triage` has the form of an address
+        for step in (["send", "triage", "x"], ["name", "triage", "y"], ["close", "triage"], ["close", "triage", "--force"]):
+            self.quiet(env, *step, says="not a terminal's address")
+
+    def test_a_moved_panes_old_id_is_refused(self):
+        env = self.world("tui")
+        self.put(moved={"w7:p1": "w1:p2"})
+        for step in (["send", "w7:p1", "x"], ["name", "w7:p1", "y"], ["close", "w7:p1"], ["start", "a", "--pane", "w7:p1", "--cwd", self.tmp, "--", "cat"]):
+            self.quiet(env, *step)
+
+    def test_own_terminal_however_it_is_spelled(self):
+        here = UI.this_machine()
+        for kind, step in (("app", ["close", f"{here}/t1"]), ("app", ["close", f"{here.upper()}/t1"]), ("app", ["--machine", here, "close", "t1"]),
+                           ("tui", ["--machine", here, "close", "w1:p1"])):
+            with self.subTest(step=step):
+                self.quiet(self.world(kind), *step, "--force", says="own")
+
+    def test_an_address_on_another_machine_than_the_one_named(self):
+        env = self.world("app")
+        self.ui(env, "--machine", "box", "start", "a", "--cwd", "/x", "--", "cat")
+        self.quiet(env, "--machine", "other", "send", "box/t9", "x", says="not on other")
+
+    def test_claude_never_starts_outside_its_folder(self):
+        env = self.world("tui")
+        with unittest.mock.patch.object(UI, "FOLDER_WAIT", 1, create=True):
+            self.assertIn("did not get into", self.ui(env, "start", "a", "--pane", "w1:p2", "--cwd", "/no/such/folder", "--", "claude", rc=1))
+        self.assertIsNone(self.now("w1:p2")["agent"])
+        self.ui(env, "start", "a", "--pane", "w1:p2", "--cwd", self.tmp, "--", "claude")
+        self.assertEqual((self.now("w1:p2")["agent"], self.now("w1:p2")["cwd"]), ("claude", self.tmp))
+
+    def test_nothing_is_started_on_top_of_an_agent(self):
+        for argv in (["claude"], ["cat"]):
+            env = self.world("tui")
+            self.put("w1:p2", agent="claude", status="idle", prog="claude")
+            self.quiet(env, "start", "a", "--pane", "w1:p2", "--cwd", self.tmp, "--", *argv, says="already runs")
+
+    def test_nothing_is_started_on_top_of_a_program(self):
+        with unittest.mock.patch.object(UI, "SHELL_WAIT", 0.5, create=True):
+            for argv in (["claude"], ["cat"]):
+                env = self.world("tui")
+                self.put("w1:p2", prog="python3")
+                self.quiet(env, "start", "a", "--pane", "w1:p2", "--cwd", self.tmp, "--", *argv, says="not at an idle shell")
+            ui = self.open("app")
+            self.put("t1", prog="python3")
+            before = self.now("t1")
+            self.assertIn("not at an idle shell", ui.start_in("t1", "a", ["claude"], self.tmp))
+            self.assertEqual(self.now("t1"), before)
+            self.put("t1", prog="", draft={"prog": "vim"})            # hc holds the line for a person's draft, and that opens an editor
+            self.put(hold=30)
+            with unittest.mock.patch.object(UI, "HELD_AFTER", 1):
+                self.assertIn("not known", ui.start_in("t1", "a", ["claude"], self.tmp))
+            self.assertEqual(self.now("t1")["screen"], "")
+
+    def test_the_app_is_given_time_to_notice_a_program(self):
+        ui = self.open("app")
+        self.put("t1", prog="python3")
+        self.put(behind=time.time() + 0.6)
+        with unittest.mock.patch.object(UI, "SHELL_WAIT", 0.2):
+            self.assertIn("not at an idle shell", ui.start_in("t1", "a", ["claude"], self.tmp))
+        self.put("t1", prog="claude", agent="claude-code", status="working")
+        self.put(behind=time.time() + 0.6)
+        ui.tell("t1", "hello")
+        self.assertEqual(self.now("t1")["got"], ["hello"])
+
+    def test_a_shell_that_is_still_starting_is_waited_for(self):
+        for kind, lane in (("tui", "w1:p2"), ("app", "t1")):
+            ui = self.open(kind)
+            self.put(lane, prog="starship")
+            sleep = lambda s, real=time.sleep: (self.put(lane, prog=""), real(0.01))
+            with unittest.mock.patch.object(UI.time, "sleep", sleep):
+                ui.empty(lane)
+
+    def open(self, kind, **state):
+        env = self.world(kind)
+        self.put(**state)
+        patch = unittest.mock.patch.dict(os.environ, env, clear=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return UI.use(kind)
+
+    def test_what_was_opened_is_what_the_program_says_it_opened(self):
+        ui = self.open("app", busy=True)
+        d = {"space": "Port", "tab": "main", "label": "driver"}
+        got = [ui.open_driver(d, self.tmp)] + [ui.open_lane(d, {"tab": "13 lanes", "label": f"l{i}"}, self.tmp) for i in range(8)]
+        st = self.now()
+        self.assertEqual(st["s"][d["ws"]]["name"], "Port")
+        self.assertEqual([st["t"][t]["labels"].get("port.name") for t in got], ["driver"] + [f"l{i}" for i in range(8)])
+        self.assertFalse([t for t in got if st["t"][t]["cwd"] == "/theirs"])
+        theirs = [x["pane"] for s in st["s"].values() for t in s["tabs"].values() for x in t["terminals"] if st["t"][x["terminal"]]["cwd"] == "/theirs"]
+        self.assertFalse(set(theirs) & set(st["shown"]), "someone else's pane was renamed")
+
+    def test_a_space_that_does_not_close_is_an_error(self):
+        for kind in ("tui", "app"):
+            with self.subTest(kind=kind):
+                ui = self.open(kind)
+                d = {"space": "Port", "tab": "main", "label": "driver"}
+                ui.open_driver(d, self.tmp)
+                self.put(stuck=True)
+                with self.assertRaises(UI.Stop):
+                    ui.close_space(d["ws"])
+                self.put(stuck=False)
+                ui.close_space(d["ws"])
+                self.assertNotIn(d["ws"], self.now()["s"])
+                ui.close_space(d["ws"])                                # already gone: closed
+
+    def test_the_port_keeps_what_it_still_has_to_clean_up(self):
+        """`go` after a try that failed: the half-open space is forgotten only once it is closed, and a new one is noted even when opening fails."""
+        pd = load("port-driver.py")
+        saved, m = [], {"sid": "s", "pane": "p", "label": "d", "space": "Port", "tab": "1", "to": self.tmp, "ws": "source"}
+        for fails, want in (("close", "old"), ("open", "new"), ("early", None)):
+            class Fake:
+                def close_space(self, ws):
+                    if fails == "close":
+                        raise pd.Stop("still open")
+
+                def open_driver(self, d, folder):
+                    if fails == "open":
+                        d["ws"] = "new"
+                    raise pd.Stop("no terminal")
+            st = {"port": "x", "ui": "app", "src": "a", "dst": "b", "driver": dict(m), "lanes": [], "repos": [], "maps": [], "opened": "old", "dst_host": "b", "src_host": "a"}
+            host = unittest.mock.Mock()
+            host.op.return_value = {self.tmp: {"trusted": True}}
+            args = unittest.mock.Mock(port="x", wait=0)
+            with unittest.mock.patch.multiple(pd, load=lambda p: st, save=lambda s: saved.append(s.get("opened")), Host=lambda n: host, settle=lambda *a: None,
+                                              copy_conversation=lambda *a: None, herdr=lambda *a: Fake()), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(pd.Stop):
+                    pd.cmd_go(args)
+            at = lambda o: o["ws"] if isinstance(o, dict) else o
+            self.assertEqual(at(st["opened"]), want, fails)
+            if fails != "close":
+                self.assertEqual(at(saved[-1]), want, fails)
+
+    def test_a_new_plan_closes_the_old_space_where_it_is(self):
+        """The space of a failed try is on the old target. A plan for another target must not close the same id there."""
+        pd = load("port-driver.py")
+        me = {"sid": "s1", "pane": "p", "label": "d", "space": "Port", "tab": "1", "agent": "claude", "status": "idle", "ws": "source"}
+        saved = {"port": "s1", "ui": "tui", "dst": "a", "opened": "w2", "lanes": []}          # as go left it before 13.1
+        closed = []
+
+        class Fake:
+            def __init__(self, kind, machine):
+                self.kind, self.machine = kind, machine
+
+            def find(self, *a):
+                return dict(me), []
+
+            def close_space(self, ws):
+                closed.append((self.kind, self.machine, ws))
+
+            def open_driver(self, d, folder):
+                d["ws"] = "w2"
+                raise pd.Stop("no terminal")
+
+        class Host:
+            def __init__(self, name):
+                self.name = name
+
+            def op(self, what, **kw):
+                return {"op_host": {"host": self.name or "here", "home": "/h"}, "op_pids": {},
+                        "op_session": {"folder": "/h/x", "repos": [], "status": "idle", "mb": 1, "args": []},
+                        "op_trust": {"/h/x": {"exists": True, "trusted": True}}}[what]
+
+        def save(st):
+            saved.clear()
+            saved.update(json.loads(json.dumps(st)))
+        with unittest.mock.patch.multiple(pd, load=lambda p: json.loads(json.dumps(saved)), save=save, Host=Host, settle=lambda *a: None,
+                                          copy_conversation=lambda *a: None, herdr=lambda kind, m: Fake(kind or "tui", m)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            for target, kind in (("b", "tui"), ("c", "app"), ("c", "app")):
+                pd.cmd_plan(unittest.mock.Mock(from_=None, to=target, session="s1", ui=kind, without=[], with_=[], skip=[], repo=[]))
+                with self.assertRaises(pd.Stop):
+                    pd.cmd_go(unittest.mock.Mock(port="s1", wait=0))
+        self.assertEqual(closed, [("tui", "a", "w2"), ("tui", "b", "w2"), ("app", "c", "w2")])
+
+
+class BothMarks(Base):
+    """With the marks of both programs in the environment no script picks one."""
+
+    def setUp(self):
+        super().setUp()
+        self.env = {**self.world("app"), **OWN["tui"], "CLAUDE_CODE_SESSION_ID": "s1"}
+
+    def test_the_adapter_and_its_callers(self):
+        with unittest.mock.patch.dict(os.environ, self.env, clear=True):
+            with self.assertRaises(UI.Unclear):
+                UI.pick_or_terminal()
+            ok, why = load("placement.py").reachable("box", "here", 20)
+            self.assertEqual((ok, "both" in why), (False, True), why)
+            with self.assertRaises(Exception) as got:
+                load("port-driver.py").herdr(None, None)
+            self.assertIn("both", str(got.exception))
+        self.assertFalse(self.calls())
+        with unittest.mock.patch.dict(os.environ, {"PATH": ""}, clear=True):
+            self.assertEqual(UI.pick_or_terminal(), "tui")                       # cron and ssh, as before
+
+    def test_nobody_is_the_driver(self):
+        log = Path(self.tmp, ".config/herdr/concurrency-log.jsonl")
+        p = run("dispatch-log.py", "--scope", "9", "--status", "driver", "--pane", "w1:p1", env={**self.world("tui"), "CLAUDE_CODE_SESSION_ID": "s1"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with unittest.mock.patch.dict(os.environ, self.env, clear=True):
+            ok, why = load("packet.py").driver_identity(type("A", (), {"driver": True}))
+        self.assertEqual((ok, "both" in why), (False, True), why)
+        before = log.read_text()
+        for args in (["--status", "driver", "--pane", "w1:p1"], ["--status", "driver", "--pane", ""], ["--status", "done", "--task", "driver", "--pane", ""]):
+            p = run("dispatch-log.py", "--scope", "9", *args, env=self.env)
+            self.assertEqual((p.returncode, "both" in p.stderr), (3, True), (args, p.stderr))
+        self.assertEqual(log.read_text(), before)
+
+    def test_no_card_is_made_or_answered(self):
+        for args in (["check-reply", "--reply", f"[lane {UI.this_machine()}/w1/w1:p1 pk-12345678] 1"], ["touch", "pk-12345678"]):
+            p = run("packet.py", *args, cwd=self.tmp, env=self.env)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("both", p.stderr, args)
+
+    def test_the_paid_machine_asks_nobody_in_a_lane_of_either(self):
+        gate, pk = load("heavy-vm-gate.py"), load("packet.py")
+        for lane in ("w1:p1", "t1"):
+            seen = lambda t, **k: ({"status": "dispatched"} if t == lane else None, "")
+            with unittest.mock.patch.dict(sys.modules, packet=pk), unittest.mock.patch.object(pk, "latest_record", seen), \
+                    unittest.mock.patch.dict(os.environ, self.env, clear=True):
+                got = gate.decide({"tool_input": {"command": "heavy.py vm up"}, "permission_mode": "auto"})
+            self.assertEqual(got["permissionDecision"], "deny", lane)
+
+
+class Replies(Base):
+    TAG = "[lane {}/{}/{} pk-12345678] 1"
+
+    def asker(self, kind):
+        """A Claude that asked, at its input line: (env, address, its card's lane tag)."""
+        env = self.world(kind)
+        lane = self.ui(env, "start", "a", "--cwd", self.tmp, *(["--pane", "w1:p2"] if kind == "tui" else []), "--", "claude")
+        return env, lane, self.TAG.format(UI.this_machine(), "w1" if kind == "tui" else "cwd-repo-abc123", lane)
+
+    def test_reply_goes_only_to_the_terminal_that_asked(self):
+        here = UI.this_machine()
+        for kind in ("tui", "app"):
+            with self.subTest(kind=kind):
+                env, lane, tag = self.asker(kind)
+                self.ui(env, "reply", lane, tag)
+                self.assertEqual(self.now(lane)["got"], [tag])
+                bad = [self.TAG.format(here, "w1", "t7"), self.TAG.format(here, "w1", "w1:p1"), self.TAG.format("box", "w1", lane), "1"]
+                for text in bad + ([self.TAG.format(here, "w2", lane)] if kind == "tui" else []):
+                    self.assertIn("reply refused", self.ui(env, "reply", lane, text, rc=1))
+                self.assertEqual(self.now(lane)["got"], [tag], "nothing is typed on a refusal")
+
+    def test_a_card_that_names_its_agent(self):
+        env, lane, _ = self.asker("tui")
+        name = self.now(lane)["agent_name"]
+        self.ui(env, "reply", lane, self.TAG.format(UI.this_machine(), "w1", name))
+        self.assertEqual(len(self.now(lane)["got"]), 1)
+        self.ui(env, "reply", lane, self.TAG.format(UI.this_machine(), "w1", name + "x"), rc=1)
+
+    def test_no_answer_away_from_the_input_line(self):
+        """The agent ended and a shell is there, it waits for a permission, or Claude asks something of its own."""
+        for kind in ("tui", "app"):
+            for state in ({"agent": None, "status": None, "prog": ""}, {"status": "blocked"}, {"status": None},
+                          {"screen": "Do you trust this folder?\n\u276f 1. Yes\nEnter to confirm"}, {"screen": "starting"}):
+                with self.subTest(kind=kind, state=state):
+                    env, lane, tag = self.asker(kind)
+                    self.put(lane, **state)
+                    before = self.now(lane)
+                    self.assertIn("not sent", self.ui(env, "reply", lane, tag, rc=1))
+                    self.assertEqual(self.now(lane), before)
+
+    def refused(self, env, lane, tag, says="not sent"):
+        """Neither an answer nor a plain send is typed anywhere."""
+        for step in ("reply", "send"):
+            before = self.now()
+            self.assertIn(says, self.ui(env, step, lane, tag, rc=1))
+            self.assertEqual(self.now(lane)["ran"], [], "a shell ran the text")
+            self.assertEqual(self.now(lane)["got"], [])
+            self.put(t=before["t"])
+
+    def test_the_agent_ends_between_the_check_and_the_typing(self):
+        for kind in ("tui", "app"):
+            for state in ("idle", "working"):
+                with self.subTest(kind=kind, state=state):
+                    env, lane, tag = self.asker(kind)
+                    self.put(lane, status=state)
+                    self.put(dies=True)
+                    self.put(lane, ran=[])
+                    self.refused(env, lane, tag)
+
+    def test_a_text_that_went_to_a_shell_is_never_called_unsent(self):
+        for state, how in (("done", "dies"), ("done", "late"), ("idle", "late"), ("working", "late")):
+            with self.subTest(state=state, how=how):
+                env, lane, tag = self.asker("app")
+                self.put(lane, status=state, ran=[])
+                self.put(linger=2, **{how: True})
+                said = self.ui(env, "send", lane, tag, rc=1)
+                self.assertEqual(self.now(lane)["ran"], [tag])
+                self.assertIn("no agent", said)
+                self.assertNotRegex(said, "not sent|withdrawn|before it was typed")
+
+    def test_a_send_that_was_ended_is_never_called_unsent(self):
+        """It had typed already, and the screen cannot be read."""
+        env, lane, tag = self.asker("app")
+        self.put(lane, status="done", ran=[])
+        self.put(late=True, linger=3)
+        look = lambda ui, *a: (1, "", "no answer")
+        with unittest.mock.patch.object(UI, "HELD_AFTER", 1), unittest.mock.patch.object(UI.App, "look", look):
+            said = self.ui(env, "send", lane, tag, rc=1)
+        self.assertEqual(self.now(lane)["ran"], [tag])
+        self.assertIn("not known", said)
+        self.assertNotRegex(said, "not sent|withdrawn")
+
+    def test_the_agent_changes_while_a_draft_holds_the_text(self):
+        gone = {"agent": None, "status": None, "prog": ""}
+        held = unittest.mock.patch.object(UI, "HELD_AFTER", 1)
+        held.start()
+        self.addCleanup(held.stop)
+        for state, then, hold in (("idle", gone, 0), ("idle", {"status": "blocked"}, 0), ("idle", {"status": "done"}, 0),
+                                  ("done", {"status": "blocked"}, 0), ("done", gone, 30)):
+            with self.subTest(state=state, then=then):
+                env, lane, tag = self.asker("app")
+                self.put(lane, status=state, draft=then)
+                self.put(hold=hold)
+                self.refused(env, lane, tag, "not known" if hold else "not sent")
+
+    def test_an_agent_that_is_done_gets_its_answer(self):
+        """Claude is `done` after every turn. hc has no condition for that word, so a miss can only be reported."""
+        for kind in ("tui", "app"):
+            env, lane, tag = self.asker(kind)
+            self.put(lane, status="done")
+            self.ui(env, "reply", lane, tag)
+            self.assertEqual(self.now(lane)["got"], [tag])
+        self.put(dies=True)
+        self.assertIn("no agent", self.ui(env, "send", lane, tag, rc=1))
+
+    def test_a_card_made_in_the_app_is_delivered(self):
+        repo, env, doc = self.card("t9")
+        self.ui(env, "start", "a", "--cwd", repo, "--", "claude")
+        self.ui(env, "reply", "t9", doc["reply"])
+        self.assertEqual(self.now("t9")["got"], [doc["reply"]])
+
+    def card(self, term, sid="sess-abcdefghijkl"):
+        """Make a card in app terminal `term` with packet.py; (env, its reply text)."""
+        repo = os.path.join(self.tmp, "repo")
+        if not os.path.isdir(repo):
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        env = {**self.world("app"), "HC_TERMINAL_ID": term, "CLAUDE_CODE_SESSION_ID": sid}
+        p = run("packet.py", "new", "--door", "two-way", "--type", "generic", "--title", "Which?", "--unit", "1.1", "--context", "plain words",
+                "--option", "a::one", "--option", "b::two", "--recommended", "1", "--blocks", "x", "--range", "HEAD..HEAD", cwd=repo, env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        box = os.path.join(repo, ".decision-queue", "outbox")
+        docs = [json.loads(Path(box, f).read_text()) for f in os.listdir(box) if not f.endswith(".state.json")]
+        return repo, env, next(d for d in docs if d["agent"] in (term, f"session-{sid[:12]}"))
+
+    def check(self, repo, env, doc, *extra):
+        return run("packet.py", "check-reply", "--reply", doc["reply"], *extra, cwd=repo, env=env)
+
+    def test_a_card_belongs_to_its_terminal(self):
+        repo, env, doc = self.card("t7")
+        self.assertEqual(doc["agent"], "t7")
+        self.assertEqual(self.check(repo, env, doc).returncode, 0)
+        other = {**env, "HC_TERMINAL_ID": "t8"}
+        for extra in ([], ["--lane", f"{doc['machine']}/{doc['workspace']}/t7"]):
+            p = self.check(repo, other, doc, *extra)
+            self.assertEqual(p.returncode, 1, p.stdout)
+            self.assertIn("this is terminal t8", p.stderr)
+        gone = {k: v for k, v in env.items() if k != "HC_TERMINAL_ID"}            # and nowhere that is not known to be the terminal
+        for e in (gone, {**gone, **OWN["tui"]}, {**env, **OWN["tui"]}):
+            p = self.check(repo, e, doc, "--lane", f"{doc['machine']}/{doc['workspace']}/t7")
+            self.assertEqual(p.returncode, 1, p.stdout)
+
+    def test_a_card_from_before_terminal_ids_is_still_answered(self):
+        repo, env, doc = self.card("")          # no terminal id: the old session-<id> identity
+        self.assertTrue(doc["agent"].startswith("session-"))
+        self.assertEqual(self.check(repo, {**env, "HC_TERMINAL_ID": "t7"}, doc).returncode, 0)
+        p = self.check(repo, {**env, "HC_TERMINAL_ID": "t7", "CLAUDE_CODE_SESSION_ID": "sess-other-one"}, doc)
+        self.assertEqual(p.returncode, 1)
+
+
+class LogRecords(Base):
+    def test_terminal_ids_and_old_records(self):
+        log = os.path.join(self.tmp, ".config/herdr/concurrency-log.jsonl")
+        env = {**self.world("app"), "CLAUDE_CODE_SESSION_ID": "s1"}
+        add = lambda *a, rc=0, e=env: self.assertEqual(run("dispatch-log.py", "--scope", "9", *a, env=e).returncode, rc, a)
+        add("--task", "old", "--status", "dispatched", "--pane", "w1:p2")
+        add("--task", "new", "--status", "dispatched", "--terminal", "t9")
+        add("--task", "far", "--status", "dispatched", "--terminal", "box/t9")
+        add("--task", "x", "--status", "dispatched", rc=2)
+        add("--task", "x", "--status", "dispatched", "--pane", "w1:p2", "--terminal", "t9", rc=2)
+        rows = [json.loads(x) for x in Path(log).read_text().splitlines()]
+        self.assertEqual([(r["pane_id"], r.get("terminal_id")) for r in rows], [("w1:p2", None), (None, "t9"), (None, "t9")])
+        self.assertEqual(rows[2]["machine"], "box")
+        pk = load("packet.py")
+        self.assertEqual(pk.latest_record("w1:p2", path=log)[0]["task"], "old")
+        self.assertEqual(pk.latest_record("t9", path=log)[0]["task"], "new")
+        args = type("A", (), {"driver": True})
+        for term, want in (("t9", False), ("t1", True)):
+            with unittest.mock.patch.dict(os.environ, {**env, "HC_TERMINAL_ID": term}, clear=True):
+                self.assertEqual(pk.driver_identity(args)[0], want, term)
+        add("--status", "driver", "--pane", "")                                   # the skills' own command, in the app
+        add("--status", "driver", "--pane", "", rc=3, e={**env, "HC_TERMINAL_ID": "t9"})   # a lane may not register
+        self.assertEqual(pk.latest_record("t1", path=log)[0]["kind"], "driver")
+
+
+# ---------- no direct calls ----------------------------------------------------------------
+
+PROGRAMS = {"herdr", "hc", "herdr-app"}
+SHELL = re.compile(r"(?:^|[;&|(`]|\$\(|\b(?:exec|env|then|do|else|if|!|xargs|nohup|command)\s)\s*(?:\S*/)?(herdr|hc|herdr-app)(?=\s+[a-z-]|\s*$|\))", re.M)
+PRINTS = {"print", "error", "Refused", "Stop", "add_argument", "ArgumentParser", "compile", "search", "sub", "match", "findall"}
+
+
+def python_calls(text):
+    """Lines of Python that name a program: as a word on its own, or first in a shell command given to a call."""
+    tree, found = ast.parse(text), []
+    base = lambda v: isinstance(v, ast.Constant) and isinstance(v.value, str) and os.path.basename(v.value) in PROGRAMS \
+        and "/.config/" not in v.value        # a settings folder, not a program
+    pattern = lambda v: isinstance(v, ast.Call) and getattr(v.func, "attr", "") == "compile"
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.List, ast.Tuple)) and n.elts and base(n.elts[0]) and not any(map(pattern, n.elts[1:])):
+            found.append(n.lineno)
+        elif isinstance(n, (ast.Assign, ast.Return, ast.AnnAssign, ast.NamedExpr)) and n.value is not None and base(n.value):
+            found.append(n.lineno)
+        elif isinstance(n, ast.Call):
+            name = getattr(n.func, "attr", getattr(n.func, "id", ""))
+            if name in PRINTS:
+                continue
+            for arg in list(n.args) + [k.value for k in n.keywords]:
+                parts = arg.elts if isinstance(arg, (ast.List, ast.Tuple)) else [arg]
+                for x in parts:
+                    s = x.values[0] if isinstance(x, ast.JoinedStr) and x.values else x
+                    if base(x) and x is arg or isinstance(s, ast.Constant) and isinstance(s.value, str) and SHELL.search(re.sub(r"\S*/\.config/\S*", "", s.value)):
+                        found.append(n.lineno)
+    return sorted(set(found))
+
+
+def shell_calls(text):
+    out = []
+    for i, line in enumerate(text.splitlines(), 1):
+        code = re.sub(r"(^|\s)#.*", "", line)
+        code = re.sub(r"\bcommand -v \S+", "", code)
+        code = re.sub(r"\b(echo|printf)\b[^;|&]*", "", code)
+        if SHELL.search(code) or re.search(r"=\s*[\"'(]?\s*(?:\S*/)?(herdr|hc|herdr-app)[\"')\s]", code + "\n"):
+            out.append(i)
+    return out
+
+
+def direct_calls(name, text):
+    first = text.split("\n", 1)[0]
+    if name.endswith(".py") or "python" in first:
+        return python_calls(text)
+    if name.endswith((".sh", ".template")) or re.match(r"#!.*sh\b", first):
+        return shell_calls(text)
+    if name.endswith((".js", ".mjs", ".ts")):
+        return [i for i, x in enumerate(text.splitlines(), 1) if re.search(r"[\"'`](herdr|hc|herdr-app)(?=[\"'`]| [a-z-])", x)]
+    return []
+
+
+def scan(root):
+    names = subprocess.run(["git", "-C", root, "ls-files", "-co", "--exclude-standard"], capture_output=True, text=True, check=True).stdout.split("\n")
+    found = []
+    for n in names:
+        if not n or n.startswith(("plans/", "scripts/tests/")) or n == "scripts/herdr-ui.py" or not os.path.isfile(os.path.join(root, n)):
+            continue
+        try:
+            with open(os.path.join(root, n), encoding="utf-8") as f:
+                text = f.read()
+        except UnicodeDecodeError:
+            continue
+        found += [f"{n}:{i}" for i in direct_calls(n, text)]
+    return found
+
+
+class NoDirectCalls(unittest.TestCase):
+    def test_every_script_goes_through_the_adapter(self):
+        self.assertEqual(scan(REPO), [], "use herdr-ui.py: Tui / App / for_address, or `herdr-ui.py terminal ...` from a shell script")
+
+    def test_the_scan_sees_a_new_call(self):
+        for name, text in (("a.py", 'import subprocess\nsubprocess.run(["herdr", "pane", "list"])'),
+                           ("a.py", 'h = ["herdr"] + x'), ("a.py", 'HC = "hc"'), ("a.py", 'sh("sh", "-c", "cd /x && hc ls --json")'),
+                           ("a.py", 'sh(["ssh", host, f"herdr pane get {p}"])'), ("a.py", 'run(["/opt/bin/herdr-app", "ls"])'),
+                           ("a.py", 'def f():\n    return shutil.which("hc")'),
+                           ("a.sh", "herdr pane list"), ("a.sh", 'x="$(herdr pane get "$p")"'), ("a.sh", "H=(herdr --machine x)"),
+                           ("a.sh", "true && hc ls"), ("tool", "#!/usr/bin/env bash\nif herdr pane get x; then :; fi"), ("a.js", 'spawn("hc", ["ls"])')):
+            with self.subTest(text=text):
+                self.assertTrue(direct_calls(name, text))
+
+    def test_text_about_herdr_is_not_a_call(self):
+        for name, text in (("a.py", '"""herdr pane list"""\nprint("herdr --machine x failed")'), ("a.py", 'D = {"herdr": 1}\nx = "herdr" in y'),
+                           ("a.py", 'R = [("herdr", re.compile(r"herdr\\s+x"))]\ndef f():\n    return expand("~/.config/herdr")'),
+                           ("a.sh", "# herdr pane list"), ("a.sh", 'echo "herdr pane: not installed" >&2'), ("a.sh", "command -v herdr >/dev/null")):
+            with self.subTest(text=text):
+                self.assertFalse(direct_calls(name, text))
+
+    def test_the_scan_reads_new_files_in_any_folder(self):
+        with tempfile.TemporaryDirectory() as t:
+            subprocess.run(["git", "init", "-q", t], check=True)
+            os.makedirs(t + "/skill/scripts")
+            with open(t + "/skill/scripts/new.py", "w") as f:
+                f.write('import os\nos.system("herdr pane list")\n')
+            self.assertEqual(scan(t), ["skill/scripts/new.py:2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

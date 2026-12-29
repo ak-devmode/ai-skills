@@ -596,12 +596,15 @@ def cmd_phase_end(a):
     return 0
 
 
+UNKNOWN = {"scope": None}
+
+
 def lane():
-    """The record by which this terminal is a lane, or None."""
+    """The record by which this terminal is a lane, None, or UNKNOWN: the log cannot be read, so it may be one, of any scope."""
     try:
         return load("dispatch-log").lane_open(terminal())
     except (OSError, ValueError):
-        return None
+        return UNKNOWN
 
 
 def scope_number(name):
@@ -618,7 +621,10 @@ def mine(name):
     broken = [{"broken": p} for p in bad]
     if not items:
         return broken
-    me, scopes, n = address(), {h["scope"] for h in held()}, scope_number((lane() or {}).get("scope"))
+    rec = lane()
+    if rec is UNKNOWN:
+        return broken + items
+    me, scopes, n = address(), {h["scope"] for h in held()}, scope_number((rec or {}).get("scope"))
     return broken + [i for i in items if i["by"] == me or i["scope"] in scopes or n and number(i["scope"]) == n]
 
 

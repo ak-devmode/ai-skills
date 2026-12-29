@@ -1,6 +1,7 @@
 """Tests for scripts/card-hook.py (scope 13.2, Task 2.3): what an agent is told at its start and at every turn, and that a
 failing hook never stops it. Runs in this process on the throwaway machine of test_card.py; the last class starts the script."""
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -89,6 +90,17 @@ class Stop(Hook):
         self.store.down = False
         self.card("send", at=LANE)
         self.assertEqual(self.hook("Stop", at=LANE), "")
+
+    def test_a_log_that_cannot_be_read_lets_no_lane_go(self):  # r1-12
+        self.store.down = True
+        self.raised(at=DRIVER)
+        os.makedirs(self.tmp + "/.config/herdr", exist_ok=True)
+        with open(self.tmp + "/.config/herdr/concurrency-log.jsonl", "a") as f:
+            f.write("{\n")
+        self.assertIn("card.py send --wait", self.hook("Stop", at=LANE))
+        self.store.down = False
+        self.card("send", at=LANE)
+        self.assertEqual(self.hook("Stop", at=LANE), "")                             # nothing left to lose
 
     def test_a_write_that_cannot_be_read_still_counts(self):  # r1-11
         with self.as_(DRIVER):

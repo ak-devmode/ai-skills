@@ -24,7 +24,8 @@ Usage:
   card.py take-over REPO/N                          this terminal now drives the scope
   card.py phase-end REPO/N PHASE NEXT|none          before the plan is marked Done
   card.py list [REPO/N]                             waiting and answered cards, unsent and refused writes
-  card.py send [--wait SECONDS]                     send the outbox; with --wait until nothing of this terminal's scope is left
+  card.py send [--wait SECONDS]                     send the outbox; with --wait until nothing of this terminal's scope is left.
+                                                    Exit 0 says only that: a refused write is printed, and stays in `list`
   card.py clear ID                                  drop a refused write, once dealt with
   `-` for any text reads it from stdin. Without the queue, --scope REPO/N says whose card it is when you drive several.
 Exit: 0 done, or waiting in the outbox (it says so) · 1 refused or failed · 2 usage · 3 rulings to look at first
@@ -397,10 +398,14 @@ def turn_for(view, card, scope, reading=False):
 
 
 def save_waits(scope):
-    """The waiting time that is over, into the plan's clock. Never in the way."""
+    """The waiting time that is over, into the plan's clock, which only the owner writes. Never in the way."""
     sys.stdout.flush()
-    got = get("/api/cards", scope=scope) if turn_of(scope) else None
-    if got:
+    if not turn_of(scope):
+        return
+    got = get("/api/cards", scope=scope)
+    if not got:
+        print(f"card.py: waiting time of {scope} not saved: the queue does not answer. `card.py send` saves it, before the plan is marked Done", file=sys.stderr)
+    else:
         try:
             load("card_wait").record(got["cards"])
         except Exception as exc:  # it promises not to raise; a card must not fail on a chart
@@ -723,6 +728,9 @@ def cmd_send(a):
     for i in left:
         if "broken" in i:
             print(line(i))
+    if not left:                                         # what the collector sent, too: it saves no time
+        for scope in sorted({h["scope"] for h in held()}):
+            save_waits(scope)
     print(f"{len(left)} writes of yours still wait" if left else "Nothing of yours is waiting")
     return 1 if left else 0
 

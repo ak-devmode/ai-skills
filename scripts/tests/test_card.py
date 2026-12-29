@@ -804,6 +804,19 @@ class Read(CardBase):
             self.card("read", cid)
         self.assertEqual(seen, [[cid]] * 3)
 
+    def test_waiting_time_that_was_not_saved(self):  # r1-22
+        """Said, and `send` saves it: also when the collector sent the phase's end."""
+        cid = self.answered(blocks_phase=True)
+        self.store.down = True
+        self.assertIn("waiting time of app/9 not saved", self.card("phase-end", self.SCOPE, "9.1", "none"))
+        self.store.down = False
+        with self.as_(DRIVER):
+            CARD.deliver()
+        fake, real = mock.Mock(), CARD.load
+        with mock.patch.object(CARD, "load", lambda name: fake if name == "card_wait" else real(name)):
+            self.card("send")
+        self.assertEqual([[c["id"] for c in call.args[0]] for call in fake.record.call_args_list], [[cid]])
+
 
 class NoAnswerFromAnAgent(unittest.TestCase):
     PRESS = re.compile(r"X-Pressed-In|/answer\b|undo-ruling|rulings/[^\s\"']*/undo", re.I)

@@ -651,10 +651,13 @@ class App(Ui):
         return f"{self.agent(g) or (g.get('foreground') or {}).get('name') or 'an unknown program'} ({self.state(g)})"
 
     def busy(self, claimed):
-        """How many lanes of this machine are at work, those just started (`claimed`) included."""
-        rows = run_json(["hc", "ls", "--json", "--label", LANE_LABEL + "=1"], run=self.run).get("terminals") or []
-        here = [(t["address"].rpartition("/"), t.get("status")) for t in rows]
-        return sum(1 for (host, _, t), st in here if (host or None) == self.m and (self.STATES.get(st) in ("working", "blocked") or not st and t in claimed))
+        """How many lanes of this machine are at work, those just started (`claimed`) included, or raise when that cannot be said."""
+        rows = run_json(["hc", "ls", "--json", "--label", LANE_LABEL + "=1"], run=self.run)
+        try:
+            here = [(t["address"].rpartition("/"), t.get("status")) for t in rows["terminals"]]
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise Stop(f"the Herdr app did not list its lanes ({exc!r}): {str(rows)[:80]}")
+        return sum(1 for (host, _, t), st in here if (host or None) == self.m and (st and self.STATES.get(st) not in ("idle", "done") or not st and t in claimed))
 
     def status(self, lane):
         """As Tui.status. A lane whose program has ended is done."""

@@ -280,20 +280,32 @@ def busy_count(h, tabs, panes, claims):
 
 
 def working(host, machine, claims):
-    """Lanes at work on a machine, of both programs."""
-    ui, n = herdr_ui(), 0
-    with contextlib.suppress(Refused):
+    """(lanes at work on a machine, of both programs; why that is not all of them, "" when it is). A program that is not on the
+    machine, or whose server does not run, has none."""
+    ui, n, unknown = herdr_ui(), 0, []
+
+    def tui():
         h = Herdr(machine)
-        n += busy_count(h, h.tabs(), h.panes(), claims)
-    with contextlib.suppress(ui.Stop):
-        n += ui.App(machine, run=sh).busy({k.partition(":")[2] for k in claims if k.startswith(host + ":")})
-    return n
+        return busy_count(h, h.tabs(), h.panes(), claims)
+    for name, count in (("herdr", tui), ("hc", lambda: ui.App(machine, run=sh).busy({k.partition(":")[2] for k in claims if k.startswith(host + ":")}))):
+        try:
+            n += count()
+        except (Refused, ui.Stop, KeyError, TypeError) as exc:
+            if not ui.missing(name, str(exc)) and '"server_not_running"' not in str(exc):
+                unknown.append(f"{name}: {exc}")
+    return n, "; ".join(unknown)
 
 
 def room(host, machine, claims, over=False, ask=True):
     """Whether one more lane may start there. Says on stderr what is unusual about it."""
     normal, most = LIMITS.get(host, (None, None))
-    n = working(host, machine, claims) + 1 if most else 0
+    n, unknown = working(host, machine, claims) if most else (0, "")
+    n += 1
+    if unknown:
+        print(f"herdr-slot: how many agents work on {host} is not known ({unknown})", file=sys.stderr)
+        if ask and not over:
+            print("herdr-slot: ask Alex, then rerun with --over (or place it on homelab2026)", file=sys.stderr)
+            return False
     if most and n > most and ask and not over:
         print(f"herdr-slot: this would be agent {n} working on {host}; past {most} ask Alex, "
               "then rerun with --over (or place it on homelab2026)", file=sys.stderr)

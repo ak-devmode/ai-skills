@@ -752,6 +752,21 @@ class Grid(Base):
         self.assertEqual((self.now(review)["labels"]["driver"], self.now(review)["labels"]["scope"]), ("ak-mba2025/t1", "13"))
         self.assertIn(review, self.tabs()["13 lanes"])
 
+    def test_a_count_that_cannot_be_read_is_not_zero(self):
+        slot = UI.slots()
+        app, tui = (0, '{"terminals": []}', ""), (0, '{"result": {"tabs": [], "panes": []}}', "")
+        gone = lambda p: (1, "", f"[Errno 2] No such file or directory: '{p}'")
+        for hc, herdr, fits in ((app, tui, True), (gone("hc"), tui, True), (app, gone("herdr"), True), (app, (1, '{"error":{"code":"server_not_running"}}', ""), True),
+                                ((1, "", "timed out"), tui, False), ((0, "{}", ""), tui, False), ((0, '{"terminals": null}', ""), tui, False), ((0, "[]", ""), tui, False),
+                                (app, (1, "", "timed out"), False), (app, (0, "", ""), False), (app, (0, '{"result": {"tabs": null}}', ""), False)):
+            with self.subTest(hc=hc, herdr=herdr), unittest.mock.patch.object(slot, "sh", lambda cmd, **kw: hc if cmd[0] == "hc" else herdr), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(slot.room("ak-mba2025", None, {}), fits)
+                self.assertEqual("not known" in err.getvalue(), not fits)
+                self.assertTrue(slot.room("ak-mba2025", None, {}, over=True))
+                self.assertTrue(slot.room("ak-mba2025", None, {}, ask=False))
+                self.assertTrue(slot.room("homelab2026", None, {}))
+
     def test_a_lane_no_space_here_can_show(self):
         """On another machine, or from a terminal that is in no space: nested by its driver label alone."""
         far_machine(self.tmp)

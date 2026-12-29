@@ -21,6 +21,7 @@ class Server:
         self.ids = itertools.count(1)
         self.tabs, self.panes, self.ran, self.moved, self.gone, self.screen = [], {}, [], {}, set(), ""
         self.machines, self.sshed, self.during = [{"id": "m1", "label": "homelab2026", "target": "homelab2026"}], [], {}
+        self.app = 0, '{"terminals": []}', ""                   # what hc answers
         self.tab("w1", "main")
 
     def tab(self, ws, label):
@@ -68,6 +69,8 @@ class Server:
             for p in self.panes.values():
                 p.update(busy=False, agent=None)
             return 0, "", ""
+        if cmd[0] == "hc":
+            return self.app
         if cmd[0] != "herdr":
             return 1, "", "unexpected " + cmd[0]
         a = cmd[3:] if cmd[1] == "--machine" else cmd[1:]

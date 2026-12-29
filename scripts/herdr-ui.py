@@ -194,10 +194,13 @@ class Ui:
         self.m, self.run = machine, run or sh
 
     def ssh(self, machine):
-        """What ssh calls a machine the program knows by `machine`: its own name for one need not be that. None: this one."""
-        if not machine or machine.split(".")[0].lower() == this_machine():
+        """What ssh calls a machine the program knows by `machine`: its own name for one need not be that. None: this one, which is
+        meant only by no name, or by its very own where the program gives that to no other: `<this one>.example.net` is another."""
+        if not machine:
             return None
         hits = {m.get("target") for m in self.machines() if machine.lower() in [str(m.get(k) or "").lower() for k in ("id", "label", "name")]}
+        if not hits and machine.lower() == this_machine():
+            return None
         if len(hits) != 1 or not all(hits):
             raise Stop(f"{machine} is not one machine this Herdr has an ssh name for")
         return hits.pop()
@@ -275,7 +278,7 @@ class Ui:
             raise Stop("reply refused: it does not open with a lane tag [lane <machine>/<workspace>/<agent> <packet-id>]")
         host, space, agent = tag.groups()
         w = self.who(lane)
-        if host.split(".")[0].lower() != w["host"] or agent not in w["names"] or w["space"] not in (None, space):
+        if host.lower() != w["host"] or agent not in w["names"] or w["space"] not in (None, space):
             raise Stop(f"reply refused: the card is from {agent} in {space} on {host}, not {' or '.join(w['names'])}"
                        + (f" in {w['space']}" if w["space"] else "") + f" on {w['host']}")
         why = ""
@@ -305,7 +308,9 @@ class Tui(Ui):
 
     def machines(self):
         rows = run_json(self.cmd(None, "machine", "list", "--json"), run=self.run)
-        return rows if isinstance(rows, list) else []
+        if not isinstance(rows, list):
+            raise Stop("the terminal version did not say which machines it knows")
+        return rows
 
     def reachable(self, timeout=60):
         """(whether the program answers for this machine, why)"""
@@ -331,7 +336,7 @@ class Tui(Ui):
         """Whose cards this pane answers, and what runs in it. A card names its agent by pane id, or by the agent's own name."""
         p = self.get(lane)
         name = run_json(self.h + ["agent", "get", lane]).get("agent", {}).get("name") if p.get("agent") else None
-        return {"host": (self.m or this_machine()).split(".")[0].lower(), "space": p["workspace_id"], "names": [lane] + [name] * bool(name),
+        return {"host": (self.m or this_machine()).lower(), "space": p["workspace_id"], "names": [lane] + [name] * bool(name),
                 "agent": p.get("agent"), "state": p.get("agent_status") or "unknown"}
 
     def status(self, lane):
@@ -505,7 +510,10 @@ class App(Ui):
         return cut(a) == cut(b)
 
     def machines(self):
-        return run_json(["hc", "machine", "ls", "--json"], run=self.run).get("machines") or []
+        d = run_json(["hc", "machine", "ls", "--json"], run=self.run)
+        if not isinstance(d, dict) or not isinstance(d.get("machines"), list):
+            raise Stop("the Herdr app did not say which machines it knows")
+        return d["machines"]
 
     def reachable(self, timeout=60):
         rc, out, _ = self.run(["hc", "machine", "ls", "--json"], timeout=timeout)
@@ -536,7 +544,7 @@ class App(Ui):
         g = self.get(lane)
         host, _, t = g["address"].rpartition("/")
         app = self.agent(g)
-        return {"host": (host or this_machine()).split(".")[0].lower(), "space": None, "names": [t],
+        return {"host": (host or this_machine()).lower(), "space": None, "names": [t],
                 "agent": "claude" if app == "claude-code" else app, "state": self.state(g)}
 
     @staticmethod

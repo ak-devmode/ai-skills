@@ -655,6 +655,19 @@ class Replies(Base):
                     self.assertIn("reply refused", self.ui(env, "reply", lane, text, rc=1))
                 self.assertEqual(self.now(lane)["got"], [tag], "nothing is typed on a refusal")
 
+    def test_a_card_from_a_machine_named_almost_like_this_one(self):
+        for kind in ("tui", "app"):
+            env, lane, _ = self.asker(kind)
+            self.assertIn("reply refused", self.ui(env, "reply", lane, self.TAG.format(UI.this_machine() + ".example.net", "w1", lane), rc=1))
+            self.assertEqual(self.now(lane)["got"], [])
+
+    def test_no_machine_is_known_from_a_list_that_cannot_be_read(self):
+        bad = lambda cmd, timeout=None: (0, "sorry", "")
+        for ui in (UI.Tui, UI.App):
+            for name in ("box", UI.this_machine()):
+                with self.assertRaisesRegex(UI.Stop, "which machines it knows"):
+                    ui(run=bad).ssh(name)
+
     def test_a_card_that_names_its_agent(self):
         env, lane, _ = self.asker("tui")
         name = self.now(lane)["agent_name"]

@@ -327,6 +327,19 @@ class TestSlot(unittest.TestCase):
         self.assertEqual(self.go("free", lane, "--machine", "big")[0], 0)
         self.assertEqual((self.s.sshed, [r["status"] for r in self.log("homelab2026")]), (["homelab2026"], ["dispatched", "released"]))
 
+    def test_a_machine_named_almost_like_this_one_is_another(self):
+        """Its lanes are recorded there, and what runs in them is ended there: the same process id here is somebody else's."""
+        name = "ak-mba2025.example.net"
+        at = ("--machine", name, "--workspace", "w1")
+        rc, _, err = self.go("claim", "--scope", "9", *at)
+        self.assertEqual((rc, "is not one machine" in err, len(self.s.panes)), (1, True, 1), err)
+        self.s.machines = [{"id": "m1", "label": name, "target": "homelab2026"}]
+        lane = self.claim(*at)[1].split()[0]
+        self.assertEqual([len(self.log(x)) for x in ("homelab2026", "")], [1, 0])
+        with mock.patch.object(self.m.os, "kill", side_effect=AssertionError("ended a process of this machine")):
+            self.assertEqual(self.go("free", lane, "--machine", name)[0], 0)
+        self.assertEqual(self.s.sshed, ["homelab2026"])
+
     def test_a_claim_beside_a_free_takes_another_pane(self):
         """`free` has emptied the pane and has yet to release it: a lane claimed there now would be released with the last one."""
         lane = self.claim("--name", "t")[1].split()[0]

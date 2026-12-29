@@ -122,7 +122,7 @@ def check_scope(scope):
 # ---------- files --------------------------------------------------------------------------
 
 def folder(name):
-    """~/.local/state/decision-queue/<name>, for its owner only: outbox, refused, unshown, turns, claims."""
+    """~/.local/state/decision-queue/<name>, for its owner only: outbox, refused, unshown, turns, claims, asked."""
     top = os.path.expanduser("~/.local/state/decision-queue")
     path = os.path.join(top, name)
     for d in (top, path):
@@ -355,14 +355,24 @@ def find(card, scope=None):
         raise Refuse(f"{card!r} is not a card's id")
     status, view = call("GET", f"/api/cards/{card}")
     if status == 200 and "turn" in view:
+        remember(view, view["asked_by"])
         return view, view["scope"]
     if scope:
         return None, check_scope(scope)
-    mine = [i["scope"] for _, i in files("outbox") if i["card"] == card] or [h["scope"] for h in held()]
+    mine = [i["scope"] for box in ("outbox", "asked") for _, i in files(box) if i["card"] == card] or [h["scope"] for h in held()]
     if len(set(mine)) == 1:
         return None, mine[0]
     raise Refuse(f"no such card: {card}" if view.get("error") == "no_card" else
                  "the queue does not answer, so whose card this is is unknown: add --scope, or try again later. Nothing was saved")
+
+
+def remember(view, asker):
+    """Keep the turn a card shows for the terminal that asked it: it sends that one while the queue is down (contract 7.7)."""
+    path = os.path.join(folder("asked"), view["id"] + ".json")
+    if view["state"] in ("decided", "expired"):
+        drop(path)
+    elif asker == address() and view["turn"] and view.get("scope"):
+        write(path, {"card": view["id"], "scope": view["scope"], "turn": view["turn"], "by": asker})
 
 
 def turn_for(view, card, scope, reading=False):
@@ -379,8 +389,11 @@ def turn_for(view, card, scope, reading=False):
         if view["turn"]:
             return view["turn"]
         raise Refuse(f"nobody drives {scope} yet, so this cannot be saved")
+    seen = None if view else next((i for _, i in files("asked") if i["card"] == card and i["by"] == address()), None)
+    if seen:
+        return seen["turn"]
     raise Refuse(f"only the driver of {scope} or the terminal that asked may do this" if view else
-                 "the queue does not answer, and this terminal does not drive the scope. Nothing was saved: try again later")
+                 "the queue does not answer, and this terminal neither drives the scope nor saw who does. Nothing was saved: try again later")
 
 
 def save_waits(scope):
@@ -467,6 +480,7 @@ def cmd_raise(a):
     if state == "decided":
         print(f"SETTLED {cid} by Alex's ruling of {ruling['created_at'][:10]}. His words:\n{ruling['answer']}")
         return 0
+    remember({**reply, "scope": card["scope"]}, card["asked_by"])
     print(f"RAISED {cid}: {state}" + (". The ruling no longer counts, so Alex is asked" if ruling else ""))
     if state == "expired":
         print("Its phase is over. If you still need the answer, raise it again in the present phase")

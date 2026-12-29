@@ -587,6 +587,24 @@ class Outbox(CardBase):
             t.join(10)
         self.assertEqual(out, [{}])
 
+    def test_who_asked_can_write_while_the_queue_is_down(self):  # r1-14
+        early = self.raised(at=LANE)                                # nobody drives it yet: no turn was seen
+        self.owned()
+        cid, door = self.raised(at=LANE), self.raised(at=LANE, door="one-way")
+        self.store.down = True
+        self.assertIn("nor saw who does", self.card("decide", early, "Hidden", "--words", "hide", "--scope", self.SCOPE, rc=1, at=LANE))
+        self.assertIn("QUEUED", self.card("said", door, "go ahead", at=LANE))
+        self.assertIn("QUEUED", self.card("decide", cid, "Hidden", "--words", "hide them", at=LANE))
+        self.store.down = False
+        self.card("send", at=LANE)
+        self.assertEqual((self.stands(cid), self.store.cards[door]["said"]["words"]), ("decided", "go ahead"))
+        self.owned(at=DRIVER, session="later")
+        self.store.down = True
+        self.card("said", door, "stop", at=LANE)
+        self.store.down = False
+        self.card("send", at=LANE)
+        self.assertEqual((self.store.cards[door]["said"]["words"], len(self.box("refused"))), ("go ahead", 1))   # an old turn stays an old turn
+
     def test_a_lost_reply_is_the_same_write_again(self):
         self.store.lose = 1
         cid = self.raised()

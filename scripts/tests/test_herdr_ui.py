@@ -24,15 +24,20 @@ from _helpers import REPO, SCRIPTS, far_machine, load, run
 UI = load("herdr-ui.py")
 FAKE = "#!" + sys.executable + r''' -IS
 # What each answers is copied from the real programs (herdr --skill, hc --help, and calls tried on throwaway terminals).
-import json, os, re, shlex, sys, time
+import fcntl, json, os, re, shlex, sys, time
 me, a = os.path.basename(sys.argv[0]), sys.argv[1:]
 path = os.environ["FAKE_STATE"]
+turn = open(path + ".lock", "w")            # one call at a time, as the real programs' servers take them
+fcntl.flock(turn, fcntl.LOCK_EX)
 st = json.load(open(path))
 st["calls"].append([me] + a)
 T, S, HOST = st["t"], st["s"], "ak-mba2025"
 out, rc = {}, 0
+def save():
+    with open(path, "w") as f: json.dump(st, f)
 def done():
-    json.dump(st, open(path, "w"))
+    save()
+    fcntl.flock(turn, fcntl.LOCK_UN)
     print(out if isinstance(out, str) else json.dumps({"result": out} if me == "herdr" else out), end="")
     sys.exit(rc)
 def fail(code, kind, text):
@@ -230,8 +235,10 @@ elif me == "hc":
             if st["dies"]: x.update(agent=None, status=None, prog="")
             if x.get("draft"):                      # held by a person's draft, during which the terminal may change
                 x.update(x.pop("draft"))
-                json.dump(st, open(path, "w"))
+                save()
+                fcntl.flock(turn, fcntl.LOCK_UN)
                 time.sleep(st["hold"])
+                fcntl.flock(turn, fcntl.LOCK_EX)
                 st = json.load(open(path))
                 T, x = st["t"], st["t"][t]
             if x["state"] != "live": fail(11, "finished", t + " has finished")
@@ -240,7 +247,8 @@ elif me == "hc":
             if "--if" in a and word != opt("--if"): fail(10, "status_mismatch", "%s is %s, not %s" % (t, word or "silent", opt("--if")))
             if st["late"]: x.update(agent=None, status=None, prog="")          # it has ended, and the app has not noticed yet
             typed(x, a[-1])
-            json.dump(st, open(path, "w"))
+            save()
+            fcntl.flock(turn, fcntl.LOCK_UN)
             time.sleep(st["linger"])                # having typed, it stays to see whether a turn starts
             out = {"started": None if word is None else word == "working", "status": word, "turn": 0}
         elif a[0] == "get": out = dict(row(t), status=status(x), **({} if st["mute"] else {"labels": x["labels"], "parent": x.get("parent")}), pid=1, exit_code=x.get("exit_code"),
@@ -735,17 +743,24 @@ class Grid(Base):
         self.ui(env, "close", far, "--force")
         self.assertEqual(self.tree("13 lanes"), before)
 
-    def test_two_starts_do_not_choose_at_once(self):
-        env, slot, got = self.cockpit(), UI.slots(), []
-        with unittest.mock.patch.dict(os.environ, env, clear=True):
-            with slot.Lock():
-                p = subprocess.Popen([sys.executable, os.path.join(SCRIPTS, "herdr-ui.py"), "start", "a", "--scope", "13", "--cwd", self.tmp, "--", "sleep", "9"],
-                                     env=env, stdout=subprocess.PIPE, text=True)
-                time.sleep(1.5)
-                self.assertIsNone(p.poll())
-                self.assertEqual(list(self.tabs()), ["1"])
-            got.append(p.communicate(timeout=30)[0].strip())
-        self.assertIn(got[0], self.tabs()["13 lanes"])
+    def test_two_starts_at_once_take_two_places(self):
+        """Two processes, one place left: each gets a place, its own command and its own record."""
+        env = self.cockpit()
+        for i in range(5):
+            self.lane(env, f"l{i}")
+        two = [subprocess.Popen([sys.executable, os.path.join(SCRIPTS, "herdr-ui.py"), "start", name, "--scope", "13", "--over", "--cwd", self.tmp, "--", "sleep", n],
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for name, n in (("a", "7"), ("b", "8"))]
+        said = [p.communicate(timeout=60) for p in two]
+        self.assertEqual([p.returncode for p in two], [0, 0], said)
+        a, b = (out.strip() for out, _ in said)
+        self.assertNotEqual(a, b)
+        self.assertEqual([(self.now(t)["prog"], self.now(t)["labels"]["port.name"]) for t in (a, b)], [("sleep 7", "a"), ("sleep 8", "b")])
+        rows = [json.loads(x) for x in Path(self.tmp, ".config/herdr/concurrency-log.jsonl").read_text().splitlines()]
+        self.assertEqual({(r["terminal_id"], r["task"]) for r in rows} & {(t, n) for t in (a, b) for n in "ab"}, {(a, "a"), (b, "b")})
+        tabs = self.tabs()
+        self.assertEqual(sorted(t in tabs["13 lanes"] for t in (a, b)), [False, True])
+        self.assertEqual(sorted(t in tabs["13 lanes 2"] for t in (a, b)), [False, True])
+        self.assertEqual([self.shape(n) for n in ("13 lanes", "13 lanes 2")], [self.EVEN] * 2)
 
     def test_a_title_that_cannot_be_set_is_said_and_the_lane_kept(self):
         env = self.cockpit(breaks="pane.rename")

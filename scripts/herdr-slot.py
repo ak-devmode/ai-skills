@@ -9,9 +9,10 @@ panes, under a lock, and takes, tab by tab (`<scope> lanes`, `<scope> lanes 2` â
   2. a hole left by a closed pane, where the grid can be put back: a column that is one pane
      high in a three-column tab, or a tab down to its last pane
 or, when no tab has room, a new lanes tab of six.
-A pane is empty when its foreground process is the shell itself, no agent is attached, and nobody
-claimed it in the last CLAIM_S seconds (the time between its handing out and its launch; kept in
-~/.config/herdr/slots.json for that window only). `free` empties a pane and keeps it, which is
+A pane is empty when its foreground process is the shell itself, no agent is attached, no lane has it
+in the dispatch log of its machine (however long ago it was claimed; a log that cannot be read hands
+out nothing), and nobody claimed it in the last CLAIM_S seconds. Those, in ~/.config/herdr/slots.json,
+count as working: it is the time between a pane's handing out and its launch. `free` empties a pane and keeps it, which is
 what teardown runs instead of `herdr pane close`.
 
 A pane is handed out only once its shell is proved to be in --cwd and it is claimed as a lane in the dispatch log of the
@@ -247,8 +248,8 @@ def slot_name(h, pane):
     return f"a{ids.index(pane) + 1}"
 
 
-def is_free(h, p, claims):
-    if p.get("agent") or taken(h, p["pane_id"], claims):
+def is_free(h, p, claims, lanes):
+    if p.get("agent") or p["pane_id"] in lanes or taken(h, p["pane_id"], claims):
         return False
     return h.foreground(p["pane_id"])[2]
 
@@ -282,7 +283,7 @@ def resolve(h, a, tabs, panes):
     return ws, f"{label} lanes"
 
 
-def find(h, ws, base, cwd, tabs, panes, claims):
+def find(h, ws, base, cwd, tabs, panes, claims, lanes):
     ours = []
     for t in tabs:
         m = LANES.match(t["label"])
@@ -295,7 +296,7 @@ def find(h, ws, base, cwd, tabs, panes, claims):
             continue
         rects = ordered(h.rects(next(iter(inside))))
         free = [(bool(inside[r["pane_id"]].get("label")), i, r["pane_id"]) for i, r in enumerate(rects)
-                if r["pane_id"] in inside and is_free(h, inside[r["pane_id"]], claims)]
+                if r["pane_id"] in inside and is_free(h, inside[r["pane_id"]], claims, lanes)]
         pane = min(free)[2] if free else refill(h, rects, cwd)
         if pane:
             return pane, t["label"]
@@ -339,7 +340,11 @@ def hand_out(a, h, tui, stop, cwd, held, helper):
             return 4
         if normal and n > normal:
             print(f"herdr-slot: warning â€” agent {n} working on {h.host} (normal is up to {normal})", file=sys.stderr)
-        pane, label = find(h, ws, base, cwd, tabs, panes, claims)
+        try:      # after the lock: a claim that ended before it is in the log, one still under way holds its PaneLock
+            lanes = tui.open_lanes()
+        except stop as exc:
+            raise Refused(f"no pane can be handed out: {exc}")
+        pane, label = find(h, ws, base, cwd, tabs, panes, claims, lanes)
         held.enter_context(PaneLock(h, pane))
     try:
         slot = slot_name(h, pane)
@@ -415,6 +420,11 @@ def let_go(a, h):
 def cmd_status(a):
     h = Herdr(a.machine)
     claims, tabs, panes = read_claims(), h.tabs(), h.panes()
+    ui = herdr_ui()
+    try:
+        lanes = ui.Tui(a.machine, run=sh).open_lanes()
+    except ui.Stop as exc:
+        raise Refused(f"which panes are free is not known: {exc}")
     for t in tabs:
         inside = {p["pane_id"]: p for p in panes if p["tab_id"] == t["tab_id"]}
         if not LANES.match(t["label"]) or not inside:
@@ -423,7 +433,7 @@ def cmd_status(a):
         print(f"{t['label']}  ({t['workspace_id']}, {len(rects)} of 6 panes)")
         for i, r in enumerate(rects, 1):
             p = inside[r["pane_id"]]
-            state = "free" if is_free(h, p, claims) else (p["agent_status"] if p.get("agent") else "in use")
+            state = "free" if is_free(h, p, claims, lanes) else (p["agent_status"] if p.get("agent") else "in use")
             print(f"  a{i}  {p['pane_id']:<9} {state:<8} {p.get('label') or ''}")
     n, most = busy_count(h, tabs, panes, claims), LIMITS.get(h.host)
     print(f"{n} working on {h.host}" + (f" (normal to {most[0]}, ask past {most[1]})" if most else ""))

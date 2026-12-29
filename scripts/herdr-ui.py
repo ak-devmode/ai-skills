@@ -215,6 +215,10 @@ class Ui:
         host, _, own = lane.rpartition("/")
         on_log(self.ssh(host or self.m), "op_lane", address=own, task=task, scope=scope or "", status="dispatched", cwd=cwd, log=self.trial)
 
+    def open_lanes(self):
+        """Every terminal of this machine that a lane has, or raise when the log cannot say."""
+        return set(on_log(self.ssh(self.m), "op_open_lanes", log=self.trial))
+
     def release(self, lanes):
         """The other end of record(): for terminals in which nothing of the lane runs any more."""
         there = {}

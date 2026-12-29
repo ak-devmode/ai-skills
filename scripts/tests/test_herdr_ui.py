@@ -638,6 +638,7 @@ class Replies(Base):
     def asker(self, kind):
         """A Claude that asked, at its input line: (env, address, its card's lane tag)."""
         env = self.world(kind)
+        Path(self.tmp, ".config/herdr/concurrency-log.jsonl").unlink(missing_ok=True)      # new terminals, so no lane has one yet
         lane = self.ui(env, "start", "a", "--cwd", self.tmp, "--", "claude")
         self.put(lane, ran=[])
         return env, lane, self.TAG.format(UI.this_machine(), "w1" if kind == "tui" else "cwd-repo-abc123", lane)
@@ -870,7 +871,7 @@ class LaneRecords(Base):
         self.assertIn("was ended", self.ui(env, "start", "a", "--cwd", self.tmp, "--", "claude", rc=1))
         self.assertEqual((list(self.now()["t"]), [c for c in self.calls("hc") if c[1] == "send"]), (["t1"], []))
         env = self.world("tui")
-        self.assertIn("not handed out", self.ui(env, "start", "a", "--cwd", self.tmp, "--", "claude", rc=1))
+        self.assertIn("no pane can be handed out", self.ui(env, "start", "a", "--cwd", self.tmp, "--", "claude", rc=1))
         self.assertIsNone(self.now("w1:p2")["agent"], "nothing was started in it")
 
     def test_a_ported_lane_is_recorded_and_its_driver_is_not(self):

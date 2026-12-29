@@ -253,13 +253,58 @@ class TestSlot(unittest.TestCase):
                          [(lane, "dispatched", "homelab2026"), (lane, "released", "homelab2026")])
         self.assertEqual(self.log(), [])
 
+    def test_a_lanes_pane_is_handed_out_again_only_when_freed(self):
+        """However long ago it was claimed: its caller has yet to launch something there, or what ran there has ended."""
+        def claims(n, *at):
+            got = []
+            os.makedirs(self.m.state_dir(), exist_ok=True)
+            for _ in range(n):
+                self.m.write_claims({})                               # as after CLAIM_S
+                got.append(self.go("claim", "--scope", "9", *at)[1].split()[0])
+            return got
+        for at in ((), ("--machine", "homelab2026", "--workspace", "w1")):
+            with self.subTest(at=at):
+                got = claims(7, *at)
+                self.assertEqual(len(set(got)), 7, got)
+                self.m.write_claims({})
+                self.assertRegex(self.go("status", *at[:2])[1], got[0] + r" +in use")
+                self.assertEqual(self.go("free", got[0], *at[:2])[0], 0)
+                self.assertRegex(self.go("status", *at[:2])[1], got[0] + r" +free")
+                self.assertEqual(claims(1, *at), got[:1])
+            for p in self.s.panes.values():
+                p.update(busy=True)
+
+    def test_one_claim_reads_the_records_once(self):
+        """Over ssh each reading costs a connection, and there may be many panes to ask about."""
+        at, asked = ("claim", "--scope", "9", "--machine", "homelab2026", "--workspace", "w1"), []
+        for _ in range(3):
+            self.go(*at)
+        ui = self.m.herdr_ui()
+        with mock.patch.object(self.m, "herdr_ui", return_value=ui), \
+                mock.patch.object(ui, "on_log", lambda ssh, fn, real=ui.on_log, **kw: asked.append(fn) or real(ssh, fn, **kw)):
+            self.assertEqual(self.go(*at)[0], 0)
+        self.assertEqual(asked, ["op_open_lanes", "op_lane"])
+
+    def test_no_pane_while_the_records_cannot_be_read(self):
+        path = os.path.join(self.tmp.name, ".config/herdr/concurrency-log.jsonl")
+        self.claim()
+        before = len(self.s.panes)
+        for bad in ("{not json\n", "7\n"):
+            with open(path, "a") as f:
+                f.write(bad)
+            for cmd in ("claim", "helper"):
+                rc, out, err = self.go(cmd, "--scope", "9")
+                self.assertEqual((rc, out, "unreadable" in err), (1, "", True), err)
+            self.assertEqual((len(self.s.panes), self.go("status")[0]), (before, 1), "none is made, and none is called free")
+
     def test_no_record_no_pane(self):
         path = os.path.join(self.tmp.name, ".config/herdr/concurrency-log.jsonl")
-        os.makedirs(path)                                     # nothing can be written there
+        os.makedirs(os.path.dirname(path))
+        os.symlink("/gone/log", path)                         # it has no records, and nothing can be written there
         rc, out, err = self.go("claim", "--name", "t")
         self.assertEqual((rc, out, "not handed out" in err), (1, "", True), err)
         self.assertEqual(self.m.read_claims(), {})
-        os.rmdir(path)
+        os.remove(path)
         lane = self.go("claim", "--name", "t")[1].split()[0]
         os.rename(path, path + ".old")
         os.makedirs(path)

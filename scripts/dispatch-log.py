@@ -89,7 +89,7 @@ def append(rec, log):
 # ---------- whose terminal it is ------------------------------------------------------------------------------------------
 
 def records(address, path, host):
-    """Every record of a pane or app terminal on `host`, or naming no machine, oldest first. ValueError when a line is not a
+    """Every record of a pane or app terminal (None: of each of them) on `host`, or naming no machine, oldest first. ValueError when a line is not a
     record. A missing log has none. Ids are per herdr server, so another machine's records never count."""
     try:
         with open(path, encoding="utf-8") as fh:
@@ -99,22 +99,30 @@ def records(address, path, host):
                 rec = json.loads(line)
                 if not isinstance(rec, dict):
                     raise ValueError(f"line {n} is not a record")
-                if address in (rec.get("pane_id"), rec.get("terminal_id")) and str(rec.get("machine") or "").strip().lower() in ("", host):
+                if address in (None, rec.get("pane_id"), rec.get("terminal_id")) and str(rec.get("machine") or "").strip().lower() in ("", host):
                     yield rec
     except FileNotFoundError:
         return
 
 
-def lane_open(address, log=None):
-    """The record by which a lane has this terminal, or None. A terminal claimed as a lane (kind `lane`) stays one until it is
-    released, whatever else is written about it. One dispatched without a claim, as before 13.1, is a lane until its task ends."""
-    lane = None
+def open_lanes(log=None, address=None):
+    """{terminal: the record by which a lane has it}, in one reading of the log. A terminal claimed as a lane (kind `lane`) stays
+    one until it is released, whatever else is written about it. One dispatched without a claim, as before 13.1, is a lane until
+    its task ends."""
+    lanes = {}
     for rec in records(address, os.path.expanduser(log or LOG), this_host()):
-        if rec.get("kind") == "lane":
-            lane = None if rec.get("status") == RELEASED else rec
-        elif not (lane and lane.get("kind") == "lane"):
-            lane = rec if rec.get("kind") != "driver" and rec.get("status") in OPEN else None
-    return lane
+        for own in {rec.get("pane_id"), rec.get("terminal_id")} - {None}:
+            lane = lanes.get(own)
+            if rec.get("kind") == "lane":
+                lanes[own] = None if rec.get("status") == RELEASED else rec
+            elif not (lane and lane.get("kind") == "lane"):
+                lanes[own] = rec if rec.get("kind") != "driver" and rec.get("status") in OPEN else None
+    return {own: rec for own, rec in lanes.items() if rec}
+
+
+def lane_open(address, log=None):
+    """The record by which a lane has this terminal, or None."""
+    return open_lanes(log, address).get(address)
 
 
 # ---------- run on the machine the terminal is on (snapshot_lib.Host), by whatever opens or closes one -------------------
@@ -133,6 +141,13 @@ def op_lane(address, task, scope, status, cwd=None, log=None):
 def op_lane_open(address, log=None):
     try:
         return lane_open(address, log)
+    except ValueError as exc:
+        raise Stop(f"dispatch log unreadable: {exc}")
+
+
+def op_open_lanes(log=None):
+    try:
+        return sorted(open_lanes(log))
     except ValueError as exc:
         raise Stop(f"dispatch log unreadable: {exc}")
 

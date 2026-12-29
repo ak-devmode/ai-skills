@@ -182,11 +182,15 @@ class Small(unittest.TestCase):
         asked.may_place.side_effect = pd.Stop("box is behind")
         st = {"port": "x", "ui": "tui", "src": None, "dst": "box", "driver": {}, "lanes": [{"sid": "a"}]}
         touched = unittest.mock.Mock(side_effect=AssertionError("something was touched"))
-        with unittest.mock.patch.multiple(pd, herdr=lambda kind, machine: asked, load=lambda p: st, Host=touched, settle=touched, save=touched):
+        order = unittest.mock.Mock()
+        order.attach_mock(asked.may_place, "asked")
+        host = lambda name: unittest.mock.Mock(op=touched)
+        with unittest.mock.patch.multiple(pd, herdr=lambda kind, machine: asked, load=lambda p: st, Host=host, settle=order.settled, save=touched):
             self.assertEqual([pd.lanes_refused(x, "tui", "box") for x in ([{}], [])], [["box is behind"], []])
             for step in (pd.cmd_stop, pd.cmd_go):
                 with self.assertRaisesRegex(pd.Stop, "nothing was stopped or moved: box is behind"):
                     step(unittest.mock.Mock(port="x", wait=0))
+        self.assertEqual([c[0] for c in order.mock_calls][-2:], ["settled", "asked"], "the wait can be long: go asks after it")
 
     def test_remap_prefers_the_longest_path(self):
         maps = [("/Users/a", "/home/a"), ("/Users/a/p/r", "/home/a/w/r-x")]

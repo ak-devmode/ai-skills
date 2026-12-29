@@ -639,10 +639,10 @@ def note(st, m, paths, panes):
 
 def cmd_go(a):
     st = load(a.port)
-    placeable(st)
     src, dst = Host(st["src"]), Host(st["dst"])
     members = [st["driver"]] + st["lanes"]
     settle(st, src, a.wait)
+    placeable(st)                        # after the wait, which can be long enough for main to move on
     maps = [tuple(m) for m in st["maps"]]
     for r in st["repos"]:
         ref = ref_of(st["port"], r)

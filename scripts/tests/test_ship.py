@@ -214,7 +214,7 @@ class Fixture(unittest.TestCase):
         self.t = self.tmp.name
         env = {"HOME": self.t, "SHIP_HOME": os.path.join(self.t, "ship"), "GIT_CONFIG_NOSYSTEM": "1",
                "GIT_CONFIG_GLOBAL": os.devnull, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "SHIP_NOTIFY": "0"}
         self.env = mock.patch.dict(os.environ, env)
         self.env.start()
         self.gh = FakeGH()
@@ -1429,6 +1429,53 @@ class ProdGate(Fixture):
         self.assertEqual(self.run_to("main", "s1"), 0, self.out)
         self.assertEqual(len(self.asked), 1)
         self.assertTrue(seen and all(x == 1 for x in seen), seen)
+
+    def test_prod_yes_is_asked_before_the_engine_reads_anything(self):  # Alex 2026-12-29
+        seen = []
+        real = ship.Engine.preflight
+        with mock.patch.object(ship.Engine, "preflight", lambda eng, r: (seen.append(len(self.asked)), real(eng, r))):
+            self.assertEqual(self.run_to("main", "s1"), 0, self.out)
+        self.assertTrue(seen and all(x == 1 for x in seen), seen)
+        self.assertEqual(len(self.asked), 1)
+
+    def test_a_resume_keeps_the_yes_for_the_same_intent(self):  # Alex 2026-12-29
+        rid_out = []
+        real = ship.Engine.level
+
+        def stop_once(eng, lv):
+            if lv == "main" and not rid_out:
+                rid_out.append(eng.run_id)
+                raise Stop("simulated")
+            return real(eng, lv)
+        with mock.patch.object(ship.Engine, "level", stop_once):
+            self.assertEqual(self.run_to("main", "s1"), 1)
+            self.assertEqual(len(self.asked), 1)
+            self.answer = None  # no TTY now: a resume that asked would STOP
+            self.assertEqual(self.ship("resume", rid_out[0]), 0, self.out)
+        self.assertEqual(len(self.asked), 1, "the resume did not ask again")
+        self.assertIn("main", [b for _, b, _ in self.gh.merges])
+
+    def test_a_kept_yes_is_for_one_intent_only(self):  # Alex 2026-12-29
+        self.answer = None
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        rid = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+        with open(os.path.join(self.t, "ship", "runs", rid, "journal.jsonl"), "a") as fh:
+            fh.write(json.dumps({"event": "prod-confirm", "hash": "0" * 64}) + "\n")
+        self.assertEqual(self.ship("resume", rid), 1)
+        self.assertIn("needs Alex's yes", self.out[-1])
+        self.assertNotIn("main", [b for _, b, _ in self.gh.merges])
+
+    def test_a_stop_and_a_done_notify(self):  # Alex 2026-12-29
+        calls = []
+
+        def boom(eng, lv):
+            raise Stop("simulated")
+        with mock.patch.object(ship, "notify", lambda t, b: calls.append((t, b))):
+            self.assertEqual(self.run_to("staging", "s1"), 0, self.out)
+            with mock.patch.object(ship.Engine, "level", boom):
+                self.assertEqual(self.run_to("staging", "s1"), 1)
+        self.assertTrue(calls[0][0].startswith("ship DONE "), calls)
+        self.assertTrue(calls[1][0].startswith("ship STOP ") and "simulated" in calls[1][1], calls)
 
     def test_a_staging_run_never_asks(self):
         self.assertEqual(self.run_to("staging", "s1"), 0, self.out)

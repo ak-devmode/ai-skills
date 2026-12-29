@@ -931,7 +931,8 @@ class LaneRecords(Base):
                  ("started by one on another machine", {"parent": "far/t1"}, [], False), ("an open lane", {}, [{"status": "dispatched"}], False),
                  ("a lane whose task has ended", {"parent": "t1"}, [{"status": "done"}], False), ("the app does not answer", None, [], False),
                  ("the app does not say who started it", {"mute": True}, [], False), ("a parent that is not a name", {"parent": ""}, [], False),
-                 ("made as a lane, not recorded", {"labels": {"lane": "1"}}, [], False),
+                 ("labels that are a list", {"labels": []}, [], False), ("labels that are text", {"labels": ""}, [], False),
+                 ("labels that are nothing", {"labels": None}, [], False), ("made as a lane, not recorded", {"labels": {"lane": "1"}}, [], False),
                  ("a driver's record on a terminal another one started", {"parent": "t1"}, [driver], False),
                  ("claimed, and its task is done", {}, [claim, {"status": "done"}], False), ("claimed, and its task failed", {}, [claim, {"status": "failed"}], False),
                  ("claimed, then a driver's record", {}, [claim, driver], False), ("released", {}, [claim, {**claim, "status": "released"}], True)]
@@ -962,6 +963,19 @@ class LaneRecords(Base):
             finally:
                 self.assertEqual(UI.drop_trials(ui, [None], run_id), 0)
         self.assertFalse(os.path.exists(trial))
+
+
+    def test_an_answer_of_another_shape_makes_nobody_a_driver(self):
+        pk, right = load("packet.py"), {"address": "t5", "parent": None, "labels": {}}
+        for answer, want in ((right, True), ([right], False), ([], False), ("t5", False), (None, False), (7, False), ({"terminal": right}, False),
+                             ({**right, "address": "t6"}, False), ({**right, "address": ["t5"]}, False), ({**right, "address": None}, False)):
+            with self.subTest(answer=answer):
+                env = {**self.world("app"), "HC_TERMINAL_ID": "t5"}
+                hc = Path(self.tmp, "hc")
+                hc.write_text("#!/bin/sh\ncat <<'X'\n" + json.dumps(answer) + "\nX\n")
+                with unittest.mock.patch.dict(os.environ, env, clear=True):
+                    got, why = pk.driver_identity(type("A", (), {"driver": True}))
+                self.assertEqual(got, want, why)
 
 
 class LogRecords(Base):

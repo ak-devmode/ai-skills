@@ -282,12 +282,14 @@ def lane_refusal(pane, path=None, app=False):
         return f"{pane!r} is not a terminal of the Herdr app" if app else ""
     try:
         t = ui.App().get(pane)
-        parent, made_as_lane = t["parent"], ui.LANE_LABEL in t["labels"]
+        parent, labels = t["parent"], t["labels"]
+        if not isinstance(labels, dict):
+            raise ui.Stop(f"its labels are {labels!r}")
     except (ui.Stop, OSError, KeyError, TypeError) as e:
         return f"the Herdr app does not say who started terminal {pane} ({type(e).__name__}: {e})"
     if parent is not None:
         return f"terminal {pane} was started by terminal {parent}, so it is a lane"
-    return f"terminal {pane} was made as a lane" if made_as_lane else ""
+    return f"terminal {pane} was made as a lane" if ui.LANE_LABEL in labels else ""
 
 
 def driver_registration(pane):

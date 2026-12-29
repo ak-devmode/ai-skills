@@ -327,7 +327,9 @@ class Tui(Ui):
         return out
 
     def get(self, lane):
-        p = run_json(self.h + ["pane", "get", lane], run=self.run).get("pane") or {}
+        d = run_json(self.h + ["pane", "get", lane], run=self.run)
+        p = d.get("pane") if isinstance(d, dict) else None
+        p = p if isinstance(p, dict) else {}
         if p.get("pane_id") != lane:
             raise Stop(f"{lane} is not that pane's own id: the terminal version answers with {p.get('pane_id') or 'nothing'}")
         return p
@@ -505,7 +507,7 @@ class App(Ui):
     def same(a, b):
         """Whether two addresses are one terminal: `<this machine>/t7` is `t7`, in any case."""
         def cut(x):
-            host, _, t = (x or "").rpartition("/")
+            host, _, t = (x if isinstance(x, str) else "").rpartition("/")
             return ("" if host.lower() == this_machine() else host.lower()), t
         return cut(a) == cut(b)
 
@@ -534,6 +536,8 @@ class App(Ui):
 
     def get(self, lane):
         g = run_json(["hc", "get", "--json", self.at(lane)], run=self.run)
+        if not isinstance(g, dict):
+            raise Stop(f"the Herdr app does not describe {lane}: {str(g)[:80]}")
         if not self.same(g.get("address"), self.at(lane)):
             raise Stop(f"{lane} is not a terminal's address: the Herdr app answers with {g.get('address') or 'nothing'}")
         return g

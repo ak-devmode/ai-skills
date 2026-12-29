@@ -223,10 +223,16 @@ def find_packet(dirs, pid):
     raise LookupError(f"packet {pid} not found in this lane's outbox")
 
 
-def plans_folders(sha, cwd):
-    """The repo's plans folders at the packet's commit: `plans/`, and `<folder>/plans/` with an index in it, as IRIS has."""
-    held = git("ls-tree", "-r", "--full-tree", "--name-only", "-z", sha, cwd=cwd).split("\0")
-    return ("plans/", *(x[: -len("PLANS-INDEX.md")] for x in held if re.fullmatch(r"[^/]+/plans/PLANS-INDEX\.md", x)))
+def plans_folders(cwd):
+    """`plans/`, and the plans folder resolve-plans-dir.sh names for this repo when that is inside it, as IRIS has. Not known: only
+    `plans/`, so that a change elsewhere marks a card stale rather than not."""
+    try:
+        main = os.path.realpath(os.path.dirname(git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=cwd)))
+        p = subprocess.run(["bash", str(Path(__file__).with_name("resolve-plans-dir.sh")), main], capture_output=True, text=True, timeout=30)
+        home = os.path.relpath(os.path.realpath(p.stdout.strip()), main) if p.returncode == 0 else ".."
+    except (RuntimeError, OSError, subprocess.SubprocessError):
+        home = ".."
+    return ("plans/",) if home.split(os.sep)[0] in ("..", ".") else ("plans/", home + "/")
 
 
 def repo_of(d):
@@ -874,7 +880,7 @@ def cmd_check_reply(args):
                 git("merge-base", "--is-ancestor", doc["head_sha"], "HEAD", cwd=repo_of(d))
                 moved = git("diff", "--name-only", "--no-renames", "-z", f"{doc['head_sha']}..HEAD",
                             cwd=repo_of(d)).split("\0")
-                homes = plans_folders(doc["head_sha"], repo_of(d))
+                homes = plans_folders(repo_of(d))
             except (RuntimeError, OSError, subprocess.SubprocessError) as e:
                 return refuse(f"one-way packet {pid} is stale: HEAD is not a descendant of "
                               f"{doc['head_sha'][:7]} or git is unreadable ({e}); run `stale`")

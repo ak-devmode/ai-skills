@@ -826,23 +826,26 @@ class TestInfoAndOneWayHead(PacketBase):
         self.g("add", "-A"); self.g("commit", "-q", "-m", "plans only")
         self.assertEqual(self.pk("check-reply", "--reply", self.tag(pid)).returncode, 0)
 
-    def test_an_iris_progress_commit_does_not_mark_a_card_stale(self):  # 13.2 Task 2.7
-        home = os.path.join(self.repo, "iris-docs", "plans")
-        os.makedirs(home)
-        put(os.path.join(home, "PLANS-INDEX.md"), "index\n")
-        self.commit("an IRIS repo")
-        pid, _ = self.new(door="one-way")
-        put(os.path.join(home, "progress.md"), "done\n")
-        self.g("add", "-A"); self.g("commit", "-q", "-m", "progress")
-        p = self.pk("check-reply", "--reply", self.tag(pid))
+    def test_an_iris_progress_commit_does_not_mark_a_card_stale(self):  # 13.2 Task 2.7, 13.2-agent-r1-02
+        home = os.path.join(os.path.realpath(self.repo), "home")
+        iris = os.path.join(home, "Projects", "wellmed", "kalpa-iris")
+        for folder in ("iris-docs/plans", "app/plans"):          # both have an index; only the first is where IRIS keeps its plans
+            os.makedirs(os.path.join(iris, folder))
+            put(os.path.join(iris, folder, "PLANS-INDEX.md"), "index\n")
+        self.repo, env = iris, {"HOME": home}
+        self.g("init", "-q")
+        self.g("add", "-A"); self.g("commit", "-q", "-m", "an IRIS repo")
+        pid, _ = self.new(door="one-way", env=env)
+
+        def check(changed):
+            put(os.path.join(iris, changed), "done\n")
+            self.g("add", "-A"); self.g("commit", "-q", "-m", "progress")
+            return self.pk("check-reply", "--reply", self.tag(pid), env=env)
+        p = check("iris-docs/plans/progress.md")
         self.assertEqual(p.returncode, 0, p.stderr)
-        for folder in ("iris-docs", "app/plans"):       # no plans folder when the card was made: code, also with an index of its own
-            os.makedirs(os.path.join(self.repo, folder), exist_ok=True)
-            put(os.path.join(self.repo, folder, "PLANS-INDEX.md"), "x\n")
-            self.g("add", "-A"); self.g("commit", "-q", "-m", "elsewhere")
-            p = self.pk("check-reply", "--reply", self.tag(pid))
-            self.assertEqual(p.returncode, 1)
-            self.assertIn(folder, p.stderr)
+        p = check("app/plans/progress.md")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("app/plans", p.stderr)
 
     def test_a_queue_that_moved_to_cards_keeps_every_packet(self):  # 13.2: 410 `moved`
         q = Stub()

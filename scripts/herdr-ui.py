@@ -898,7 +898,8 @@ def try_post(nonce):
             with open(os.path.join(box, name + ".json"), "w") as f:
                 json.dump(doc, f)
         p = subprocess.run([sys.executable, os.path.join(HERE, "packet.py"), "flush", "--driver", "--outbox", box], capture_output=True, text=True,
-                           timeout=30, env={**os.environ, "DECISION_QUEUE_URL": f"http://127.0.0.1:{srv.server_port}"})
+                           timeout=30, env={**{k: v for k, v in os.environ.items() if k != "PACKET_OUTBOX"},     # flush would send that one's cards too
+                                            "DECISION_QUEUE_URL": f"http://127.0.0.1:{srv.server_port}"})
         srv.shutdown()
     if got != [("/packets", card)]:
         raise Stop(f"this terminal's card did not reach the queue ({got}): {(p.stderr or p.stdout).strip()[:300]}")

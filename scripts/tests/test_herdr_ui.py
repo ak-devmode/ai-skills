@@ -1010,6 +1010,17 @@ class LaneRecords(Base):
         with unittest.mock.patch.object(UI, "on_log", return_value=["w1:p2"]):
             self.assertEqual(ui.open_lanes(), {"w1:p2"})
 
+    def test_the_selftest_leaves_a_real_outbox_alone(self):
+        box = Path(self.tmp, "real")
+        box.mkdir()
+        for name, doc in (("pk-real", {"id": "pk-real"}), ("pk-real.state", {"status": "open"})):
+            (box / f"{name}.json").write_text(json.dumps(doc))
+        before = sorted(os.listdir(box))
+        with unittest.mock.patch.dict(os.environ, {**self.world("app"), "PACKET_OUTBOX": str(box)}, clear=True):
+            with contextlib.suppress(UI.Stop):
+                UI.try_post("0123abcd")
+        self.assertEqual(sorted(os.listdir(box)), before)
+
     def test_a_drivers_card_reaches_the_queue(self):
         """The selftest runs the same step in a real terminal of the app."""
         for parent, sent in ((None, True), ("t1", False)):

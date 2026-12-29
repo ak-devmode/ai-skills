@@ -290,7 +290,8 @@ The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent si
     card.py said ID "HIS WORDS" · expire ID "WHY" · take-over REPO/N · phase-end REPO/N PHASE NEXT|none
     card.py list [REPO/N] · send [--wait SECONDS] · clear ID          (the head of card.py has the rest)
       exit: 0 done, or kept in the outbox and said so · 1 refused · 2 usage · 3 (raise) a ruling may fit: use it or --ask
-      State: ~/.local/state/decision-queue/ (mode 700): outbox/, refused/, unshown/ (words fetched, not yet printed), turns/
+      State: ~/.local/state/decision-queue/ (mode 700): outbox/, refused/, unshown/ (words fetched, not yet printed), turns/,
+             claims/ (a take-over not yet confirmed), asked/ (the turn an asker saw), lock
       Queue address: $DECISION_QUEUE_URL, else ~/.config/decision-queue/url
     answer-collector.py [--once]
     card-hook.py             the event on stdin; any failure is silence and exit 0. It runs only where these lines were added, for each of
@@ -305,12 +306,14 @@ Answers are read with `card.py read`, never taken from terminal text.
 The login item runs the collector from `~/Projects/ai-skills`. It needs `~/.config/decision-queue/url` (one line, the queue's
 address). Restart it after an update of these scripts: it keeps the code it started with.
 
-    Mac      cp ~/Projects/ai-skills/scripts/login/answer-collector.plist ~/Library/LaunchAgents/
+    Mac      mkdir -p ~/Library/LaunchAgents
+             cp ~/Projects/ai-skills/scripts/login/answer-collector.plist ~/Library/LaunchAgents/
              launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/answer-collector.plist
       again  launchctl kickstart -k gui/$(id -u)/ai-skills.answer-collector
       undo   launchctl bootout gui/$(id -u)/ai-skills.answer-collector
       log    ~/Library/Logs/answer-collector.log
-    Linux    cp ~/Projects/ai-skills/scripts/login/answer-collector.service ~/.config/systemd/user/
+    Linux    mkdir -p ~/.config/systemd/user
+             cp ~/Projects/ai-skills/scripts/login/answer-collector.service ~/.config/systemd/user/
              systemctl --user daemon-reload
              systemctl --user enable --now answer-collector      (once per machine: loginctl enable-linger)
       again  systemctl --user restart answer-collector

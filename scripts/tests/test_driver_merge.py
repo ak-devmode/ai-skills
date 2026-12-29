@@ -123,6 +123,8 @@ CASES = [
     ("non-SHIP accepted merges", {"verdict": "SHIP AFTER BLOCKING", "accepted": "Alex"}, 0, {"merged": True}),
     ("non-SHIP the session accepted", {"verdict": "SHIP AFTER BLOCKING", "accepted": "Alex (standing policy)"}, 1,
      {"merged": False, "says": "not accepted by the user"}),  # 13.6-cards-r1-07
+    ("non-SHIP a lane accepted", {"verdict": "SHIP AFTER BLOCKING", "accepted": "lane cards"}, 1,
+     {"merged": False, "says": "not accepted by the user"}),  # 13.6-cards-r2-01
     ("gate blocked", {"gate": (1, {"verdict": "blocked"})}, 1, {"merged": False, "says": "blocked (exit 1)"}),
     # advisory exits 0 on every block: "reported" is not "passed" (10.3-r1-01)
     ("gate advisory refused", {"gate": (0, {"verdict": "advisory", "marker": "⚠ verify advisory: 1 blocked"})}, 1,

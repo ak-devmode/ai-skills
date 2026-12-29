@@ -470,7 +470,7 @@ def review_presence_blocks(review_log, base, projects, scope=None, unit=None, ch
                 blocks.append((f"rereview:{f['finding_id']}", f"{why} was never reviewed",
                                f"a later /review whose range contains {d['sha'][:10]}" + (
                                    f" — or, its review lineage being at round {vl.ROUND_CAP}+ without SHIP, "
-                                   "the user's own `review.py accept`, never the session's"
+                                   "the user's own `review.py accept --by \"user: …\"`, never the session's"
                                    if capped(f.get("review_id")) and unshipped(f.get("review_id"))
                                    and not reframed else ""),
                                f"no review record covers it", f"{review_log} · {f['finding_id']}", "code"))
@@ -652,7 +652,7 @@ def evaluate(scope, unit, projects, checkout=None, cwd=None):
                            "finding or disposition", "an `acceptance` record after every finding and disposition",
                            "none, or an older one", log_, "code",
                            f"on a SHIP: review.py accept --scope {scope} --unit {log_unit} --by \"<owner> (standing "
-                           f"policy)\"; otherwise --by <name> when the user said so"))
+                           f"policy)\"; otherwise --by \"user: <name>\" when the user said so"))
             report.append(f"BLOCK  {bid}  review outcomes not accepted")
         report.append(f"{name} {n} finding(s), {n - len(cov)} dispositioned")
         nits = accepted_nits(log_)

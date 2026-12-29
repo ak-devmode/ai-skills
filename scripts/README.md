@@ -99,7 +99,7 @@ by `test_entrypoint.py`'s compile check.
 
     packet_emit.py (importable)   emit(repo, unit, title, options, body, door, blocks, pid) -> id | None
       /review's packet writer (scope 10 §4.2): runs `packet.py new` with cwd = the repo under review,
-      prints `PACKET <id>`, and on ANY failure warns on stderr and returns None — a harness error never
+      prints packet.py's output (`PACKET <id>` and the card), and on ANY failure warns on stderr and returns None — a harness error never
       stops the caller, which keeps its inline question. `stable_id(*parts)` makes re-emitting idempotent.
 
     ship-handoff.py steward|open --config SHIP.toml --repo NAME --pr N [--worktree DIR] [--launcher CMD]

@@ -25,7 +25,7 @@ Usage:
   review.py dispose ... --fixed SHA --fixed-in REPO_PATH     (the fix lives in another repo)
   review.py dispose ... --reframed WHAT --commit SHA --by judge|user   (an accepted reframe or [CASCADE] replaced
                     the code: any round, any severity; the replacing commit is reviewed as a new lineage)
-  review.py accept  --scope DIR --unit N.P --by NAME     (the outcomes accepted — the user, or the standing policy, §6.4)
+  review.py accept  --scope DIR --unit N.P --by "user: NAME"     (the outcomes accepted — the user, or the standing policy, §6.4)
   review.py misfiled --scope DIR --unit N.P              (rejections that say "fixed/resolved <sha>" → dispose lines)
   review.py reframe-prepare --scope DIR --unit N.P --review ID [--objective TEXT] [--out-dir DIR]
                     the fresh judge's prompt for review ID's reframe (SKILL.md §5.2); run it through codex-exec.py
@@ -975,7 +975,7 @@ def _accept(a, log):
         return err(f"{len(open_ids)} finding(s) have no disposition", "every finding dispositioned first",
                    ", ".join(open_ids[:6]), log, "dispose them, then accept", cause="code", code=vl.EXIT_FAIL)
     if not a.by.strip():
-        return err("accept needs --by", "the person accepting", "empty", "--by", "--by \"<name>\"",
+        return err("accept needs --by", "the person accepting", "empty", "--by", "--by \"user: <name>\"",
                    code=vl.EXIT_USAGE)
     counts = {k: sum(1 for f in findings if latest[f] == k)
               for k in ("fixed", "rejected", "deferred", "accepted", "reframed")}
@@ -1553,7 +1553,7 @@ def cmd_reframe_record(a):
               "(review/SKILL.md §5.2)")
     for d in rec["reopened_decisions"]:
         print(f"[DECISION] {d['finding']} re-opens a recorded decision: {d['decision']}")
-    if kind in ("overturn", "door"):
+    if kind in ("overturn", "door") and not a.inline:  # forgotten: a card too many, never a lost question
         # never stops the caller (a failed emission warns; the hold above stands)
         try:
             packet_overturn(vl.read_jsonl(log), a.unit, a.review, rec, why)
@@ -1620,6 +1620,7 @@ def main(argv):
     rr.add_argument("--review", required=True)
     rr.add_argument("--judge", required=True)
     rr.add_argument("--input")
+    rr.add_argument("--inline", action="store_true", help="the user is in this session: print the hold, write no card")
     c = sub.add_parser("accept")
     c.add_argument("--scope", required=True)
     c.add_argument("--unit", required=True)

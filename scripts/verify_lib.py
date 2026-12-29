@@ -864,10 +864,12 @@ REFRAMED_BY = re.compile(r"^(judge|user)\b")
 
 
 def user_accepted(rec):
-    """An `acceptance` the user gave. The session's own (`--by "<owner> (standing policy)"`) records
-    outcomes and never stands in for a SHIP or a re-review (13.6-cards-r1-07); no name is nobody's."""
+    """An `acceptance` recorded as the user's own: its `by` starts with `user` (or Alex, as the logs
+    before 2026-12-29 have it) and is not the standing policy. Every other name — the session's, a
+    model's, a lane's, none — records outcomes and never stands in for a SHIP or a re-review
+    (13.6-cards-r1-07, -r2-01). As with `dispose --by user`, the log cannot prove who typed it."""
     by = str(rec.get("by") or "").strip().lower()
-    return rec.get("record") == "acceptance" and bool(by) and "standing policy" not in by
+    return rec.get("record") == "acceptance" and bool(re.match(r"(user|alex)\b", by)) and "standing policy" not in by
 
 
 # ---------- is this reframe the user's call? (review/SKILL.md §5.2, scope 10 §4.2) ----------
@@ -878,7 +880,8 @@ def user_accepted(rec):
 #     superseded (10.2-r4-03), but a hold for the user it recorded stays (13.6-cards-r1-11);
 #   - a reframe repeating one this lineage's judge rejected stays rejected, whatever any later
 #     verdict says (10.2-r4-01) — recomputed from the log on every call;
-#   - an accept that overturns a recorded decision is the user's;
+#   - an accept that overturns a recorded decision is the user's, also after a later accept of the
+#     same reframe that leaves the decision out (13.6-cards-r2-02);
 # Fails closed: any exception or unknown verdict value is "user" — a wrong hold costs the user one
 # glance; a wrong "judge" builds against an answer nobody looked at.
 REFRAME_CALLS = ("user", "judge", "rejected", "unjudged")
@@ -967,12 +970,12 @@ def _reframe_call(recs, review_id, lineage):
         return "rejected", verdict, v.get("reason") or verdict
     if verdict != "accepted":
         return "user", "unknown", f"unknown verdict {verdict!r}: treated as the user's call"
-    if v.get("overturns"):
-        return "user", "overturn", f"overturns a recorded decision: {v['overturns']}"
-    held = [r["user_call"] for r in recs if r.get("record") == "reframe-verdict"
-            and r.get("review_id") == review_id and r.get("user_call")]
-    if held:  # recorded while paths still made one: his, also after a later accept without it
-        return "user", "door", held[-1]
+    for key, kind, why in (("overturns", "overturn", "overturns a recorded decision: "),
+                           ("user_call", "door", "")):  # user_call: recorded while paths still made one
+        held = [r[key] for r in recs if r.get("record") == "reframe-verdict"
+                and r.get("review_id") == review_id and r.get(key)]
+        if held:
+            return "user", kind, why + held[-1]
     return "judge", "accepted", v.get("reason", "")
 
 

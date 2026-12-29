@@ -248,8 +248,9 @@ it was fixed (`fixed` or `resolved`, any case) and prints the `dispose` line for
 an affirmative claim's clause that resolves (here or in a repo beside it) — a negated `not
 fixed` gets no line, nor a SHA cited for anything else;
 it writes nothing — fill each `--off-anchor` reason yourself, then re-`accept`. When every ID has one, the outcomes are recorded with
-`$RV accept --scope $SCOPE --unit $UNIT --by "<name>"` (`verify-contracts.md` §6.4) — by
-the session on a SHIP, under the §5.1 standing policy, otherwise by the user. `verdict-gate.py` refuses Done while any ID lacks one, and `/verify`
+`$RV accept --scope $SCOPE --unit $UNIT --by "<who>"` (`verify-contracts.md` §6.4) — by
+the session on a SHIP, under the §5.1 standing policy, otherwise by the user
+(`--by "user: <name, what they said>"`, only on their own words). `verdict-gate.py` refuses Done while any ID lacks one, and `/verify`
 audits whether each rejection was *right*. Nothing silently dismissed, nothing silently
 dropped.
 
@@ -306,7 +307,8 @@ only for a choice the scope does not answer (`/plan` §6.9).
    replace it, narrow what it promises, or cut it. Findings that argue opposite sides
    (fixing one reopens another) are this too: take the side the scope supports.
 3. **No SHIP by round 3** — `record` prints `[CONVERGENCE] <repo> round 3 of 3: STOP`.
-   Disposition every finding, then run one last review, of the fix commits only. If that is no
+   Disposition every finding, then run one last review: of the fix commits only, or, where every
+   finding was rejected and nothing was fixed, of the same range with those dispositions. If that is no
    SHIP either, the loop ends: the unit is not done, and the phase report says what blocks it.
    Only the user's own `accept` stands in for a re-review (`verify-contracts.md` §5.2.1); the
    session's never does.
@@ -407,7 +409,8 @@ The same judge lists findings that re-open a recorded decision (`[DECISION] <id>
 **The one packet from review: an accepted reframe that overturns a recorded decision.**
 `reframe-record` prints "do not build until answered" in place of "build it", then writes one one-way
 `generic` packet (`scripts/packet_emit.py`, outbox in the repo under review; the driver POSTs it; a
-re-run re-sends it) with the finding ids, the lineage, the options and a recommendation. With
+re-run re-sends it) with the finding ids, the lineage, the options and a recommendation, and prints
+the card. While Alex is working with you in this session, add `--inline`: no card, ask here. With
 `DECISION_QUEUE_URL` unset, or when the packet cannot be written (a warning on stderr), ask the
 printed question inline. `dispose --reframed --by judge` refuses it: it is `--by user`.
 

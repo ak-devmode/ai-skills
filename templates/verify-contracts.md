@@ -352,7 +352,8 @@ than the finding's — an earlier review never saw the fix as a fix, review adho
 holding it (the disposition's `repo`, else the finding's) — the fixes are reviewed again (`/plan` §6.8, 5.3-r2-03),
 unless the finding's review lineage (§6.2) has reached round `ROUND_CAP` (3), the lineage's latest review is not
 `SHIP`, and the user's own `acceptance` record follows the disposition (`/review` §5.1): it stands in
-for the re-review — the session's (`(standing policy)` in its `by`) never does; an `accepted` disposition (§6.2) never wants one; when any
+for the re-review — only a `by` that starts with `user` counts (`Alex` in older logs), and
+never the standing policy; an `accepted` disposition (§6.2) never wants one; when any
 finding's `fixed <sha>` in its own repo is an ancestor of the head its review saw — the reviewed
 code recorded as its own fix (review adhoc-01); when a `fixed <sha>` has not landed (§5.2.2) in
 the repo holding it — a fix on a branch that never merged (review r2-04); when git cannot count the range (a block,
@@ -509,7 +510,7 @@ stay.
 6.4 **`acceptance`** records — the record of review outcomes: `schema` · `ts` ·
 `by` · `findings` · `fixed` · `rejected` · `deferred` · `accepted` · `reframed`. Written by `review.py accept --by
 <name>` — by the session under the standing policy on a SHIP (`--by "<owner> (standing policy)"`),
-otherwise by the user (`review/SKILL.md` §5.1) — refused while any finding lacks a disposition. Under a table
+otherwise by the user (`--by "user: …"`, `review/SKILL.md` §5.1) — refused while any finding lacks a disposition. Under a table
 with an `**Approved:**` line (§3.1.1), the gate blocks (`review-acceptance`) when a
 `finding` or `disposition` record follows the last acceptance — a new round reopens it.
 

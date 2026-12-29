@@ -60,6 +60,7 @@ class TestReviewPackets(unittest.TestCase):
         p = self.judged("9.1-r1", overturns="D7: one writer for the log")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertRegex(p.stdout, r"PACKET pk-rv-9-1-9-1-r1-overturn")
+        self.assertRegex(p.stdout, r"reply:.*\[.*pk-rv-9-1-9-1-r1-overturn\]")  # 13.6-cards-r2-04: the card itself
         (doc,) = self.packets()
         self.assertValid(doc)
         self.assertIn("D7: one writer", doc["payload"]["body"])
@@ -85,6 +86,18 @@ class TestReviewPackets(unittest.TestCase):
         self.assertIn("D7: one writer", p.stdout)
         self.assertIn("packet not written", p.stderr)
         self.assertNotIn("PACKET pk-", p.stdout)
+
+    def test_with_the_user_in_the_session_the_hold_prints_and_no_card_is_written(self):  # 13.6-cards-r2-05
+        self.run_env()
+        self.record(reframe=self.REFRAME)
+        ans = os.path.join(self.tmp.name, "judge.json")
+        with open(ans, "w") as fh:
+            json.dump({"verdict": "accept", "meets_objective": True, "simplifies": True, "deletes": "the scanner",
+                       "reason": "one table", "overturns": "D7", "reopened_decisions": []}, fh)
+        p = tr.run(tr.REVIEW, "reframe-record", "--scope", self.scope, "--unit", "9.1", "--review", "9.1-r1",
+                   "--judge", "codex gpt-test", "--input", ans, "--inline", env=self.env)
+        self.assertHeld(p)
+        self.assertEqual(self.packets(), [])
 
     def test_case1_an_accepted_reframe_that_overturns_nothing_is_no_packet(self):
         self.run_env()
@@ -204,6 +217,9 @@ class TestReframeCall(unittest.TestCase):
              "9.1-r1", "user", "door", "touches m"),
             ("overturns", [self.v("9.1-r1", overturns="D7")], "9.1-r1",
              "user", "overturn", "D7"),
+            # 13.6-cards-r2-02
+            ("and a later accept that leaves the decision out", [self.v("9.1-r1", overturns="D7"), self.v("9.1-r1")],
+             "9.1-r1", "user", "overturn", "D7"),
             ("rejected", [self.v("9.1-r1", "rejected")], "9.1-r1", "rejected", "rejected", "rejected"),
             ("not judged", [self.v("9.1-r1", "not-judged")], "9.1-r1", "rejected", "not-judged", ""),
             ("unknown verdict value", [self.v("9.1-r1", "maybe")], "9.1-r1", "user", "unknown", "maybe"),

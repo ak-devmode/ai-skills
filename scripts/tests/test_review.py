@@ -570,8 +570,8 @@ class TestReview(unittest.TestCase):
                 fix = self.commit(self.repo, "internal/other.go")
                 self.assertEqual(self.dispose(f"9.1-r{n}-01", "--fixed", fix, "--off-anchor", "moved").returncode, 0)
                 self.assertEqual("review.py accept" in blocks()[0][2], waived)
-                # the session's own acceptance never does (13.6-cards-r1-07)
-                for by in ("t (standing policy)", "Alex"):
+                # the session's own acceptance never does, under any name (13.6-cards-r1-07, -r2-01)
+                for by in ("t (standing policy)", "lane cards", "user: Alex, \"stop here\""):
                     self.assertEqual([b[0] for b in blocks()], [f"rereview:9.1-r{n}-01"])
                     p = run(REVIEW, "accept", "--scope", self.scope, "--unit", "9.1", "--by", by, env=self.env)
                     self.assertEqual(p.returncode, 0, p.stderr)
@@ -1543,7 +1543,6 @@ class TestReview(unittest.TestCase):
         steps = [(None, "9.1-r1-01", "9.1-r1: unjudged (no judge verdict yet)"),
                  (dict(verdict="reject", reason="it moves the scanner"), "9.1-r1-01",
                   "9.1-r1: rejected (it moves the scanner)"),
-                 (dict(overturns="D7: one writer"), "9.1-r1-01", "overturns a recorded decision: D7: one writer"),
                  (dict(), "9.1-r1-02", "no reframe in 9.1-r1-02's review lineage removes it")]
         for verdict, fid, needle in steps:
             with self.subTest(verdict=verdict, fid=fid):
@@ -1566,6 +1565,9 @@ class TestReview(unittest.TestCase):
         self.assertEqual(ids(), [])   # 9.1-r1-03 is in the accepted reframe's `removes`
         self.assertEqual(self.judged("9.1-r1", overturns="D7").returncode, 0)   # now the latest verdict
         self.assertEqual(ids(), ["reframe:9.1-r1-01", "reframe:9.1-r1-03"])   # 9.1-r1-02 is `--by user`
+        self.assertEqual(self.judged("9.1-r1").returncode, 0)   # an accept without it takes nothing back (13.6-cards-r2-02)
+        self.assertEqual(ids(), ["reframe:9.1-r1-01", "reframe:9.1-r1-03"])
+        self.assertIn("overturns a recorded decision: D7", how("9.1-r1-01", "judge").stderr)
         # a reframe in another lineage never backs it (fail closed), nor does an unknown review
         vl = load("verify_lib.py")
         recs = self.records("finding") + self.records("reframe") + \

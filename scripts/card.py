@@ -122,7 +122,7 @@ def check_scope(scope):
 # ---------- files --------------------------------------------------------------------------
 
 def folder(name):
-    """~/.local/state/decision-queue/<name>, for its owner only: outbox, refused, unshown, turns."""
+    """~/.local/state/decision-queue/<name>, for its owner only: outbox, refused, unshown, turns, claims."""
     top = os.path.expanduser("~/.local/state/decision-queue")
     path = os.path.join(top, name)
     for d in (top, path):
@@ -167,8 +167,8 @@ def files(name, bad=None):
     return out
 
 
-def turn_file(scope):
-    return os.path.join(folder("turns"), f"{terminal()}__{scope}.json".replace("/", "__").replace(":", "-"))
+def turn_file(scope, name="turns"):
+    return os.path.join(folder(name), f"{terminal()}__{scope}.json".replace("/", "__").replace(":", "-"))
 
 
 def held():
@@ -580,15 +580,22 @@ def cmd_take_over(a):
     if seen["turn"] and seen["turn"] == turn_of(scope):
         print(f"You already drive {scope}")
         return 0
-    body = {"id": new_id("ev-"), "by": address(), "from": seen["turn"]}
-    for _ in range(3):                                   # the same body again, until it is known what happened
-        status, reply = call("POST", f"/api/scopes/{scope}/owner", body)
-        if status:
+    # The same body again until it is known what became of it, by the next take-over too: a new one would push out whoever came between.
+    claim, path = turn_file(scope, "claims"), f"/api/scopes/{scope}/owner"
+    body = next((c for p, c in files("claims") if p == claim), None) or {"id": new_id("ev-"), "by": address(), "from": seen["turn"]}
+    write(claim, body)
+    for _ in range(3):
+        status, reply = call("POST", path, body)
+        how = verdict(path, status, reply)
+        if how in ("ok", "refused"):
+            drop(claim)
             break
+    else:
+        raise Refuse(f"not known whether you took {scope} over: {unsent(reply)}. Do not go on with it; run this again")
     if reply.get("error") == "owner_changed":
         raise Refuse(f"no take-over: {reply.get('owner')} took {scope} over just now. Tell Alex; do not force it")
-    if verdict(f"/api/scopes/{scope}/owner", status, reply) != "ok":
-        raise Refuse(f"no take-over: {explain(reply)}. Run it again")
+    if how == "refused":
+        raise Refuse(f"no take-over: {explain(reply)}")
     if reply["turn"] != body["id"]:
         raise Refuse(f"no take-over: {reply['owner']} has {scope} now. Tell Alex; do not force it")
     write(turn_file(scope), {"scope": scope, "terminal": terminal(), "session": session(), "turn": body["id"]})

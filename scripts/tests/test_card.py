@@ -499,6 +499,27 @@ class TakeOver(CardBase):
         self.assertEqual(len({b["id"] for b in self.posts("/owner")}), 1)
         self.card("phase-end", self.SCOPE, "9.1", "none")
 
+    def test_an_unclear_reply_is_the_same_claim_again(self):  # r1-08
+        real, unclear = self.store.handle, [(False, 503), (False, 408)]                # (whether it arrives, what comes back)
+
+        def handle(path, body):
+            if body is None or not unclear:
+                return real(path, body)
+            arrives, status = unclear.pop(0)
+            if arrives:
+                real(path, body)
+            return status, {}
+        self.store.handle = handle
+        self.owned()                                              # twice unclear, and then it is known
+        self.assertEqual(len({b["id"] for b in self.posts("/owner")}), 1)
+        unclear[:] = [(True, 500), (False, 503), (False, 503)]     # it did arrive, but this terminal never hears of it
+        self.assertIn("not known whether", self.card("take-over", self.SCOPE, rc=1, at=LANE))
+        self.assertIn("card.py take-over", self.card("phase-end", self.SCOPE, "9.1", "none", rc=1, at=LANE))
+        self.owned(session="later")                               # the driver takes it back meanwhile
+        self.assertIn("do not force it", self.card("take-over", self.SCOPE, rc=1, at=LANE))
+        self.assertEqual(self.store.scope(self.SCOPE)["owner"], AT[DRIVER])
+        self.owned(at=LANE)                                       # asked for again, knowing that: a new claim
+
     def test_somebody_else_was_faster(self):
         """Also when the lost first try had worked: only a turn that is its own makes it the owner."""
         real = CARD.call
@@ -591,7 +612,7 @@ class Outbox(CardBase):
         self.assertIn("QUEUED", self.card("raise", self.file()))
         self.card("send", rc=1)
         self.assertEqual(len(self.box()), 1)
-        self.assertIn("no take-over", self.card("take-over", self.SCOPE, rc=1, at=LANE))
+        self.assertIn("not known whether", self.card("take-over", self.SCOPE, rc=1, at=LANE))
         self.store.handle = lambda path, body: (200, {})                    # not a view either
         for args in (("list", self.SCOPE), ("read", cid, "--scope", self.SCOPE), ("take-over", self.SCOPE)):
             self.assertIn("does not answer", self.card(*args, rc=1))

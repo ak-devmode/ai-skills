@@ -40,7 +40,10 @@ import shlex
 import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -872,6 +875,31 @@ def try_lane(ui, nonce, start):
             ui.close(lane, force=True)
 
 
+def try_post(nonce):
+    """The terminal this runs in may speak as a driver: packet.py, here, sends one card to a receiver of this test's own."""
+    got, card = [], f"pk-{nonce}"
+
+    class Queue(BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"]))).get("id")))
+            self.send_response(201)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    with tempfile.TemporaryDirectory() as box, HTTPServer(("127.0.0.1", 0), Queue) as srv:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        for name, doc in ((card, {"id": card}), (card + ".state", {"status": "open"})):
+            with open(os.path.join(box, name + ".json"), "w") as f:
+                json.dump(doc, f)
+        p = subprocess.run([sys.executable, os.path.join(HERE, "packet.py"), "flush", "--driver", "--outbox", box], capture_output=True, text=True,
+                           timeout=30, env={**os.environ, "DECISION_QUEUE_URL": f"http://127.0.0.1:{srv.server_port}"})
+        srv.shutdown()
+    if got != [("/packets", card)]:
+        raise Stop(f"this terminal's card did not reach the queue ({got}): {(p.stderr or p.stdout).strip()[:300]}")
+
+
 def trial_log(nonce):
     return f"/tmp/herdr-ui-selftest-{nonce}.jsonl"
 
@@ -891,6 +919,12 @@ def drop_trials(ui, machines, nonce):
 def selftest_app(machines, nonce):
     """The driver's half, run inside a terminal of the app."""
     bad = 0
+    try:
+        try_post(nonce)
+        print(f"SELFTEST ok local: {os.environ['HC_TERMINAL_ID']} sent a card as a driver", flush=True)
+    except (Stop, OSError, KeyError, subprocess.SubprocessError) as exc:
+        bad += 1
+        print(f"SELFTEST FAILED local: {exc}", flush=True)
     for m in machines:
         ui = use(pick(), m)
         ui.trial = trial_log(nonce)

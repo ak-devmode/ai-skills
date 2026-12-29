@@ -965,6 +965,16 @@ class LaneRecords(Base):
         self.assertFalse(os.path.exists(trial))
 
 
+    def test_a_drivers_card_reaches_the_queue(self):
+        """The selftest runs the same step in a real terminal of the app."""
+        for parent, sent in ((None, True), ("t1", False)):
+            env = {**self.world("app"), "HC_TERMINAL_ID": "t5"}
+            st = self.now()
+            self.put(t={**st["t"], "t5": {**st["t"]["t1"], "parent": parent}})
+            with self.subTest(parent=parent), unittest.mock.patch.dict(os.environ, env, clear=True):
+                with contextlib.nullcontext() if sent else self.assertRaisesRegex(UI.Stop, "started by terminal t1"):
+                    UI.try_post("0123abcd")
+
     def test_an_answer_of_another_shape_makes_nobody_a_driver(self):
         pk, right = load("packet.py"), {"address": "t5", "parent": None, "labels": {}}
         for answer, want in ((right, True), ([right], False), ([], False), ("t5", False), (None, False), (7, False), ({"terminal": right}, False),

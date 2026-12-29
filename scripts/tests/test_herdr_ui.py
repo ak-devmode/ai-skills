@@ -145,7 +145,7 @@ elif me == "hc":
         r = {"address": t, "cwd": x["cwd"], "state": x["state"], "agent": x["prog"].split(" ")[0] or "zsh", "turn": None}
         if x["name"]: r["name"] = x["name"]
         return r
-    status = lambda x: {"app": "claude-code", "state": x["status"]} if x["agent"] else None
+    status = lambda x: {"app": "claude-code" if x["agent"] == "claude" else x["agent"], "state": x["status"]} if x["agent"] else None
     if a[0] == "ls": out = {"terminals": [dict(row(x), **({"status": T[x]["status"]} if T[x]["agent"] else {})) for x in T]}
     elif a[0] == "machine": out = {"machines": st["machines"]}
     elif a[0] == "run":
@@ -756,6 +756,25 @@ class Replies(Base):
                 self.put(lane, status=state, draft=then)
                 self.put(hold=hold)
                 self.refused(env, lane, tag, "not known" if hold else "not sent")
+
+    def test_a_nudge_looks_again_after_a_draft_and_waits_for_other_agents(self):  # 13.2-agent-r1-06
+        ask = "Do you want to proceed?\n\u276f 1. Yes\n  2. No"
+        with unittest.mock.patch.object(UI, "HELD_AFTER", 1):
+            for kind, state, says in (("app", {"status": "done", "draft": {"screen": ask}}, "input line is not on"),
+                                      ("app", {"agent": "codex", "status": "working"}, "is working"),
+                                      ("tui", {"agent": "codex", "status": "working"}, "is working"),
+                                      ("app", {"agent": "codex", "status": "idle"}, ""), ("tui", {"agent": "codex", "status": "done"}, "")):
+                with self.subTest(kind=kind, state=state):
+                    env, lane, _ = self.asker(kind)
+                    self.put(lane, **state)
+                    self.put(hold=30 if "draft" in state else 0)
+                    with unittest.mock.patch.dict(os.environ, env, clear=True):
+                        ui = UI.for_address(lane)
+                        if says:
+                            self.assertRaisesRegex(UI.Stop, says, ui.nudge, lane, "card x was answered")
+                        else:
+                            ui.nudge(lane, "card x was answered")
+                    self.assertEqual(self.now(lane)["got"], [] if says else ["card x was answered"])
 
     def test_an_agent_that_is_done_gets_its_answer(self):
         """Claude is `done` after every turn. hc has no condition for that word, so a miss can only be reported."""

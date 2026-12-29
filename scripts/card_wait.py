@@ -1,40 +1,37 @@
 #!/usr/bin/env python3
 """card_wait.py: a card its phase cannot go on without counts as waiting time (scope 13.2, Task 2.1).
 
-Approach: phase-clock.py already has `wait` and `resume`; this only calls them at the right moment.
-A note per waiting card in ~/.local/state/decision-queue/waits/ keeps its plan file, so the machine
-that raised it can stop the clock later, whoever owns the scope by then.
+Approach: the queue says when a card waited (`waits` in its view: [{"phase", "from", "to"}], `to`
+null while it lasts). This finds the phase's plan and calls phase-clock.py's `wait` and `resume`,
+then reads the clock's file back. Nothing is kept here: every call works from what the clock
+already has, so any call may be repeated, on any machine, in any order.
 
-  start(card, plan)      when raised, from created_at; and again at phase-end with the next plan
-  start(card, plan, at)  when Alex undoes a ruling's use, from that moment
-  stop(card_id, at)      when it has left `open` or `carried`; `at` is that event's time
-  waiting()              the notes, [{"card", "plan", "at"}]: the cards the collector looks up
+  record(view)     every wait of a card as the queue shows it. The collector calls it for each card
+                   that waits or has changed; card-contract.md section 9
+  start(card)      when raised, before the queue has it
+  stop(card, at)   when the queue refused the raise
 
-Both calls may be repeated. The collector calls `again(note)` for each card still open, because the
-next phase's clock may not run yet when phase-end starts the wait; the clock counts from its own start.
-A card counts once per phase. A clock that fails prints a line; neither call ever raises for it.
+All return True when there is nothing left to do, False (and one printed line) when the same call
+has to be made again. They never raise for a clock or a file that fails. A phase whose clock does
+not run on this machine is skipped: another machine times it, or it has not started, and a card
+that still waits comes round again. A wait counts from the clock's start at the earliest.
 """
 import datetime
-import json
+import glob
+import importlib.util
 import os
 import re
 import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CARD = re.compile(r"cd-[0-9a-f]{12,}")
-UNIT = re.compile(r"(\d+\.\d+)")
+sys.path.insert(0, HERE)
+import verify_lib as vl  # noqa: E402
 
-
-def folder():
-    return os.path.join(os.path.expanduser(os.environ.get("DECISION_QUEUE_STATE")
-                                           or "~/.local/state/decision-queue"), "waits")
-
-
-def note_path(card_id):
-    if not CARD.fullmatch(card_id):
-        raise ValueError("not a card id")
-    return os.path.join(folder(), card_id + ".json")
+CLOCK = os.path.join(HERE, "phase-clock.py")
+_spec = importlib.util.spec_from_file_location("phase_clock", CLOCK)
+pc = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(pc)
 
 
 def epoch(at):
@@ -44,86 +41,76 @@ def epoch(at):
     return int(t.timestamp())
 
 
-def waits(plan, card_id):
-    """(this card waits now, it has waited before) in the plan's phase."""
-    unit, now, before = UNIT.match(os.path.basename(plan)), False, False
-    path = os.path.join(os.path.dirname(os.path.realpath(plan)), "times.jsonl")
-    if not unit or not os.path.exists(path):
-        return now, before
-    with open(path, encoding="utf-8") as fh:
-        for r in map(json.loads, filter(str.strip, fh)):
-            if r.get("unit") != unit.group(1):
-                continue
-            if r["event"] == "wait" and r.get("card") == card_id:
-                now = before = True
-            elif r["event"] == "finish" or r["event"] == "resume" and r.get("card") in (None, card_id):
-                now = False
-    return now, before
+def plan_of(scope, phase):
+    """The plan file of `<plans repo>/<number>`'s phase in this machine's main checkout, or None."""
+    repo = scope.rsplit("/", 1)[0]
+    found = [r for pat in ("", "*/") for r in glob.glob(os.path.join(glob.escape(vl.PROJECTS), pat + glob.escape(repo)))
+             if os.path.isdir(os.path.join(r, ".git"))]
+    for r in sorted(found, key=lambda r: (len(r), r)):
+        for index in sorted(glob.glob(os.path.join(glob.escape(r), "plans", "PLANS-INDEX.md"))
+                            + glob.glob(os.path.join(glob.escape(r), "*", "plans", "PLANS-INDEX.md"))):
+            plan = pc.plan_files(os.path.dirname(index)).get(phase)
+            if plan:
+                return os.path.realpath(plan)
+    return None
 
 
-def clock(cmd, plan, card_id, at):
-    p = subprocess.run([sys.executable, os.path.join(HERE, "phase-clock.py"), cmd, plan, "--card", card_id,
-                        "--now", str(epoch(at))], capture_output=True, text=True, timeout=60)
-    if p.returncode:
-        raise OSError((p.stderr.strip().splitlines() or [f"exit {p.returncode}"])[-1])
+def records(plan, phase):
+    return [r for r in pc.read(os.path.dirname(plan)) if r["unit"] == phase]
 
 
-def quietly(card_id, step):
-    """Run `step`; a failure is one printed line and False."""
-    try:
-        step()
-        return True
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
-        print(f"card_wait: waiting time not saved for {card_id}: {exc}", file=sys.stderr)
-        return False
+def clock(cmd, plan, phase, card_id, at):
+    """Run the clock and read back that it saved: it also exits 0 when it did not."""
+    def count():
+        return sum(r["event"] == cmd and r.get("card") == card_id for r in records(plan, phase))
+    before = count()
+    p = subprocess.run([sys.executable, CLOCK, cmd, plan, "--card", card_id, "--now", str(at)],
+                       capture_output=True, text=True, timeout=60)
+    if p.returncode or count() == before:
+        raise OSError((p.stderr.strip() or p.stdout.strip() or f"exit {p.returncode}").splitlines()[-1])
 
 
-def again(note):
-    """Start the clock for a card that still waits, unless this phase counted it already."""
-    def step():
-        if not waits(note["plan"], note["card"])[1]:
-            clock("wait", note["plan"], note["card"], note["at"])
-    return quietly(note.get("card"), step)
-
-
-def start(card, plan, at=None):
-    if not card.get("blocks_phase") or card.get("ruling") and at is None:     # a ruling answered it at once
-        return True
-    note = {"card": card["id"], "plan": os.path.realpath(plan), "at": at or card["created_at"]}
-
-    def step():
-        path = note_path(note["card"])
-        os.makedirs(folder(), mode=0o700, exist_ok=True)
-        with open(path + ".new", "w", encoding="utf-8") as fh:
-            json.dump(note, fh)
-        os.replace(path + ".new", path)
-    return quietly(note["card"], step) and again(note)
-
-
-def stop(card_id, at):
-    """The note goes only once the clock has it, so a failed stop is tried again with the same `at`."""
-    def step():
-        path = note_path(card_id)
-        if not os.path.exists(path):
+def one(card_id, plan, wait):
+    phase, begin, end = wait["phase"], epoch(wait["from"]), wait["to"] and epoch(wait["to"])
+    recs = records(plan, phase)
+    st = pc.state(recs, phase)
+    if not st or not st["began"]:
+        return
+    had = any(r["event"] == "wait" and r.get("card") == card_id for r in recs)
+    begin = max([begin] + [r["at"] for r in recs if r["event"] == "start"])
+    if st["ended"]:            # finishing closed what was open; its hours are written and stay
+        if not had and begin < min(end or st["ended"], st["ended"]):
+            print(f"card_wait: {card_id} waited in {phase}, which finished before that was recorded: not counted",
+                  file=sys.stderr)
+        return
+    if card_id not in st["open"]:
+        if end is not None and (had or end <= begin):
             return
-        with open(path, encoding="utf-8") as fh:
-            plan = json.load(fh)["plan"]
-        if waits(plan, card_id)[0]:
-            clock("resume", plan, card_id, at)
-        os.remove(path)
-    return quietly(card_id, step)
+        clock("wait", plan, phase, card_id, begin)      # also again, when the phase was finished and started again
+        st = pc.state(records(plan, phase), phase)
+    if end is not None:
+        clock("resume", plan, phase, card_id, max(end, st["open"][card_id]))
 
 
-def waiting():
-    out = []
-    try:
-        found = sorted(n for n in os.listdir(folder()) if n.endswith(".json"))
-    except FileNotFoundError:
-        return out
-    for name in found:
-        def step(path=os.path.join(folder(), name)):
-            with open(path, encoding="utf-8") as fh:
-                note = json.load(fh)
-            out.append({k: note[k] for k in ("card", "plan", "at")})
-        quietly(name[:-5], step)
-    return out
+def record(view):
+    ok = True
+    for wait in view["waits"]:
+        try:
+            plan = plan_of(view["scope"], wait["phase"])
+            if plan:
+                with vl.locked(os.path.join(os.path.dirname(plan), "card_wait")):     # agent and collector at once
+                    one(view["id"], plan, wait)
+        except (vl.ContractError, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+            print(f"card_wait: waiting time not saved for {view['id']}: {' '.join(str(exc).split())}", file=sys.stderr)
+            ok = False
+    return ok
+
+
+def start(card, to=None):
+    waiting = card["blocks_phase"] and "ruling" not in card        # a ruling answers it at once
+    return record({"id": card["id"], "scope": card["scope"],
+                   "waits": [{"phase": card["phase"], "from": card["created_at"], "to": to}] if waiting else []})
+
+
+def stop(card, at):
+    return start(card, at)

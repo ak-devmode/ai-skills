@@ -168,6 +168,12 @@ def count_handoff(wt, pr, step):
                 os.unlink(tmp)
 
 
+def scope_number(folder):
+    """`13` of `.../13-herdr-cockpit`: what the lanes of that scope are kept under. None for a folder without one (a quick fix)."""
+    m = re.match(r"\d+", os.path.basename(os.path.abspath(folder))) if folder else None
+    return m and m.group()
+
+
 def cmd_open(a, cfg):
     wt = os.path.abspath(os.path.expanduser(a.worktree))
     rc, out, err = sh(["claude", "--version"])
@@ -180,7 +186,7 @@ def cmd_open(a, cfg):
     try:             # behind `env` it is typed like any program, so the launcher may be an account's
         ui = adapter.use(adapter.pick_or_terminal(), run=sh)
         pane = ui.start(
-            f"ship {a.repo} #{a.pr}", ["env", *shlex.split(a.launcher), "--permission-mode", "auto"], wt, over=True)
+            f"ship {a.repo} #{a.pr}", ["env", *shlex.split(a.launcher), "--permission-mode", "auto"], wt, scope=scope_number(a.scope), over=True)
     except adapter.Stop as exc:
         if ui and not isinstance(exc, adapter.NotStarted):      # the command may have gone in: the attempt stays spent
             raise Refused(f"Claude may be running in a terminal that is still open; look there before a retry, which is another handoff: {exc}")
@@ -251,6 +257,7 @@ def main(argv):
             p.add_argument("--worktree", required=True)
         if name == "open":
             p.add_argument("--launcher", default="claude")
+            p.add_argument("--scope", help="the scope's folder: its number is what the pane's tab, label and record carry")
         if name == "wait":
             p.add_argument("--pane", required=True)
             p.add_argument("--scope", required=True)

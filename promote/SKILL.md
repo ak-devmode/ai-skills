@@ -155,7 +155,7 @@ only from a line a person types, so never send `/ship` into a pane yourself (`pa
       <headRefName>` (never `-B`, which would drop unpushed work). Its HEAD must be `<headRefOid>`;
       if not, or if git refuses, STOP.
 - [ ] **Open the pane:** `python3 ~/Projects/ai-skills/scripts/ship-handoff.py open --config
-      <config> --repo <repo> --pr <n> --worktree <dir>`. It writes the repo's checks, trunks and
+      <config> --repo <repo> --pr <n> --worktree <dir> --scope <scope folder>`. It writes the repo's checks, trunks and
       limits from ship.toml to the checkout's `.claude/skills/steward/SKILL.md` (which /ship reads)
       and starts Claude there in auto mode. Exit 3 is a STOP, including a third handoff of one PR.
 - [ ] **Give Alex the lines in one block**, one per PR: `<repo> #<n>: pane <id>, type /ship <n>`.
@@ -171,7 +171,7 @@ only from a line a person types, so never send `/ship` into a pane yourself (`pa
 
 3.3 Launch the run in a visible pane. **`--to staging`** runs as below. **`--to main`** is one run
 for the whole ladder, and it is Alex's to start (Alex 72): once §3.2 is clear, open a pane
-(`herdr-ui.py start "<scope> main" -- zsh`) and print the one line for him to type there himself. It asks for the `yes` at once, then
+(`herdr-ui.py start "<scope> main" --scope <scope number> -- zsh`) and print the one line for him to type there himself. It asks for the `yes` at once, then
 does staging, main and the after script with nobody present —
 
 ```
@@ -183,7 +183,7 @@ python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --
 Watch it with the `wait` line below and report its `DONE` or `STOP`. A staging-only run:
 
 ```
-~/Projects/ai-skills/scripts/herdr-ui.py start "<scope> promote" -- python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to staging <scope>...
+~/Projects/ai-skills/scripts/herdr-ui.py start "<scope> promote" --scope <scope number> -- python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to staging <scope>...
 herdr-ui.py wait <id> --regex '^(DONE|STOP)[ :]|^Traceback' --timeout 7200
 herdr-ui.py read <id> --lines 60
 ```

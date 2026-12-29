@@ -76,8 +76,8 @@ class Base(unittest.TestCase):
             rc = sho.main(list(argv))
         return rc, out.getvalue()
 
-    def open(self, repo="app"):
-        return self.main("open", "--config", self.toml, "--repo", repo, "--pr", "7", "--worktree", self.wt)
+    def open(self, *more, repo="app"):
+        return self.main("open", "--config", self.toml, "--repo", repo, "--pr", "7", "--worktree", self.wt, *more)
 
 
 REAL_SH = sho.sh
@@ -122,8 +122,10 @@ class OpenTest(Base):
         with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1"}), mock.patch.object(sho, "herdr_ui", lambda: ui), \
                 mock.patch.object(ui.App, "start", lambda _, *a, **k: started.append((a, k)) or "t7"):
             os.environ.pop("HERDR_PANE_ID", None)
-            self.assertEqual(self.open(), (0, "PANE t7\nTYPE /ship 7\n"))
-        self.assertEqual(started, [(("ship app #7", ["env", "claude", "--permission-mode", "auto"], self.wt), {"over": True})])
+            for more in (["--scope", "/x/plans/13-herdr-cockpit/"], ["--scope", "~/cc/promote-fix"]):
+                self.assertEqual(self.open(*more), (0, "PANE t7\nTYPE /ship 7\n"))
+        self.assertEqual([a for a, _ in started], [("ship app #7", ["env", "claude", "--permission-mode", "auto"], self.wt)] * 2)
+        self.assertEqual([k for _, k in started], [{"scope": s, "over": True} for s in ("13", None)])
 
     def test_in_the_app_only_a_start_that_never_was_is_returned(self):
         ui = sho.herdr_ui()

@@ -219,6 +219,8 @@ def pane_state(pane):
     ui = herdr_ui().for_address(pane, run=sh)
     if not ui.exists(pane):
         return "gone"
+    if ui.kind == "app" and ui.ended(pane):
+        return "stopped"
     _, out, _ = ui.look(pane, "--lines", "200") if ui.kind == "tui" else ui.look(pane, 200)
     return "stopped" if re.search(r"^\W*Stopped watching", out, re.M) else "live"
 

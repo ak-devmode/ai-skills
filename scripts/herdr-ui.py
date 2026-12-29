@@ -688,6 +688,12 @@ class App(Ui):
     def exists(self, lane):
         return self.status(lane) != "unreachable"
 
+    def ended(self, lane):
+        """Whether its program is known to have ended. The app keeps such a terminal to be read; a failed look says nothing."""
+        with contextlib.suppress(Stop):
+            return self.get(lane)["state"] != "live"
+        return False
+
     def list(self):
         rows = run_json(["hc", "ls", "--json"])["terminals"]
         cut = lambda t: (t["address"].rpartition("/")[0] or None)

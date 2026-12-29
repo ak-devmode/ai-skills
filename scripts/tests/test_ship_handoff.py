@@ -301,6 +301,10 @@ class WaitTest(Base):
                                (0, "it says when it has Stopped watching\n", "live")):
             with mock.patch.object(sho, "sh", lambda *b, **k: (rc, text, "")):
                 self.assertEqual(sho.pane_state("p"), want)
+        for state, want in (("finished", "stopped"), ("live", "live")):      # the app keeps a terminal whose program has crashed
+            got = lambda cmd, **k: (0, json.dumps({"address": "t5", "state": state}) if cmd[1] == "get" else "watching\n", "")
+            with mock.patch.object(sho, "sh", got):
+                self.assertEqual(sho.pane_state("t5"), want)
 
 
 if __name__ == "__main__":

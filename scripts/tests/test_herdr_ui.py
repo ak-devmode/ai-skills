@@ -672,7 +672,7 @@ class Grid(Base):
         for window, starts in (([2, "", "herdr-app: no Herdr window at /tmp/x.sock: No such file or directory (os error 2)"], True),
                                ([2, "", "herdr-app: no Herdr window at /tmp/x.sock: Connection refused (os error 61)"], True),
                                ([2, "", "herdr-app: no Herdr window at /tmp/x.sock: Operation not permitted (os error 1)"], False), ([1, "", "herdr-app: it broke"], False),
-                               ([0, "", ""], False), ([0, "[]", ""], False), ([0, '{"spaces": null}', ""], False), ([0, '{"spaces": [{"id": "sp1"}]}', ""], False),
+                               ([0, "", ""], False), ([0, "[]", ""], False), ([0, '{"spaces": null}', ""], False), ([0, '{"spaces": {}}', ""], False), ([0, '{"spaces": [{"id": "sp1"}]}', ""], False),
                                ([1, '{"spaces": []}', ""], False)):
             with self.subTest(window=window):
                 env = self.cockpit(window=window)
@@ -857,7 +857,8 @@ class Grid(Base):
         app, tui = (0, '{"terminals": []}', ""), (0, '{"result": {"tabs": [], "panes": []}}', "")
         gone = lambda p: (1, "", f"[Errno 2] No such file or directory: '{p}'")
         for hc, herdr, fits in ((app, tui, True), (gone("hc"), tui, True), (app, gone("herdr"), True), (app, (1, '{"error":{"code":"server_not_running"}}', ""), True),
-                                ((1, "", "timed out"), tui, False), ((0, "{}", ""), tui, False), ((0, '{"terminals": null}', ""), tui, False), ((0, "[]", ""), tui, False),
+                                ((1, "", "timed out"), tui, False), ((0, "{}", ""), tui, False), ((0, '{"terminals": null}', ""), tui, False), ((0, '{"terminals": {}}', ""), tui, False),
+                                (app, (0, '{"result": {"tabs": {}, "panes": {}}}', ""), False), ((0, "[]", ""), tui, False),
                                 (app, (1, "", "timed out"), False), (app, (0, "", ""), False), (app, (0, '{"result": {"tabs": null}}', ""), False)):
             with self.subTest(hc=hc, herdr=herdr), unittest.mock.patch.object(slot, "sh", lambda cmd, **kw: hc if cmd[0] == "hc" else herdr), \
                     contextlib.redirect_stderr(io.StringIO()) as err:

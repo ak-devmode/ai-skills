@@ -286,7 +286,10 @@ def working(host, machine, claims):
 
     def tui():
         h = Herdr(machine)
-        return busy_count(h, h.tabs(), h.panes(), claims)
+        tabs, panes = h.tabs(), h.panes()
+        if not isinstance(tabs, list) or not isinstance(panes, list):
+            raise TypeError("tabs or panes is no list")
+        return busy_count(h, tabs, panes, claims)
     for one, count in ((ui.Tui, tui), (ui.App, lambda: ui.App(machine, run=sh).busy({k.partition(":")[2] for k in claims if k.startswith(host + ":")}))):
         try:
             n += count()

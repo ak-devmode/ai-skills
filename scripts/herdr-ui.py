@@ -135,6 +135,13 @@ def missing(program, said):
     return f"No such file or directory: '{program}'" in said
 
 
+def listed(answer, key):
+    """The list under `key`. An empty dict or text there would pass for "none"."""
+    if not isinstance(answer[key], list):
+        raise TypeError(f"{key} is no list")
+    return answer[key]
+
+
 def plain(name):
     """A name both programs accept: a-z 0-9 - _, starting with a letter, up to 32 long."""
     n = re.sub(r"[^a-z0-9_]+", "-", name.lower()).strip("-_") or "lane"
@@ -665,7 +672,7 @@ class App(Ui):
         """How many lanes of this machine are at work, those just started (`claimed`) included, or raise when that cannot be said."""
         rows = run_json(["hc", "ls", "--json", "--label", LANE_LABEL + "=1"], run=self.run)
         try:
-            here = [(t["address"].rpartition("/"), t.get("status")) for t in rows["terminals"]]
+            here = [(t["address"].rpartition("/"), t.get("status")) for t in listed(rows, "terminals")]
         except (KeyError, TypeError, AttributeError) as exc:
             raise Stop(f"the Herdr app did not list its lanes ({exc!r}): {str(rows)[:80]}")
         return sum(1 for (host, _, t), st in here if (host or None) == self.m and (st and self.STATES.get(st) not in ("idle", "done") or not st and t in claimed))
@@ -831,7 +838,7 @@ class App(Ui):
         try:
             if rc:
                 raise ValueError(f"exit code {rc}")
-            return [(s, t, x) for s in json.loads(out)["spaces"] if s["id"] for t in s["tabs"] for x in t["terminals"] if x["terminal"] and x["pane"]]
+            return [(s, t, x) for s in listed(json.loads(out), "spaces") if s["id"] for t in listed(s, "tabs") for x in listed(t, "terminals") if x["terminal"] and x["pane"]]
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise Stop(f"the Herdr app did not say what its window shows ({exc!r}): {(err or out).strip()[:200]}")
 
@@ -1047,7 +1054,7 @@ class App(Ui):
         rows = run_json(["hc", "ls", "--all", "--json", *(x for k, v in {LANE_LABEL: "1", **mine}.items() for x in ("--label", f"{k}={v}"))])
         found = []
         try:
-            lanes = {self.own(t["address"]) for t in rows["terminals"] if (t["address"].rpartition("/")[0] or None) == self.m}
+            lanes = {self.own(t["address"]) for t in listed(rows, "terminals") if (t["address"].rpartition("/")[0] or None) == self.m}
             for t, all_ in self.layout(ws):
                 panes = [(p, c.get("terminal")) for p, c in all_ if c.get("terminal") in lanes
                          or not c.get("terminal") and (c.get("props") or {}).get("lanes") == mine]
@@ -1068,7 +1075,7 @@ class App(Ui):
         try:
             got = next(d for d in map(json.loads, out.splitlines()) if d.get("id") == 1)
             return [(t, [(pre + b["id"], b.get("content") or {}) for b in blocks(t["root"])])
-                    for s in got["result"]["value"]["spaces"] if ws is None or s["id"] == self.own(ws) for t in s["tabs"]]
+                    for s in listed(got["result"]["value"], "spaces") if ws is None or s["id"] == self.own(ws) for t in listed(s, "tabs")]
         except (ValueError, KeyError, TypeError, AttributeError, StopIteration) as exc:
             raise Stop(f"the Herdr app did not say how its tabs are divided ({exc!r}): {(err or out).strip()[:200]}")
 

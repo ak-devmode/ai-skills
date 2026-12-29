@@ -46,7 +46,7 @@ Failure stances (each is fail-closed unless it says otherwise):
   * stale: git cannot be read -> exit 1 without marking. Fail-open on purpose: marking
     stale discards a pending decision
   * check-reply on a ONE-WAY packet also compares the lane repo's HEAD with the packet's
-    head_sha (the lane is parked): HEAD may advance only by commits touching plans/ alone
+    head_sha (the lane is parked): HEAD may advance only by commits touching the plans folder alone
     (bookkeeping); a code path, a non-ancestor HEAD or unreadable git refuses. Two-way packets skip this: work continues past them by design (see `touch`)
   * --range classification failure -> door.py returns one-way (promote-only)
 
@@ -100,6 +100,7 @@ REFUSED = (400, 413, 415, 422)  # 4xx that mean "this content is refused"; all o
 SKIP = "Skipped: "
 HELD = "Held: "
 NOT_SENT = (SKIP, HELD, "Conflict: ", "Rejected: ")  # per-item outcomes: report, never stop the flush
+MOVED = "the queue takes cards now, not packets. If Alex still has to answer it, raise it with card.py"
 TAG_RE = re.compile(r"\[lane ([^/\]\[\n]+)/([^/\]\[\n]+)/([^/\]\[\n]+) ([A-Za-z0-9_-]{8,64})\]")
 
 
@@ -220,6 +221,12 @@ def find_packet(dirs, pid):
                 raise ValueError(f"packet {pid} unreadable ({e})")
             return d, doc, state
     raise LookupError(f"packet {pid} not found in this lane's outbox")
+
+
+def plans_folders(sha, cwd):
+    """The repo's plans folders at the packet's commit: `plans/`, and `<folder>/plans/` with an index in it, as IRIS has."""
+    held = git("ls-tree", "-r", "--full-tree", "--name-only", "-z", sha, cwd=cwd).split("\0")
+    return ("plans/", *(x[: -len("PLANS-INDEX.md")] for x in held if re.fullmatch(r"[^/]+/plans/PLANS-INDEX\.md", x)))
 
 
 def repo_of(d):
@@ -365,7 +372,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def post(path, doc):
-    """(kind, note); kind is ok | conflict | missing | rejected | blocked.
+    """(kind, note); kind is ok | conflict | missing | rejected | moved | blocked.
+    410 = the queue takes cards now, not packets (moved: keep, and say so);
     200/201/204 are ok (a 200 `duplicate` is the queue confirming an identical retry);
     409 = the queue holds DIFFERENT content for this id (conflict, never sent);
     404 on /events = an event whose packet the queue lacks (missing: keep, retry after the packet);
@@ -386,6 +394,8 @@ def post(path, doc):
         except urllib.error.HTTPError as e:
             if e.code == 404 and path == "/events":
                 kind = "missing"
+            elif e.code == 410:
+                kind = "moved"
             else:
                 kind = {409: "conflict"}.get(e.code, "rejected" if e.code in REFUSED else "blocked")
             box.append((kind, f"HTTP {e.code}"))
@@ -512,6 +522,8 @@ def try_send(args, d, ev=None, pid=None):
             return _refusal(d, f"evt-{ev['id']}", kind, note, f"event {ev['id']}")
         if kind == "missing":
             return f"{HELD}event {ev['id']} kept: its packet is not on the queue yet ({note}); `packet.py flush` retries after the packet"
+        if kind == "moved":
+            return f"{HELD}event {ev['id']} kept: {MOVED}"
         return f"Blocked: queue unreachable ({note}); event kept in outbox, `packet.py flush` re-sends"
     try:
         doc = read_json(d / f"{pid}.json")
@@ -524,6 +536,8 @@ def try_send(args, d, ev=None, pid=None):
         return f"{SKIP}packet {pid} sent, but its sent marker could not be written ({err}); `packet.py flush` re-sends it" if err else ""
     if kind in ("conflict", "rejected"):
         return _refusal(d, pid, kind, note, f"packet {pid}")
+    if kind == "moved":
+        return f"{HELD}packet {pid} kept in the outbox, NOT sent: {MOVED}"
     return f"Blocked: queue unreachable ({note}); packet kept in outbox, `packet.py flush` re-sends"
 
 
@@ -854,18 +868,19 @@ def cmd_check_reply(args):
         except (RuntimeError, OSError, subprocess.SubprocessError) as e:
             return refuse(f"cannot read HEAD to confirm the one-way packet is current ({e})")
         if not (head.startswith(doc["head_sha"]) or doc["head_sha"].startswith(head)):
-            # bookkeeping commits (plans/ lives in the same repo) may land while parked;
+            # bookkeeping commits (the plans folder lives in the same repo) may land while parked;
             # anything else, a non-ancestor, or an unreadable git refuses (fail closed)
             try:
                 git("merge-base", "--is-ancestor", doc["head_sha"], "HEAD", cwd=repo_of(d))
                 moved = git("diff", "--name-only", "--no-renames", "-z", f"{doc['head_sha']}..HEAD",
                             cwd=repo_of(d)).split("\0")
+                homes = plans_folders(doc["head_sha"], repo_of(d))
             except (RuntimeError, OSError, subprocess.SubprocessError) as e:
                 return refuse(f"one-way packet {pid} is stale: HEAD is not a descendant of "
                               f"{doc['head_sha'][:7]} or git is unreadable ({e}); run `stale`")
-            other = [x for x in moved if x and not x.startswith("plans/")]
+            other = [x for x in moved if x and not x.startswith(homes)]
             if other:
-                return refuse(f"one-way packet {pid} is stale: paths outside plans/ moved since "
+                return refuse(f"one-way packet {pid} is stale: paths outside the plans folder moved since "
                               f"{doc['head_sha'][:7]}: {', '.join(other[:5])}; run `stale`")
     print(f"OK {pid}")
     return 0

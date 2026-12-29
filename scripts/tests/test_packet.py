@@ -826,6 +826,42 @@ class TestInfoAndOneWayHead(PacketBase):
         self.g("add", "-A"); self.g("commit", "-q", "-m", "plans only")
         self.assertEqual(self.pk("check-reply", "--reply", self.tag(pid)).returncode, 0)
 
+    def test_an_iris_progress_commit_does_not_mark_a_card_stale(self):  # 13.2 Task 2.7
+        home = os.path.join(self.repo, "iris-docs", "plans")
+        os.makedirs(home)
+        put(os.path.join(home, "PLANS-INDEX.md"), "index\n")
+        self.commit("an IRIS repo")
+        pid, _ = self.new(door="one-way")
+        put(os.path.join(home, "progress.md"), "done\n")
+        self.g("add", "-A"); self.g("commit", "-q", "-m", "progress")
+        p = self.pk("check-reply", "--reply", self.tag(pid))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for folder in ("iris-docs", "app/plans"):       # no plans folder when the card was made: code, also with an index of its own
+            os.makedirs(os.path.join(self.repo, folder), exist_ok=True)
+            put(os.path.join(self.repo, folder, "PLANS-INDEX.md"), "x\n")
+            self.g("add", "-A"); self.g("commit", "-q", "-m", "elsewhere")
+            p = self.pk("check-reply", "--reply", self.tag(pid))
+            self.assertEqual(p.returncode, 1)
+            self.assertIn(folder, p.stderr)
+
+    def test_a_queue_that_moved_to_cards_keeps_every_packet(self):  # 13.2: 410 `moved`
+        q = Stub()
+        self.addCleanup(q.stop)
+        q.force = 410
+        env = {"DECISION_QUEUE_URL": q.url}
+        pid, out = self.new("--driver", env=env)
+        self.assertIn("raise it with card.py", out)
+        two, _ = self.new()
+        p = self.pk("flush", "--driver", env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for i in (pid, two):                             # one that is kept does not hide the next
+            self.assertIn(f"packet {i} kept", p.stdout)
+            self.assertFalse(self.sent(i))
+        self.assertEqual([f for f in os.listdir(self.outbox()) if f.endswith((".rejected", ".conflict"))], [])
+        q.force = None
+        self.pk("flush", "--driver", env=env)
+        self.assertTrue(self.sent(pid) and self.sent(two))
+
     def test_one_way_reply_refused_when_plans_and_code_move(self):  # 10.1-r3-02
         pid, _ = self.new(door="one-way")
         os.makedirs(os.path.join(self.repo, "plans"), exist_ok=True)

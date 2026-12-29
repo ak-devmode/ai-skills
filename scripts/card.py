@@ -147,17 +147,22 @@ def write(path, doc):
     os.replace(tmp, path)
 
 
-def files(name):
-    """[(path, its content)] of a folder, oldest first. One that cannot be read is named and left alone."""
+def files(name, bad=None):
+    """[(path, its content)] of a folder, oldest first. One that cannot be read is named, left alone and added to `bad`."""
     out = []
     for path in sorted(glob.glob(os.path.join(glob.escape(folder(name)), "*.json"))):
         try:
             with open(path, encoding="utf-8") as fh:
-                out.append((path, json.load(fh)))
+                doc = json.load(fh)
+            if not isinstance(doc, dict):
+                raise ValueError("not an object")
+            out.append((path, doc))
         except FileNotFoundError:
             continue                                     # sent meanwhile
         except (OSError, ValueError) as exc:
             print(f"card.py: {path} cannot be read ({exc})", file=sys.stderr)
+            if bad is not None:
+                bad.append(path)
     return out
 
 
@@ -606,15 +611,20 @@ def scope_number(name):
 
 
 def mine(name):
-    """What a folder (outbox or refused) holds that this terminal has to do with: its own writes, its scopes', its lane's scope's."""
-    items = [i for _, i in files(name)]
+    """What a folder (outbox or refused) holds that this terminal has to do with: its own writes, its scopes', its lane's scope's.
+    One that cannot be read may be any of those: {"broken": its path}."""
+    bad = []
+    items = [i for _, i in files(name, bad)]
+    broken = [{"broken": p} for p in bad]
     if not items:
-        return []
+        return broken
     me, scopes, n = address(), {h["scope"] for h in held()}, scope_number((lane() or {}).get("scope"))
-    return [i for i in items if i["by"] == me or i["scope"] in scopes or n and number(i["scope"]) == n]
+    return broken + [i for i in items if i["by"] == me or i["scope"] in scopes or n and number(i["scope"]) == n]
 
 
 def line(i):
+    if "broken" in i:
+        return f"{i['broken']} cannot be read. Look at it, repair or delete it, and make sure that what it was for is done"
     what = i["path"].rsplit("/", 1)[1]
     what = f"raise \"{i['body']['question']}\"" if what == "cards" else f"{what} {i['card'] or i['scope']}"
     return f"{i['body']['id']}  {what}" + (f": {i['why']}" if i.get("why") else "")
@@ -648,6 +658,9 @@ def cmd_send(a):
         if not left or time.time() >= end:
             break
         time.sleep(min(10, max(0, end - time.time())))
+    for i in left:
+        if "broken" in i:
+            print(line(i))
     print(f"{len(left)} writes of yours still wait" if left else "Nothing of yours is waiting")
     return 1 if left else 0
 

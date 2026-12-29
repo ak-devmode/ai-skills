@@ -76,7 +76,7 @@ def reply(event):
         left = card.mine("outbox")
         if left and card.lane():
             return {"decision": "block", "reason": f"You are not done: {len(left)} of your scope's writes to the decision queue are not sent yet. "
-                                                   f"Run {TOOL} send --wait 540"}
+                                                   f"Run {TOOL} send --wait 540" + "".join(f"\n  {card.line(i)}" for i in left if "broken" in i)}
     elif name in ("SessionStart", "UserPromptSubmit"):
         text = reminder(card, {event.get("session_id"), card.session()} - {None, ""})
         if text:

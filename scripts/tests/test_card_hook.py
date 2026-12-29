@@ -90,6 +90,19 @@ class Stop(Hook):
         self.card("send", at=LANE)
         self.assertEqual(self.hook("Stop", at=LANE), "")
 
+    def test_a_write_that_cannot_be_read_still_counts(self):  # r1-11
+        with self.as_(DRIVER):
+            CARD.load("dispatch-log").op_lane(LANE, "t", "9-x", "dispatched")
+            box = CARD.folder("outbox")
+        self.raised(at=LANE)
+        for text in ("{", "[]"):
+            with open(box + "/1-cd-x.json", "w") as f:
+                f.write(text)
+            self.assertRegex(self.hook("Stop", at=LANE), "not done: 1 of(?s:.*)1-cd-x.json cannot be read")
+            self.raised(at=LANE)                                                     # it holds up no other
+            self.assertRegex(self.card("send", rc=1, at=LANE), "1-cd-x.json cannot be read(?s:.*)1 writes of yours still wait")
+        self.assertEqual(len(self.store.cards), 3)
+
 
 class NeverStopsAnAgent(Hook):
     def test_whatever_it_is_given(self):

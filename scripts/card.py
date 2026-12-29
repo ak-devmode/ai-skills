@@ -473,6 +473,17 @@ def cmd_raise(a):
     return 0
 
 
+def first_look(eid):
+    """Whether the words of this `read` are printed now for the first time. Noted before printing: a run that stops in between makes
+    the next one careful for nothing, never careless."""
+    with locked():
+        for path, i in files("unshown"):
+            if i["body"]["id"] == eid and not i.get("shown"):
+                write(path, {**i, "shown": True})
+                return True
+    return False
+
+
 def cmd_read(a):
     view, scope = find(a.id, a.scope)
     turn, me = turn_for(view, a.id, scope, reading=True), address()
@@ -497,7 +508,8 @@ def cmd_read(a):
     if reply["state"] != "answered":
         print(f"card {a.id} is settled ({reply['state']}). Nothing to do")
     else:
-        answer, before = reply["answer"], reply["read_before"]
+        answer = reply["answer"]
+        before = reply["read_before"] or (None if first_look(body["id"]) else {"by": me, "at": "about the same time as this one"})
         if view:
             print(f"card {a.id}: {view['summary']['question']}")
         if before:

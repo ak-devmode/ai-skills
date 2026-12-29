@@ -721,6 +721,24 @@ class Read(CardBase):
         self.assertEqual(self.box("unshown"), [])
         self.assertEqual(len({b["id"] for b in self.posts("/read")}), 1)
 
+    AGAIN = f"(?s)ALREADY READ by {AT[DRIVER]}.*DO NOT ACT YET.*Hide them"
+
+    def test_stopped_after_printing(self):  # r1-03
+        cid = self.answered()
+        with mock.patch.object(CARD, "drop", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.card("read", cid)
+        self.assertRegex(self.card("read", cid), self.AGAIN)
+        self.assertEqual(self.box("unshown"), [])
+
+    def test_two_readers_of_the_same_words(self):  # r1-03
+        cid, real = self.answered(), CARD.first_look
+
+        def other(eid):
+            self.assertTrue(real(eid))                           # the other one was a moment faster
+            return real(eid)
+        with mock.patch.object(CARD, "first_look", other):
+            self.assertRegex(self.card("read", cid), self.AGAIN)
+
     def test_its_own_earlier_read_counts(self):
         cid = self.answered()
         self.card("read", cid)

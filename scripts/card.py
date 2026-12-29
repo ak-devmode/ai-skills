@@ -607,10 +607,14 @@ def lane():
         return UNKNOWN
 
 
-def scope_number(name):
-    """The dispatch log names scopes freely: `13`, `13-name`, `docs/13`, a path."""
-    m = re.match(r"0*(\d+)", os.path.basename(str(name or "").rstrip("/")))
-    return m and m.group(1)
+def of_lane(scope, name):
+    """Whether a card's scope is the one a lane's record names, which it does freely: `docs/13`, or only `13`, `13-name`, a path.
+    With the number alone another repo's counts too: held up once too often, never let go too early."""
+    name = str(name or "").rstrip("/")
+    if SCOPE.fullmatch(name) and not name.startswith("plans/"):
+        return scope == name
+    m = re.match(r"0*(\d+)", os.path.basename(name))
+    return bool(m) and m.group(1) == number(scope)
 
 
 def mine(name):
@@ -624,8 +628,9 @@ def mine(name):
     rec = lane()
     if rec is UNKNOWN:
         return broken + items
-    me, scopes, n = address(), {h["scope"] for h in held()}, scope_number((rec or {}).get("scope"))
-    return broken + [i for i in items if i["by"] == me or i["scope"] in scopes or n and number(i["scope"]) == n]
+    me, scopes = address(), {h["scope"] for h in held()}
+    ours = lambda s: number(s) != "0" and (s in scopes or rec and of_lane(s, rec.get("scope")))     # outside a scope each has its own
+    return broken + [i for i in items if i["by"] == me or ours(i["scope"])]
 
 
 def line(i):

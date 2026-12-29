@@ -91,6 +91,16 @@ class Stop(Hook):
         self.card("send", at=LANE)
         self.assertEqual(self.hook("Stop", at=LANE), "")
 
+    def test_only_its_own_scopes_writes(self):  # r1-16
+        self.raised(at=LANE, scope="app/0", phase=None)
+        self.store.down = True
+        for scope, phase in (("other/9", "9.1"), ("app/0", None)):
+            self.raised(at=DRIVER, scope=scope, phase=phase)
+        for name, held in (("app/9", False), ("other/9", True), ("9-x", True), ("plans/9", True), ("8-x", False)):
+            with self.as_(DRIVER):
+                CARD.load("dispatch-log").op_lane(LANE, "t", name, "dispatched")
+            self.assertEqual("1 of your" in self.hook("Stop", at=LANE), held, name)
+
     def test_a_log_that_cannot_be_read_lets_no_lane_go(self):  # r1-12
         self.store.down = True
         self.raised(at=DRIVER)

@@ -37,7 +37,7 @@ def not_its_driver(view, term):
             own = own + [rec] if rec.get("kind") == "driver" else []
     except (OSError, ValueError) as exc:
         return f"the dispatch log cannot be read ({exc})"
-    drives = any(card.scope_number(r.get("scope")) == card.number(view["scope"]) and r.get("session") == own[-1].get("session") for r in own)
+    drives = any(card.of_lane(view["scope"], r.get("scope")) and r.get("session") == own[-1].get("session") for r in own)
     return "" if drives else f"no driver of {view['scope']} is known in terminal {term}"
 
 

@@ -37,7 +37,7 @@ Failure stances (each is fail-closed unless it says otherwise):
     POSTed, marked `evt-<id>.rejected` ("packet refused"). Conflict too: the queue holds
     other content under that id, so a lane's close/stale must not apply to it
   * flush --outbox DIR that does not exist -> `Skipped: outbox DIR does not exist`, exit 0
-  * --driver in a herdr pane with no open driver registration on this host (missing log,
+  * --driver where `/plan` §5.8.2 allows no driver. In a pane of the terminal version: no open driver registration on this host (missing log,
     unreadable log, registration for another machine or none), or whose registration belongs
     to another session (a reused pane id) or with no session id at all -> not a driver (fail
     closed); `new` names the reason, `flush --driver` prints it, exit 1. The message never

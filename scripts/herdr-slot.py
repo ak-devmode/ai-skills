@@ -482,7 +482,9 @@ def cmd_status(a):
             p = inside[r["pane_id"]]
             state = "free" if is_free(h, p, claims, lanes) else (p["agent_status"] if p.get("agent") else "in use")
             print(f"  a{i}  {p['pane_id']:<9} {state:<8} {p.get('label') or ''}")
-    n, most = working(h.host, a.machine, claims), LIMITS.get(h.host)
+    (n, unknown), most = working(h.host, a.machine, claims), LIMITS.get(h.host)
+    if unknown:
+        raise Refused(f"how many agents work on {h.host} is not known ({unknown})")
     print(f"{n} working on {h.host}" + (f" (normal to {most[0]}, ask past {most[1]})" if most else ""))
     return 0
 

@@ -191,6 +191,14 @@ class TestSlot(unittest.TestCase):
         self.assertEqual(self.go("helper")[0], 0)
         self.assertEqual(self.claim("--over", status="working")[0], 0)
 
+    def test_status_says_the_count_or_that_it_is_not_known(self):
+        for got, rc, says in (((3, ""), 0, "3 working on "), ((3, "hc: timed out"), 1, "is not known (hc: timed out)")):
+            with mock.patch.object(self.m, "working", lambda *a: got):
+                code, out, err = self.go("status")
+            self.assertEqual(code, rc, out + err)
+            self.assertIn(says, "\n" + out + err)
+            self.assertEqual("\n3 working on" in "\n" + out, not rc, out)
+
     def test_idle_agents_do_not_count(self):
         self.assertTrue(all(self.claim()[0] == 0 for _ in range(12)))
 

@@ -601,6 +601,14 @@ class TakeOver(CardBase):
         self.assertIn("already drive", self.card("take-over", self.SCOPE))
         self.assertEqual(self.box("claims"), [])
 
+    def test_a_claim_that_cannot_be_read_is_not_made_anew(self):  # r2-05
+        with self.as_(DRIVER):
+            path = CARD.turn_file(self.SCOPE, "claims")
+        with open(path, "w") as f:
+            f.write("{}")
+        self.assertIn("cannot be read", self.card("take-over", self.SCOPE, rc=1))
+        self.assertEqual((self.posts("/owner"), os.path.exists(path)), ([], True))
+
     def test_somebody_else_was_faster(self):
         """Also when the lost first try had worked: only a turn that is its own makes it the owner."""
         real = CARD.call

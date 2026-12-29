@@ -149,6 +149,24 @@ def write(path, doc):
     os.replace(tmp, path)
 
 
+NONE = type(None)
+ITEM = {"at": (int, float), "path": str, "body": dict, "scope": str, "card": (str, NONE), "by": str}
+KEPT = {"outbox": ITEM, "refused": {**ITEM, "why": str}, "unshown": ITEM, "claims": {"id": str, "by": str, "from": (str, NONE)},
+        "turns": {"scope": str, "terminal": str, "session": str, "turn": (str, NONE)},
+        "asked": {"card": str, "scope": str, "turn": (str, NONE), "by": str}}
+
+
+def whole(name, doc):
+    """Whether a file of this folder holds all that its readers take from it."""
+    has = lambda d, shape: isinstance(d, dict) and all(k in d and isinstance(d[k], t) for k, t in shape.items())
+    if not has(doc, KEPT[name]) or not SCOPE.fullmatch(doc.get("scope", "x/0")):
+        return False
+    if "body" not in KEPT[name]:
+        return True
+    what = doc["path"].rsplit("/", 1)[-1]
+    return what in DONE and has(doc["body"], {"id": str, **({"question": str} if what == "cards" else {"turn": (str, NONE)} if what == "read" else {})})
+
+
 def files(name, bad=None):
     """[(path, its content)] of a folder, oldest first. One that cannot be read is named, left alone and added to `bad`."""
     out = []
@@ -156,8 +174,8 @@ def files(name, bad=None):
         try:
             with open(path, encoding="utf-8") as fh:
                 doc = json.load(fh)
-            if not isinstance(doc, dict):
-                raise ValueError("not an object")
+            if not whole(name, doc):
+                raise ValueError("not what belongs there")
             out.append((path, doc))
         except FileNotFoundError:
             continue                                     # sent meanwhile
@@ -622,7 +640,10 @@ def cmd_take_over(a):
         print(f"You already drive {scope}")
         return 0
     # The same body again until it is known what became of it, by the next take-over too: a new one would push out whoever came between.
-    body = next((c for p, c in files("claims") if p == claim), None) or {"id": new_id("ev-"), "by": address(), "from": seen["turn"]}
+    bad = []
+    body = next((c for p, c in files("claims", bad) if p == claim), None) or {"id": new_id("ev-"), "by": address(), "from": seen["turn"]}
+    if claim in bad:
+        raise Refuse(f"no take-over: an earlier try is kept in {claim}, which cannot be read. Tell Alex: a new one could push out who came since")
     write(claim, body)
     for _ in range(3):
         how, reply = send(path, body)

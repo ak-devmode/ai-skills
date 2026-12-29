@@ -117,13 +117,25 @@ class Stop(Hook):
             CARD.load("dispatch-log").op_lane(LANE, "t", "9-x", "dispatched")
             box = CARD.folder("outbox")
         self.raised(at=LANE)
-        for text in ("{", "[]"):
+        whole = json.loads(open(self.raised_unsent(box)).read())
+        less = [{k: v for k, v in whole.items() if k != gone} for gone in whole]                           # r2-05
+        odd = [{**whole, "path": "/api/x"}, {**whole, "body": {}}, {**whole, "scope": "9"}, {**whole, "body": {"id": "cd-x"}}]
+        for text in ("{", "[]", "{}", *map(json.dumps, less + odd)):
             with open(box + "/1-cd-x.json", "w") as f:
                 f.write(text)
             self.assertRegex(self.hook("Stop", at=LANE), "not done: 1 of(?s:.*)1-cd-x.json cannot be read")
             self.raised(at=LANE)                                                     # it holds up no other
             self.assertRegex(self.card("send", rc=1, at=LANE), "1-cd-x.json cannot be read(?s:.*)1 writes of yours still wait")
-        self.assertEqual(len(self.store.cards), 3)
+        self.assertEqual(len(self.store.cards), 1 + 3 + len(less + odd))
+
+    def raised_unsent(self, box):
+        """The file of a raise that waits, moved out of the way."""
+        self.store.down = True
+        self.raised(at=LANE)
+        self.store.down = False
+        name, = os.listdir(box)
+        os.rename(os.path.join(box, name), self.tmp + "/whole")
+        return self.tmp + "/whole"
 
 
 class NeverStopsAnAgent(Hook):

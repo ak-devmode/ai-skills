@@ -342,7 +342,16 @@ def folded(title, *sections):
     return out + ["</details>", ""]
 
 
-def render(scope, unit, projects, plan=None, phase=None):
+CHANGED = re.compile(r"(screen|data|contract):\s*\S")
+
+
+def changed_section(changed):
+    """What the user would want to know changed: a list to read, never a card (/plan §6.9)."""
+    return ["**Changed screens, data and contracts:**", "",
+            *([f"- {cell(c)}" for c in changed] or ["- none named by the driver"]), ""]
+
+
+def render(scope, unit, projects, plan=None, phase=None, changed=()):
     gate = read_gate(scope, unit, projects)
     verify, path, problem = verify_text(scope, unit, projects)
     logs = review_logs(scope, unit)
@@ -353,7 +362,8 @@ def render(scope, unit, projects, plan=None, phase=None):
         merges, merge_problem = None, f"Merge log not read: {cell(str(e).splitlines()[0])}"
     rows = rows_section(scope, unit)
     head = [f"# Phase report — {unit}", "", outcome(unit, gate, logs, merges), "", "**Not covered:**", "",
-            *gaps(gate, logs, verify, problem, rows, merge_problem), "", next_line(scope, unit, plan), ""]
+            *gaps(gate, logs, verify, problem, rows, merge_problem), "",
+            *changed_section(changed), next_line(scope, unit, plan), ""]
     if phase is not None:
         label, after = earlier_phase(plan, phase)
         head = [f"# Phase report — {unit}, {label}", "",
@@ -362,7 +372,7 @@ def render(scope, unit, projects, plan=None, phase=None):
                 f"- Review and verify: both run once for {unit}, at the end of its last phase",
                 *[f"- {name}: {why}" for name, _, why in logs if why and not why.startswith("No ")],
                 *([f"- {merge_problem}"] if merge_problem and not merge_problem.startswith("No ") else []),
-                "", after, ""]
+                "", *changed_section(changed), after, ""]
     lines = [*head,
              *folded("1. Checks", rows, gate_section(gate), verify_section(verify, path, problem)),
              *folded("2. Review", review_section(logs)),
@@ -379,6 +389,7 @@ def main(argv=None):
     ap.add_argument("--plan")
     ap.add_argument("--phase", type=int)
     ap.add_argument("--projects", default=vl.PROJECTS)
+    ap.add_argument("--changed", action="append", default=[], metavar="screen|data|contract: WHAT")
     ap.add_argument("--no-write", action="store_true")
     a = ap.parse_args(argv)
     scope = os.path.abspath(os.path.expanduser(a.scope))
@@ -388,8 +399,12 @@ def main(argv=None):
     if a.phase is not None and not a.plan or a.plan and not os.path.isfile(a.plan):
         print(f"phase-report: {f'no plan file {a.plan}' if a.plan else '--phase needs --plan <plan file>'}", file=sys.stderr)
         return 2
+    bad = [c for c in a.changed if not CHANGED.match(c)]
+    if bad:
+        print(f"phase-report: --changed wants `screen: …`, `data: …` or `contract: …`, got {bad[0]!r}", file=sys.stderr)
+        return 2
     try:
-        text = render(scope, a.unit, a.projects, a.plan, a.phase)
+        text = render(scope, a.unit, a.projects, a.plan, a.phase, a.changed)
     except ValueError as e:  # earlier_phase's; a ContractError is handled where it is raised
         print(f"phase-report: {e}", file=sys.stderr)
         return 2

@@ -105,6 +105,19 @@ class PhaseReport(unittest.TestCase):
             self.assertEqual((code, out), (2, ""), err)
             self.assertFalse(os.path.exists(os.path.join(self.art, f"phase-report-9.1-p{n}.md")))
 
+    def test_changed_screens_data_and_contracts_are_listed(self):  # 13.6-cards-r1-08
+        plan = os.path.join(self.scope, "thing-PLAN.md")
+        put(plan, "# P\n\n## Phase 1: A\n\n### 🔲 CHECKPOINT: a\n\n## Phase 2: B\n\n### 🔲 CHECKPOINT: b\n")
+        cmd = ("phase-report.py", "--scope", self.scope, "--unit", "9.1", "--projects", self.projects, "--plan", plan)
+        named = ("--changed", "screen: the queue | list", "--changed", "data: visits.note rewritten")
+        for phase in ((), ("--phase", "1")):
+            with self.subTest(phase=phase):
+                top = self.top(run(*cmd, *phase, *named).stdout)
+                self.assertIn("- screen: the queue \\| list\n- data: visits.note rewritten\n", top)
+                self.assertIn("- none named by the driver", self.top(run(*cmd, *phase).stdout))
+        p = run(*cmd, "--changed", "a new screen")
+        self.assertEqual((p.returncode, p.stdout), (2, ""))
+
     def test_no_plan_file_is_a_usage_error(self):
         for args, why in ((["--phase", "1"], "needs --plan"), (["--plan", "/nowhere-PLAN.md"], "no plan file")):
             p = run("phase-report.py", "--scope", self.scope, "--unit", "9.1", "--projects", self.projects, *args)

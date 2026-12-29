@@ -410,7 +410,9 @@ def fill(card):
         main = os.path.realpath(os.path.dirname(git("rev-parse", "--path-format=absolute", "--git-common-dir")))
         inside = os.path.relpath(main, os.path.realpath(os.path.expanduser("~/Projects")))
         if not inside.startswith(".."):
-            card.setdefault("business", inside.split(os.sep)[0])
+            known = inside.split(os.sep)[0]
+            if card.setdefault("business", known) != known:
+                raise Refuse(f"this checkout belongs to {known}, not {card['business']}: leave `business` out, or raise it from the right checkout")
         card.setdefault("code", {"repo": os.path.basename(main), "branch": git("rev-parse", "--abbrev-ref", "HEAD"), "head_sha": git("rev-parse", "HEAD")})
     except (OSError, subprocess.SubprocessError):
         pass                                             # no repo here: the schema asks for what must be there

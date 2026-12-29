@@ -344,6 +344,12 @@ class Raise(CardBase):
         k = self.store.cards[self.raised()]["content"]
         self.assertEqual((k["business"], k["code"]["repo"], k["code"]["branch"]), ("acme", "app", "x"))
 
+    def test_another_business_is_refused_before_anything_is_asked(self):  # r1-10
+        n = len(self.store.calls)
+        self.assertIn("belongs to acme, not other", self.card("raise", self.file(business="other"), rc=1))
+        self.assertEqual((len(self.store.calls), self.box()), (n, []))
+        self.raised(business="acme")
+
     def test_an_image_from_a_file(self):
         png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR....IDAT....\0\0\0\0IEND\xaeB`\x82"
         with open(self.tmp + "/a.png", "wb") as f:

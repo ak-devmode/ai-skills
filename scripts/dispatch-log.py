@@ -10,14 +10,15 @@ as the write.
 --status driver is the driver registering its OWN pane (Alex 86): a record of kind `driver`,
 --task defaulting to `driver`, machine always this host (placement.this_host — `hostname -s`,
 lowercased) and `session` = this agent session's id (packet.session_id: $CLAUDE_CODE_SESSION_ID,
-$CLAUDE_SESSION_ID, $CODEX_SESSION_ID). packet.py's driver_identity reads this log, and inside
-herdr only a pane whose latest record on this host is that registration, made by the same
-session, is the driver; every other pane is a lane (Alex 97: a pane id reused by a new session
-is not the driver, so a registration nobody closed is harmless). A registration is REFUSED
+$CLAUDE_SESSION_ID, $CODEX_SESSION_ID). packet.py's driver_identity reads it; `/plan` §5.8.2
+says who needs one and what it allows. A registration is REFUSED
 (exit 3, nothing written) when:
-  * the pane's latest record (this host, or naming no machine) is an open lane record —
-    dispatched or blocked. /concurrency writes a lane's record with --pane BEFORE the lane
-    runs (Alex 97), so a lane that follows /plan Phase 0 is refused here, not registered
+  * the pane is a lane's (lane_open, on this host or in a record naming no machine). Whatever
+    opens a lane, helper, review or fix terminal claims it here before handing it out (op_lane,
+    a record of kind `lane`), and only its release ends that: a task outcome (done, failed) says
+    what became of the work, not that the lane has left the terminal
+  * the terminal is one of the Herdr app that another terminal started, or the app does not
+    say (packet.lane_refusal)
   * no session id is in the environment — an unbound registration could be inherited by
     whatever session herdr later puts in the pane id
   * the log cannot be read — an open lane record cannot be ruled out (fail closed)
@@ -50,22 +51,120 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from snapshot_lib import Stop, host_name, serve  # noqa: E402
+
 STATUSES = ("dispatched", "done", "blocked", "failed", "driver")
+LOG = "~/.config/herdr/concurrency-log.jsonl"
+OPEN = ("dispatched", "blocked")     # a task that has not reached done / failed
+RELEASED = "released"
+TRIAL = re.compile(r"/tmp/herdr-ui-selftest-[0-9a-f]{8}\.jsonl")     # herdr-ui.py's selftest keeps out of the real log
 
 
 def this_host():
-    """placement.this_host — the one normalization packet.py compares against (10.3-r4-03)."""
-    path = pathlib.Path(__file__).resolve().parent / "placement.py"
-    spec = importlib.util.spec_from_file_location("placement", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.this_host()
+    """The one normalization packet.py compares against (10.3-r4-03)."""
+    return host_name()
+
+
+def stamp():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def append(rec, log):
+    """Write the record and read it back: (its line, whether it is in the log)."""
+    line = json.dumps(rec, ensure_ascii=False)
+    os.makedirs(os.path.dirname(log) or ".", exist_ok=True)
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+    # parallel lanes append to the same log, so ours may no longer be the last line
+    with open(log, encoding="utf-8") as fh:
+        return line, line in fh.read().splitlines()[-64:]
+
+
+# ---------- whose terminal it is ------------------------------------------------------------------------------------------
+
+def records(address, path, host):
+    """Every record of a pane or app terminal (None: of each of them) on `host`, or naming no machine, oldest first. ValueError when a line is not a
+    record. A missing log has none. Ids are per herdr server, so another machine's records never count."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for n, line in enumerate(fh, 1):
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                if not isinstance(rec, dict):
+                    raise ValueError(f"line {n} is not a record")
+                if address in (None, rec.get("pane_id"), rec.get("terminal_id")) and str(rec.get("machine") or "").strip().lower() in ("", host):
+                    yield rec
+    except FileNotFoundError:
+        return
+
+
+def open_lanes(log=None, address=None):
+    """{terminal: the record by which a lane has it}, in one reading of the log. A terminal claimed as a lane (kind `lane`) stays
+    one until it is released, whatever else is written about it. One dispatched without a claim, as before 13.1, is a lane until
+    its task ends."""
+    lanes = {}
+    for rec in records(address, os.path.expanduser(log or LOG), this_host()):
+        for own in {rec.get("pane_id"), rec.get("terminal_id")} - {None}:
+            lane = lanes.get(own)
+            if rec.get("kind") == "lane":
+                lanes[own] = None if rec.get("status") == RELEASED else rec
+            elif not (lane and lane.get("kind") == "lane"):
+                lanes[own] = rec if rec.get("kind") != "driver" and rec.get("status") in OPEN else None
+    return {own: rec for own, rec in lanes.items() if rec}
+
+
+def lane_open(address, log=None):
+    """The record by which a lane has this terminal, or None."""
+    return open_lanes(log, address).get(address)
+
+
+# ---------- run on the machine the terminal is on (snapshot_lib.Host), by whatever opens or closes one -------------------
+
+def op_lane(address, task, scope, status, cwd=None, log=None):
+    """Claim a terminal for a lane (status `dispatched`), when it is created, or release it, when nothing of the lane runs in it
+    any more. `address`: a pane, or a terminal of the app without its machine. The caller hands it out only when this returns."""
+    where = {"pane_id": address} if ":" in address else {"pane_id": None, "terminal_id": address}
+    path = os.path.expanduser(log or LOG)
+    line, landed = append({"ts": stamp(), "kind": "lane", "scope": scope, "task": task, "worktree": cwd, "status": status, **where, "machine": this_host()}, path)
+    if not landed:
+        raise Stop(f"the lane record did not land in {path}")
+    return line
+
+
+def op_lane_open(address, log=None):
+    try:
+        return lane_open(address, log)
+    except ValueError as exc:
+        raise Stop(f"dispatch log unreadable: {exc}")
+
+
+def op_open_lanes(log=None):
+    try:
+        return sorted(open_lanes(log))
+    except ValueError as exc:
+        raise Stop(f"dispatch log unreadable: {exc}")
+
+
+def op_release(addresses, log=None):
+    """Release whichever of these terminals, all closed now, a lane still has."""
+    for address in addresses:
+        rec = op_lane_open(address, log)
+        if rec:
+            op_lane(address, rec.get("task"), rec.get("scope"), RELEASED, rec.get("worktree"), log)
+
+
+def op_drop_trial(log):
+    if TRIAL.fullmatch(log) and os.path.exists(log):
+        os.remove(log)
 
 
 def packet():
-    """packet.py, for session_id and latest_record — the one log scan packet.py also decides by."""
+    """packet.py, for session_id and lane_refusal, the one rule packet.py also decides by."""
     path = pathlib.Path(__file__).resolve().parent / "packet.py"
     spec = importlib.util.spec_from_file_location("packet", path)
     mod = importlib.util.module_from_spec(spec)
@@ -73,23 +172,21 @@ def packet():
     return mod
 
 
-def refuse_registration(pane, log):
+def refuse_registration(pane, log, app):
     """'' when `pane` may register as the driver, else why not (module docstring). The message
     a lane sees names no way through: a lane stops."""
     pk = packet()
     if not pk.session_id():
         return ("no session id in the environment ($CLAUDE_CODE_SESSION_ID / $CLAUDE_SESSION_ID / "
                 "$CODEX_SESSION_ID) — a registration binds to the session")
-    rec, why = pk.latest_record(pane, blank_is_here=True, path=log)
-    if why:
-        return f"dispatch log unreadable ({why}) — an open lane record cannot be ruled out"
-    if rec and rec.get("kind") != "driver" and rec.get("status") in pk.OPEN_LANE:
-        return (f"pane {pane} is a lane (task {rec.get('task')}, {rec.get('status')} {rec.get('ts') or ''}). "
-                "A lane never registers, merges or posts: stop.")
-    return ""
+    why = pk.lane_refusal(pane, path=log, app=app)
+    return f"{why}. A lane never registers, merges or posts: stop." if why else ""
 
 
 def main(argv):
+    served = serve(argv, globals())
+    if served is not None:
+        return served
     ap = argparse.ArgumentParser(description="Append a /concurrency dispatch-log record.")
     ap.add_argument("--scope", required=True)
     ap.add_argument("--task")
@@ -98,7 +195,7 @@ def main(argv):
     ap.add_argument("--terminal", default="")
     for opt in ("seat", "branch", "worktree", "machine", "account", "tail"):
         ap.add_argument(f"--{opt}")
-    ap.add_argument("--log", default=os.path.expanduser("~/.config/herdr/concurrency-log.jsonl"))
+    ap.add_argument("--log", default=os.path.expanduser(LOG))
     a = ap.parse_args(argv)
     unnamed = not a.pane.strip() and not a.terminal.strip()
     if a.status == "driver" or a.task == "driver" and unnamed:                # both speak for this very terminal
@@ -119,7 +216,7 @@ def main(argv):
         if a.machine and a.machine.strip().lower() != host:
             ap.error(f"--status driver registers this host ({host}); --machine {a.machine} is another")
         a.machine, a.task = host, a.task or "driver"
-        why = refuse_registration(a.pane.strip() and a.pane or a.terminal, a.log)
+        why = refuse_registration(a.pane.strip() and a.pane or a.terminal, a.log, not a.pane.strip())
         if why:
             print(f"dispatch-log: driver registration refused: {why}", file=sys.stderr)
             return 3
@@ -128,7 +225,7 @@ def main(argv):
     else:  # a record with no machine is invisible to packet.py, so it would close no registration
         a.machine = a.machine or this_host()
 
-    rec = {"ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    rec = {"ts": stamp(),
            **({"kind": "driver"} if a.status == "driver" else {}), "scope": a.scope, "task": a.task, "seat": a.seat, "branch": a.branch,
            "worktree": a.worktree, "pane_id": a.pane or None, "status": a.status}
     if a.terminal:
@@ -141,15 +238,8 @@ def main(argv):
             rec[key] = getattr(a, key)
     if a.tail:
         rec["tail"] = a.tail
-    line = json.dumps(rec, ensure_ascii=False)
-
-    os.makedirs(os.path.dirname(a.log) or ".", exist_ok=True)
-    with open(a.log, "a", encoding="utf-8") as fh:
-        fh.write(line + "\n")
-    # parallel lanes append to the same log, so ours may no longer be the last line
-    with open(a.log, encoding="utf-8") as fh:
-        recent = fh.read().splitlines()[-64:]
-    if line not in recent:
+    line, landed = append(rec, a.log)
+    if not landed:
         print(f"dispatch-log: record did not land in {a.log}", file=sys.stderr)
         return 1
     print(line)

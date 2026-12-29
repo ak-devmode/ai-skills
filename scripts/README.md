@@ -73,8 +73,8 @@ by `test_entrypoint.py`'s compile check.
     packet.py check-reply (--reply TEXT|--file F|-) [--lane M/W/A] · flush [--driver]   (all: --outbox DIR…)
       stdout: `PACKET <id>` + the card · exit: 0 ok (a blocked POST is ok) · 1 refused / error · 2 usage
       Every packet lands in `<worktree>/.decision-queue/outbox/` (self-ignoring); only a driver
-      (`--driver`; inside herdr refused for a pane with an open record in the dispatch log, and
-      when that log is unreadable — `flush --driver` then exits 1 with the reason) POSTs, and only with $DECISION_QUEUE_URL set (hard 3 s
+      (`--driver`; who counts as one is /plan §5.8.2; refused when the dispatch log is
+      unreadable — `flush --driver` then exits 1 with the reason) POSTs, and only with $DECISION_QUEUE_URL set (hard 3 s
       deadline, redirects refused, /packets and /events, idempotent on id; "sent" is a `<id>.sent` marker). A dead queue prints a `Blocked` note and exits 0;
       `flush` re-sends. Only 400/409/413/415/422 are permanent (`<id>.rejected` / `.conflict`); every other 4xx is Blocked and retried. Events of a refused packet are marked `evt-<id>.rejected`, never POSTed. To clear a marker, delete the `<id>.rejected` / `.conflict` file (and its events' `evt-*.rejected`) from the outbox. `flush --outbox DIR` on a missing DIR prints `Skipped: outbox DIR does not exist` (exit 0). check-reply refuses a missing/other-lane tag, an unknown, closed, stale or
       other lane's packet, two different tags, unreadable state, and a one-way packet whose HEAD moved. `--range` runs door.py and a
@@ -122,8 +122,7 @@ by `test_entrypoint.py`'s compile check.
       `MERGED-ELSEWHERE <owner/repo>#N <sha>` + `PACKET <id>` (merged, but not at the checked head)
       exit: 0 eligible / merged + event written · 1 refused / not merged · 2 usage · 4 merged, event not written
       /plan §6.8 step 3 (scope 10 §4.3). Merges only when ALL hold: caller is a driver
-      (packet.py's driver_identity: --driver, and inside herdr only a pane with an open driver
-      registration on this host — every other pane is a lane; an unreadable log refuses — `merge` refuses a non-driver before any
+      (packet.py's driver_identity, /plan §5.8.2; an unreadable log refuses — `merge` refuses a non-driver before any
       gh call), PR open + not draft, base = `main` for kalpa-docs /
       pmg-docs / ai-skills else `develop` (anything else — a code repo's prod `main` — is refused, never
       touched), every check finished green or skipped/neutral with at least one real green run (an empty or
@@ -231,12 +230,9 @@ by `test_entrypoint.py`'s compile check.
     dispatch-log.py --scope --status driver --pane "$HERDR_PANE_ID"   (/plan §5.8.2: the driver registers itself)
     dispatch-log.py --scope --task driver --status done --pane "$HERDR_PANE_ID"   (/plan §11.9: closes it)
       exit: 0 written + read back · 1 did not land · 2 usage · 3 driver registration refused.
-      --pane is required; machine defaults to this host. A pane's latest record on this host decides
-      who it is: `driver` (with this session id) is the driver, anything later closes the registration.
-      The driver writes a lane's record BEFORE launching it, so `--status driver` refuses (exit 3) a
-      pane whose latest record is an open lane (dispatched/blocked), and also refuses with no session
-      id or an unreadable log. The registration records the session id; packet.py --driver requires
-      the current session to match, so a stale registration on a reused pane id is harmless
+      --pane is required; machine defaults to this host. Who is a driver, and when a pane stops being a lane's,
+      is /plan §5.8.2. `--status driver` refuses (exit 3) a pane a lane has, no session id, and an
+      unreadable log. The driver writes a lane's record BEFORE launching it.
     herdr-ui.py [--ui app|tui] [--machine HOST] start NAME [--cwd --pane --scope --workspace] -- CMD  |  name | read | send | reply | wait | list | close  |  terminal ARGS  |  selftest
         exit 3: the environment names neither Herdr, or both
     herdr-slot.py claim [--scope --name --cwd --workspace --machine --over]  |  helper  |  free <pane> [--force]  |  status

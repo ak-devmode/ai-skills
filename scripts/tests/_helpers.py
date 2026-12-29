@@ -46,6 +46,27 @@ def run(name, *args, cwd=None, env=None, timeout=60):
                           capture_output=True, text=True)
 
 
+def far_machine(home, name="box", clone=True):
+    """A folder for PATH whose `ssh` reaches one machine, `name`, also with a login or a port: the command runs here,
+    with its own home, <home>/<name>.
+    With `clone`, that home has an ai-skills clone that is level with its origin, <home>/origin.git."""
+    far, bin_ = os.path.join(home, name), os.path.join(home, name + "-bin")
+    os.makedirs(far)
+    os.makedirs(os.path.join(bin_, "far"))
+    for path, body in (("ssh", f'for a in "$@"; do last=$a; case "$a" in {name}|*@{name}|ssh://*{name}:*) known=1;; esac; done\n[ "$known" ] || {{ echo no such host >&2; exit 255; }}\nHOME="{far}" PATH="{bin_}/far:$PATH" exec bash -c "$last"'), ("far/hostname", f"echo {name}")):
+        with open(os.path.join(bin_, path), "w") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(f.name, 0o755)
+    if clone:
+        git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *a], check=True, capture_output=True)
+        git("init", "-q", "--bare", "-b", "main", os.path.join(home, "origin.git"))
+        git("clone", "-q", os.path.join(home, "origin.git"), os.path.join(home, "seed"))
+        git("-C", os.path.join(home, "seed"), "commit", "-q", "--allow-empty", "-m", "one")
+        git("-C", os.path.join(home, "seed"), "push", "-q", "origin", "HEAD:main")
+        git("clone", "-q", os.path.join(home, "origin.git"), os.path.join(far, "Projects", "ai-skills"))
+    return bin_
+
+
 def load(name):
     """Import scripts/<name> as a module by path, for direct unit tests."""
     mod_name = os.path.splitext(name)[0].replace("-", "_")

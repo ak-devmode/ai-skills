@@ -39,7 +39,7 @@ class Stub:
 
     def __init__(self):
         self.posts, self.fail, self.redirect, self.delay, ids = [], False, False, 0, {}
-        self.force = None
+        self.force, self.then = None, lambda: None    # then: what happens elsewhere once an item is stored
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -64,6 +64,7 @@ class Stub:
                 else:
                     ids[body["id"]] = body; code = 201
                     outer.posts.append((self.path, body))
+                    outer.then()
                 self.send_response(code); self.end_headers()
 
             def log_message(self, *a):
@@ -546,6 +547,33 @@ class TestQueue(PacketBase):
         self.assertIn("FLUSHED 1 packets", out)
         self.assertEqual([(p, b["id"]) for p, b in s.posts], [("/packets", pid)])
         self.assertTrue(self.sent(pid))
+
+    def test_flush_stops_when_a_lane_takes_the_pane(self):  # 13.1-lane-safety-r1-09
+        """The driver may send the first item; before the second, its pane is claimed for a lane. That is not an empty outbox."""
+        s = Stub(); self.addCleanup(s.stop)
+        for _ in range(2):
+            self.new()
+        env = dict(dispatch_env(self.repo, "driver"), DECISION_QUEUE_URL=s.url)
+        log = os.path.join(env["HOME"], ".config/herdr/concurrency-log.jsonl")
+
+        def claimed():
+            with open(log, "a") as f:
+                f.write(json.dumps({"kind": "lane", "status": "dispatched", "pane_id": env["HERDR_PANE_ID"]}) + "\n")
+        s.then = claimed
+        p = self.pk("flush", "--driver", "--outbox", self.outbox(), env=env)
+        self.assertEqual((p.returncode, len(s.posts)), (1, 1), p.stdout + p.stderr)
+        self.assertIn("FLUSHED 1 packets", p.stdout)
+        self.assertIn("the rest was not sent", p.stderr)
+        s.then = lambda: None
+        p = self.pk("flush", "--driver", "--outbox", self.outbox(), env=dict(dispatch_env(self.repo, "driver"), DECISION_QUEUE_URL=s.url))
+        self.assertEqual((p.returncode, len(s.posts)), (0, 2), "and a driver sends it later")
+
+    def test_an_event_that_was_not_let_through_says_so(self):
+        s = Stub(); self.addCleanup(s.stop)
+        for mode, posts, told in (("lane", 0, True), ("driver", 1, False)):
+            env = dict(dispatch_env(self.repo, mode), DECISION_QUEUE_URL=s.url, PACKET_OUTBOX=tempfile.mkdtemp(dir=self.repo))
+            p = self.pk("event", "--kind", "done", "--body", "x", "--driver", env=env)
+            self.assertEqual((p.returncode, len(s.posts), "--driver refused" in p.stdout), (0, posts, told), p.stdout + p.stderr)
 
     def test_lane_flush_sends_nothing(self):
         s = Stub(); self.addCleanup(s.stop)

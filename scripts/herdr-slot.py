@@ -9,10 +9,16 @@ panes, under a lock, and takes, tab by tab (`<scope> lanes`, `<scope> lanes 2` �
   2. a hole left by a closed pane, where the grid can be put back: a column that is one pane
      high in a three-column tab, or a tab down to its last pane
 or, when no tab has room, a new lanes tab of six.
-A pane is empty when its foreground process is the shell itself, no agent is attached, and nobody
-claimed it in the last CLAIM_S seconds (the time between a claim and its launch). Claims are kept
-in ~/.config/herdr/slots.json for that window only. `free` empties a pane and keeps it, which is
+A pane is empty when its foreground process is the shell itself, no agent is attached, no lane has it
+in the dispatch log of its machine (however long ago it was claimed; a log that cannot be read hands
+out nothing), and nobody claimed it in the last CLAIM_S seconds. Those, in ~/.config/herdr/slots.json,
+count as working: it is the time between a pane's handing out and its launch. `free` empties a pane and keeps it, which is
 what teardown runs instead of `herdr pane close`.
+
+A pane is handed out only once its shell is proved to be in --cwd and it is claimed as a lane in the dispatch log of the
+machine it is on, so what runs there can never register as a driver; `free` alone releases it. While either is at work on a
+pane it holds that pane's own lock (PaneLock), so neither can undo the other's half. A slot on another machine is refused
+while that machine's ai-skills clone is behind origin/main (placement.clone_refusal).
 
 LIMITS (Alex, 2026-12-24) counts agents that are working or blocked in every lanes tab of the
 machine: 4-6 is normal, 7-8 warns, past that `claim` exits 4 until the driver has asked Alex and
@@ -32,12 +38,13 @@ Exit: 0 ok · 1 herdr call failed, or refused · 2 usage · 3 no herdr server ·
 """
 
 import argparse
+import contextlib
 import fcntl
+import functools
 import importlib.util
 import json
 import os
 import re
-import shlex
 import signal
 import socket
 import subprocess
@@ -45,6 +52,9 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from snapshot_lib import ssh_argv  # noqa: E402
+
 LIMITS = {"ak-mba2025": (6, 8)}   # host: (normal up to, ask past)
 CLAIM_S = 120
 LANES = re.compile(r"^(?P<base>.+ lanes)(?: (?P<n>\d+))?$")
@@ -71,27 +81,51 @@ def state_dir():
     return os.path.expanduser("~/.config/herdr")
 
 
-def sh(cmd):
+def sh(cmd, timeout=40):
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=40)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, "", str(exc)
     return p.returncode, p.stdout, p.stderr
 
 
-def herdr_ui():
-    """herdr-ui.py, the one script that names the herdr programs."""
-    spec = importlib.util.spec_from_file_location("herdr_ui", os.path.join(os.path.dirname(os.path.abspath(__file__)), "herdr-ui.py"))
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), os.path.join(HERE, name + ".py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def herdr_ui():
+    """herdr-ui.py, the one script that names the herdr programs."""
+    return load("herdr-ui")
+
+
+def drop_claim(h, pane):
+    with Lock():
+        claims = read_claims()
+        claims.pop(f"{h.host}:{pane}", None)
+        write_claims(claims)
 
 
 class Herdr:
     def __init__(self, machine=None):
         self.machine = machine
         self.base = herdr_ui().Tui.cmd(machine)
-        self.host = (machine or socket.gethostname()).split(".")[0].lower()
+
+    @functools.cached_property
+    def there(self):
+        """What ssh calls its machine; None: this one."""
+        ui = herdr_ui()
+        try:
+            return ui.Tui(self.machine, run=sh).ssh(self.machine)
+        except ui.Stop as exc:
+            raise Refused(str(exc))
+
+    @functools.cached_property
+    def host(self):
+        """One name for its machine however the caller spelled it: locks and claims are kept under it."""
+        return (self.there or socket.gethostname().split(".")[0]).rpartition("@")[2].partition(":")[0].lower()
 
     def call(self, *args, soft=False):
         rc, out, err = sh(self.base + list(args))
@@ -151,6 +185,45 @@ class Lock:
         self.f.close()
 
 
+class PaneLock:
+    """A pane that is being claimed or freed. Held by the process, so one that dies lets go. Taken without waiting for long: a
+    claim takes it inside Lock, which a `free` that has it needs in order to finish. It is a file of this computer: two computers
+    can still claim one pane at the same moment (accepted by Alex, 2026-12-29)."""
+
+    def __init__(self, h, pane):
+        self.pane, self.path = pane, os.path.join(state_dir(), f"slot-{h.host}-{pane.replace(':', '-')}.lock")
+
+    def held(self):
+        """Whether somebody else is at work on it. Shared, so that two who only look do not see each other."""
+        try:
+            with open(self.path) as f:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except FileNotFoundError:
+            return False
+        except BlockingIOError:
+            return True
+        return False
+
+    def __enter__(self):
+        os.makedirs(state_dir(), exist_ok=True)
+        self.f = open(self.path, "a")
+        for _ in range(20):
+            try:
+                fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                time.sleep(0.1)
+        self.f.close()
+        raise Refused(f"{self.pane} is being claimed or freed by someone else; try again")
+
+    def __exit__(self, *_):
+        self.f.close()
+
+
+def taken(h, pane, claims):
+    return f"{h.host}:{pane}" in claims or PaneLock(h, pane).held()
+
+
 # ---------- the grid -----------------------------------------------------------------
 
 def ordered(rects):
@@ -193,8 +266,8 @@ def slot_name(h, pane):
     return f"a{ids.index(pane) + 1}"
 
 
-def is_free(h, p, claims):
-    if p.get("agent") or f"{h.host}:{p['pane_id']}" in claims:
+def is_free(h, p, claims, lanes):
+    if p.get("agent") or p["pane_id"] in lanes or taken(h, p["pane_id"], claims):
         return False
     return h.foreground(p["pane_id"])[2]
 
@@ -203,7 +276,7 @@ def busy_count(h, tabs, panes, claims):
     lanes = {t["tab_id"] for t in tabs if LANES.match(t["label"])}
     return sum(1 for p in panes if p["tab_id"] in lanes and (
         p.get("agent_status") in ("working", "blocked")
-        or (not p.get("agent") and f"{h.host}:{p['pane_id']}" in claims)))
+        or (not p.get("agent") and taken(h, p["pane_id"], claims))))
 
 
 def resolve(h, a, tabs, panes):
@@ -228,7 +301,7 @@ def resolve(h, a, tabs, panes):
     return ws, f"{label} lanes"
 
 
-def find(h, ws, base, cwd, tabs, panes, claims):
+def find(h, ws, base, cwd, tabs, panes, claims, lanes):
     ours = []
     for t in tabs:
         m = LANES.match(t["label"])
@@ -241,7 +314,7 @@ def find(h, ws, base, cwd, tabs, panes, claims):
             continue
         rects = ordered(h.rects(next(iter(inside))))
         free = [(bool(inside[r["pane_id"]].get("label")), i, r["pane_id"]) for i, r in enumerate(rects)
-                if r["pane_id"] in inside and is_free(h, inside[r["pane_id"]], claims)]
+                if r["pane_id"] in inside and is_free(h, inside[r["pane_id"]], claims, lanes)]
         pane = min(free)[2] if free else refill(h, rects, cwd)
         if pane:
             return pane, t["label"]
@@ -257,6 +330,22 @@ def find(h, ws, base, cwd, tabs, panes, claims):
 def cmd_claim(a, helper=False):
     h = Herdr(a.machine)
     cwd = a.cwd or ("~" if a.machine else os.getcwd())
+    if not cwd.startswith(("/", "~")):
+        if a.machine:
+            raise Refused(f"--cwd {cwd}: name the whole path on {h.host}")
+        cwd = os.path.abspath(cwd)
+    ui = herdr_ui()
+    tui = ui.Tui(a.machine, run=sh)
+    try:
+        tui.may_place()
+    except ui.Stop as exc:
+        raise Refused(str(exc))
+    with contextlib.ExitStack() as held:
+        return hand_out(a, h, tui, ui.Stop, cwd, held, helper)
+
+
+def hand_out(a, h, tui, stop, cwd, held, helper):
+    """Choose a pane, make it a lane's, and print it. `held` keeps its lock until then."""
     with Lock():
         claims = read_claims()
         tabs, panes = h.tabs(), h.panes()
@@ -269,26 +358,37 @@ def cmd_claim(a, helper=False):
             return 4
         if normal and n > normal:
             print(f"herdr-slot: warning — agent {n} working on {h.host} (normal is up to {normal})", file=sys.stderr)
-        pane, label = find(h, ws, base, cwd, tabs, panes, claims)
-        claims[f"{h.host}:{pane}"] = time.time()
-        write_claims(claims)
-    # An existing pane keeps the folder of its last lane; a new one is already there.
-    old = next((p.get("foreground_cwd") or p.get("cwd") for p in panes if p["pane_id"] == pane), None)
-    if old and old != cwd:
-        home = cwd == "~" or cwd.startswith("~/")
-        h.call("pane", "run", pane, "cd " + ("~/" + shlex.quote(cwd[2:]) if home and cwd[2:] else
-                                             "~" if home else shlex.quote(cwd)))
+        try:      # after the lock: a claim that ended before it is in the log, one still under way holds its PaneLock
+            lanes = tui.open_lanes()
+        except stop as exc:
+            raise Refused(f"no pane can be handed out: {exc}")
+        pane, label = find(h, ws, base, cwd, tabs, panes, claims, lanes)
+        held.enter_context(PaneLock(h, pane))
+    try:
+        slot = slot_name(h, pane)
+        tui.empty(pane)
+        tui.enter(pane, cwd)
+        tui.record(pane, a.name or a.cmd, base[:-len(" lanes")], cwd)
+    except (Refused, stop) as exc:
+        raise Refused(f"{pane} was not handed out: {exc}")
+    with Lock():      # from here, not from the choosing: the time it takes to launch something is the caller's
+        write_claims({**read_claims(), f"{h.host}:{pane}": time.time()})
     if a.name:
         cmd = [os.path.join(HERE, "herdr-pane.sh"), "name", pane, a.name, "--source", a.source]
         rc, _, err = sh(cmd + (["--machine", h.machine] if h.machine else []))
         if rc:
             print(err.strip(), file=sys.stderr)
-    print(pane if helper else f"{pane} {slot_name(h, pane)} {label}")
+    print(pane if helper else f"{pane} {slot} {label}")
     return 0
 
 
 def cmd_free(a):
     h = Herdr(a.machine)
+    with PaneLock(h, a.pane):
+        return let_go(a, h)
+
+
+def let_go(a, h):
     p = next((p for p in h.panes() if p["pane_id"] == a.pane), None)
     if not p:
         raise Refused(f"no pane {a.pane} on {h.host}")
@@ -297,14 +397,16 @@ def cmd_free(a):
         raise Refused(f"{a.pane} is in tab '{tab['label']}', not a lanes tab")
     if is_own(h, p):
         raise Refused("that is this session's own pane")
+    ui = herdr_ui()
+    tui = ui.Tui(a.machine, run=sh)
     names, pids, idle = h.foreground(a.pane)
     if not idle:
         if not pids:
             raise Refused(f"cannot read what runs in {a.pane}")
         if not a.force and (p.get("agent_status") in ("working", "blocked") or not p.get("agent")):
             raise Refused(f"{a.pane} still runs {', '.join(names)} ({p.get('agent_status')}); --force to end it")
-        if h.machine:
-            sh(["ssh", "-o", "BatchMode=yes", h.machine, "kill " + " ".join(map(str, pids))])
+        if h.there:
+            sh(ssh_argv(h.there, "kill " + " ".join(map(str, pids))))
         else:
             for pid in pids:
                 try:
@@ -320,10 +422,11 @@ def cmd_free(a):
     h.call("pane", "rename", a.pane, "--clear")
     for source in ("concurrency", "promote", "review", "herdr", "port"):      # port: panes named before 13.1 changed it
         h.call("pane", "report-metadata", a.pane, "--source", source, "--clear-display-agent")
-    with Lock():
-        claims = read_claims()
-        claims.pop(f"{h.host}:{a.pane}", None)
-        write_claims(claims)
+    try:      # whatever comes here next, a driver included, is not the lane that has ended
+        tui.release([a.pane])
+    except ui.Stop as exc:
+        raise Refused(f"{a.pane} is empty, but still a lane's in the dispatch log; free it again: {exc}")
+    drop_claim(h, a.pane)
     print(f"{a.pane} free ({tab['label']} {slot_name(h, a.pane)})")
     return 0
 
@@ -331,6 +434,11 @@ def cmd_free(a):
 def cmd_status(a):
     h = Herdr(a.machine)
     claims, tabs, panes = read_claims(), h.tabs(), h.panes()
+    ui = herdr_ui()
+    try:
+        lanes = ui.Tui(a.machine, run=sh).open_lanes()
+    except ui.Stop as exc:
+        raise Refused(f"which panes are free is not known: {exc}")
     for t in tabs:
         inside = {p["pane_id"]: p for p in panes if p["tab_id"] == t["tab_id"]}
         if not LANES.match(t["label"]) or not inside:
@@ -339,7 +447,7 @@ def cmd_status(a):
         print(f"{t['label']}  ({t['workspace_id']}, {len(rects)} of 6 panes)")
         for i, r in enumerate(rects, 1):
             p = inside[r["pane_id"]]
-            state = "free" if is_free(h, p, claims) else (p["agent_status"] if p.get("agent") else "in use")
+            state = "free" if is_free(h, p, claims, lanes) else (p["agent_status"] if p.get("agent") else "in use")
             print(f"  a{i}  {p['pane_id']:<9} {state:<8} {p.get('label') or ''}")
     n, most = busy_count(h, tabs, panes, claims), LIMITS.get(h.host)
     print(f"{n} working on {h.host}" + (f" (normal to {most[0]}, ask past {most[1]})" if most else ""))

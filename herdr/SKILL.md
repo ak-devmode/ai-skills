@@ -1,6 +1,6 @@
 ---
 name: herdr
-version: 0.6.1
+version: 0.7.2
 description: |
   Alex's herdr WORKFLOW layer — the single source of truth for how we drive
   herdr (terminal workspace manager for AI agents) for agent work: naming, the
@@ -88,8 +88,15 @@ isolation) and opt-in for a solo `/plan`. herdr manages the checkout path under
   checks the branch out in `<repo>.lanes/a<N>` (one slot per §5 grid slot), and `release`
   detaches it afterwards. Trust is per exact folder (§4), so six fixed folders trusted once by
   `scripts/pretrust.py` (Alex runs it per repo per machine) end the trust-dialog stalls. The
-  herdr-managed worktree below stays for a solo `/plan`, a seventh concurrent writer, or a repo
-  not yet pre-trusted.
+  herdr-managed worktree below is for a solo `/plan` only. A seventh concurrent writer, or a repo
+  not yet pre-trusted, gets a plain worktree and a claimed pane:
+  ```
+  git -C <repo> worktree add <repo>.lanes/<task> -b <branch> origin/<trunk>
+  herdr-slot.py claim --scope <scope> --name <task> --cwd <repo>.lanes/<task>
+  ```
+  Teardown: `herdr-slot.py free <pane>`, then `git -C <repo> worktree remove <repo>.lanes/<task>`.
+  **Never move a pane into the lanes tab:** only a claim (§5) makes a pane a lane's, and an
+  unclaimed one can register as a driver.
 
 - **Create + bind** (the space *is* the worktree-workspace, born that way — do
   NOT create a plain umbrella space and attach a worktree afterward):
@@ -101,13 +108,6 @@ isolation) and opt-in for a solo `/plan`. herdr manages the checkout path under
 - The created root pane's cwd is the worktree checkout (not the umbrella) — that
   isolation is the point. Branch + commit status then render in the sidebar
   (repo-bound spaces only; a plain space on a non-repo umbrella dir stays blank).
-- **The worktree's workspace is not where the agent lives.** `worktree create` makes
-  a workspace bound to the checkout; move its root pane into the lanes tab right away
-  (`pane move <pane> --tab <lanes tab> --target-pane <p> --split right|down`, §5). The
-  emptied workspace closes by itself and the worktree stays. Alternatively skip the
-  workspace: `git worktree add` plus a `herdr-slot.py claim --cwd <checkout>` pane (§5)
-  (pre-trust that path, §4). Either way a later `herdr worktree remove --workspace`
-  has no workspace to name: tear the checkout down with `git -C <repo> worktree remove`.
 - **When teardown happens (Alex, 2026-10-05).** Panes stay open after `PARTITION-DONE`,
   a review, or a fix round, so Alex can read them. When Alex and the driver **move on
   together** (he accepts a phase's verification or review, approves a merge, or closes a
@@ -179,10 +179,14 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
 - **Get every agent pane from `~/Projects/ai-skills/scripts/herdr-slot.py claim --scope <scope>
   --name "<task>" --cwd <checkout> [--machine HOST --workspace ID]`** (Alex, 2026-12-24) — lanes,
   reviews, fix writers and helpers alike. It prints `<pane> <a1..a6> <tab label>`: the next empty
-  pane, else a hole it refills, else a new tab of six. Never run `herdr pane split`, `tab create`
+  pane, else a hole it refills, else a new tab of six. It prints a pane only once its shell is in
+  `--cwd` and the dispatch log of the pane's own machine says it is a lane's, so nothing run there
+  can register as a driver. On another machine it refuses while the ai-skills clone there is behind
+  origin/main, and prints the command for Alex; never pull that clone yourself (`/concurrency`
+  §5.1 step 3). Never run `herdr pane split`, `tab create`
   or `workspace create` for an agent.
 - **Finished pane: `herdr-slot.py free <pane>`, never `herdr pane close`.** `free` ends the idle
-  agent and keeps the pane. Closing one lets its neighbours grow into the hole, which is how a
+  agent, releases it (only this does; a `done` record leaves it a lane's) and keeps the pane. Closing one lets its neighbours grow into the hole, which is how a
   tab ends up with three uneven panes. Close the whole tab once every slot in it is free.
 - `herdr-slot.py status [--machine HOST]` lists each slot and how many agents are working.
 - **How many (Alex, 2026-12-24):** 4-6 working agents on the MBA is normal, across all
@@ -198,8 +202,7 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
   **down**, each `--ratio 0.5`. `--ratio` is the share the split pane keeps, so these
   give an even 3x2 (read back: six panes of equal `stty size`). Slots stay numbered
   column by column (a1/a2 left, a3/a4 middle, a5/a6 right). Use `--cwd <that lane's
-  checkout>` and `--no-focus` on every split, so the driver keeps focus. A lane created
-  by `worktree create` is moved into its slot with `pane move` (§3).
+  checkout>` and `--no-focus` on every split, so the driver keeps focus.
 - **Never reuse a loop variable across helpers in a launch script.** A `for i` inside a
   start-with-retry helper clobbered the caller's slot counter, and five lanes were sent
   to one pane (2026-11-15). Use `local` or distinct names.
@@ -244,8 +247,8 @@ MBA's sidebar beside the local ones. Driving it from the MBA:
   the TUI has the box selected. Never combine it with `--session` / `--remote`.
 - **Ids are per server.** The box has its own `w1:p1` and its own agent names: read
   them from that server's JSON, never reuse a local id, and never `--current`.
-- **Worktrees on the box:** `herdr --machine homelab2026 worktree create --cwd
-  ~/Projects/<repo> --base <base> --branch <b> --no-focus` — `<base>` is the commit
+- **Worktrees on the box:** `ssh homelab2026 'git -C ~/Projects/<repo> worktree add
+  ~/Projects/<repo>.lanes/<task> -b <branch> <base>'`, then a claim with `--machine` (§3) — `<base>` is the commit
   `placement.py check-base` passed, named so the box can resolve it: `origin/<trunk>`
   for a fresh lane, the pushed `origin/<branch>` or a SHA on origin when the lane needs
   more; remote paths must be `~/`-relative or absolute. Fetch the box's clone first, quoted so `~` expands on
@@ -325,8 +328,7 @@ curl both endpoint styles before touching account settings.
 - **herdr is a brew service** (`homebrew.mxcl.herdr`) — survives logout; attach
   by typing `herdr`. Never restart it mid-skill on Alex's behalf.
 - **`herdr worktree create --cwd <repo>` leaves an idle base-repo space behind**
-  (a `<repo> (main)` shell) that a later pane move does not consume. Close it
-  after the move (verified live 2026-08-24).
+  (a `<repo> (main)` shell). Close it (verified live 2026-08-24).
 - **A role in the workspace label makes a phantom agent.** Name the workspace for
   the run/scope number only, never a role: a space named `128 driver` shows every
   pane in it, workers included, as a second "driver" (hit live 2026-08-24).
@@ -357,8 +359,8 @@ curl both endpoint styles before touching account settings.
   the file), `done` is an interactive lane's last tool call, `wait` is the driver's watcher
   (`DONE` / `BLOCKED` / `IDLE-NO-SIGNAL` / `TIMEOUT`). A regex on a printed done-marker missed
   paraphrased endings and fired on markers quoted in prompts. `herdr pane wait-output <pane>
-  --match "<marker>"` stays for content markers only. `agent wait --until done`
-  hangs on codex (it reports `idle`); use `--until blocked` for alerts only.
+  --match "<marker>"` stays for content markers only. Which states a finished agent reports, and
+  how to wait on them: `/concurrency` §7.1.
   A lane parked on a decision packet prints `PARKED <id>` and never reaches its
   done-marker until answered, so wait on both: `--regex "PARTITION-DONE|PARKED "`
   (`/concurrency` §7.2.1). herdr's `blocked` state does not cover a parked lane.

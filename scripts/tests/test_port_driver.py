@@ -9,6 +9,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 from _helpers import load
 
@@ -175,10 +176,37 @@ class Move(unittest.TestCase):
 
 
 class Small(unittest.TestCase):
+    def test_no_lane_goes_to_a_machine_with_an_old_clone(self):
+        """Asked again by each step that stops or moves something: before a lane is told to stop, and before anything is copied."""
+        asked = unittest.mock.Mock()
+        asked.may_place.side_effect = pd.Stop("box is behind")
+        st = {"port": "x", "ui": "tui", "src": None, "dst": "box", "driver": {}, "lanes": [{"sid": "a"}]}
+        touched = unittest.mock.Mock(side_effect=AssertionError("something was touched"))
+        order = unittest.mock.Mock()
+        order.attach_mock(asked.may_place, "asked")
+        host = lambda name: unittest.mock.Mock(op=touched)
+        with unittest.mock.patch.multiple(pd, herdr=lambda kind, machine: asked, load=lambda p: st, Host=host, settle=order.settled, save=touched):
+            self.assertEqual([pd.lanes_refused(x, "tui", "box") for x in ([{}], [])], [["box is behind"], []])
+            for step in (pd.cmd_stop, pd.cmd_go):
+                with self.assertRaisesRegex(pd.Stop, "nothing was stopped or moved: box is behind"):
+                    step(unittest.mock.Mock(port="x", wait=0))
+        self.assertEqual([c[0] for c in order.mock_calls][-2:], ["settled", "asked"], "the wait can be long: go asks after it")
+
     def test_remap_prefers_the_longest_path(self):
         maps = [("/Users/a", "/home/a"), ("/Users/a/p/r", "/home/a/w/r-x")]
         self.assertEqual(pd.remap("/Users/a/p/r/sub", maps), "/home/a/w/r-x/sub")
         self.assertEqual(pd.remap("/Users/a/p/r2", maps), "/home/a/p/r2")
+
+    def test_an_answer_that_is_not_serves_own_is_none(self):
+        for said in ('["ok"]', '"ok"', "7", "null", "{}", '{"ok": 1, "stop": "x"}', '{"okay": 1}', ""):
+            got = unittest.mock.Mock(stdout=said.encode(), stderr=b"", returncode=0)
+            with unittest.mock.patch.object(pd.snapshot_lib.subprocess, "run", return_value=got):
+                with self.assertRaisesRegex(pd.Stop, "gave no answer", msg=said):
+                    pd.Host("box").op("op_facts")
+
+    def test_git_reaches_a_machine_with_a_port(self):
+        url = lambda name: pd.Host(name).url("/w/r")
+        self.assertEqual([url(x) for x in (None, "box", "me@box", "me@box:2222")], ["/w/r", "box:/w/r", "me@box:/w/r", "ssh://me@box:2222/w/r"])
 
     def test_keep_args(self):
         self.assertEqual(pd.keep_args("claude --resume abc --dangerously-skip-permissions --model opus fix it"),

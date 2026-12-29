@@ -5,11 +5,13 @@ import io
 import itertools
 import json
 import os
+import re
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
 
-from _helpers import load
+from _helpers import far_machine, load, run
 
 
 class Server:
@@ -17,7 +19,8 @@ class Server:
 
     def __init__(self):
         self.ids = itertools.count(1)
-        self.tabs, self.panes, self.ran, self.moved = [], {}, [], {}
+        self.tabs, self.panes, self.ran, self.moved, self.gone, self.screen = [], {}, [], {}, set(), ""
+        self.machines, self.sshed, self.during = [{"id": "m1", "label": "homelab2026", "target": "homelab2026"}], [], {}
         self.tab("w1", "main")
 
     def tab(self, ws, label):
@@ -50,7 +53,7 @@ class Server:
                 p["rect"] = [x, min(y, r[1]), w, h + r[3]]
                 return
 
-    def sh(self, cmd):
+    def sh(self, cmd, timeout=None):
         if cmd[0].endswith("herdr-pane.sh"):
             if cmd[1] == "name":
                 self.panes[cmd[2]].update(label=cmd[3], meta={**self.panes[cmd[2]]["meta"], cmd[cmd.index("--source") + 1] if "--source" in cmd else "concurrency": cmd[3]})
@@ -60,10 +63,19 @@ class Server:
             a5 = self.split(a3, "right", 0.5)
             return 0, " ".join([a1, self.split(a1, "down", .5), a3, self.split(a3, "down", .5),
                                 a5, self.split(a5, "down", .5)]), ""
+        if cmd[0] == "ssh":
+            self.sshed.append(cmd[-2])
+            for p in self.panes.values():
+                p.update(busy=False, agent=None)
+            return 0, "", ""
         if cmd[0] != "herdr":
             return 1, "", "unexpected " + cmd[0]
         a = cmd[3:] if cmd[1] == "--machine" else cmd[1:]
         res = {}
+        if a[:2] in map(list, self.during):                     # what somebody else does while this call is made
+            self.during.pop(tuple(a[:2]))(a[2])
+        if a[:2] == ["machine", "list"]:
+            return 0, json.dumps(self.machines), ""
         if a[:2] == ["tab", "list"]:
             res = {"tabs": self.tabs}
         elif a[:2] == ["pane", "list"]:
@@ -89,7 +101,11 @@ class Server:
         elif a[:2] == ["pane", "split"]:
             res = {"pane": {"pane_id": self.split(a[2], a[4], float(a[6]))}}
         elif a[:2] == ["pane", "run"]:
-            self.ran.append(a[3])
+            folder, said = re.fullmatch(r'(cd .+) && echo "in-folder"-(\w+)', a[3]).groups()
+            self.ran.append(folder)
+            self.screen += a[3] + "\n" + ("no such folder" if folder in self.gone else "in-folder-" + said) + "\n"
+        elif a[:2] == ["pane", "read"]:
+            return 0, self.screen, ""
         elif a[:2] == ["pane", "rename"]:
             self.panes[a[2]].pop("label", None)
         return 0, json.dumps({"result": res}), ""
@@ -98,8 +114,12 @@ class Server:
 class TestSlot(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        env = mock.patch.dict(os.environ, {"HOME": self.tmp.name, "HERDR_WORKSPACE_ID": "w1"})
+        path = far_machine(self.tmp.name, "homelab2026") + os.pathsep + os.environ["PATH"]
+        env = mock.patch.dict(os.environ, {"HOME": self.tmp.name, "HERDR_WORKSPACE_ID": "w1", "PATH": path})
         env.start()
+        with open(path.split(os.pathsep)[0] + "/hostname", "w") as f:      # wherever this runs, homelab2026 included
+            f.write("#!/bin/sh\necho ak-mba2025\n")
+        os.chmod(f.name, 0o755)
         self.addCleanup(self.tmp.cleanup)
         self.addCleanup(env.stop)
         self.s, self.m = Server(), load("herdr-slot.py")
@@ -120,6 +140,13 @@ class TestSlot(unittest.TestCase):
             self.s.panes[out.split()[0]].update(agent="claude", agent_status=status, busy=True)
             self.m.write_claims({})
         return rc, out, err
+
+    def log(self, home=""):
+        path = os.path.join(self.tmp.name, home, ".config/herdr/concurrency-log.jsonl")
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return [json.loads(x) for x in f]
 
     def grid(self, label="9 lanes"):
         tab = next(t["tab_id"] for t in self.s.tabs if t["label"] == label)
@@ -189,7 +216,175 @@ class TestSlot(unittest.TestCase):
         self.claim("--cwd", "/x")
         self.claim("--cwd", "/a b")
         self.claim("--machine", "homelab2026", "--workspace", "w1", "--cwd", "~/Projects/x")
-        self.assertEqual(self.s.ran, ["cd '/a b'", "cd ~/Projects/x"])
+        self.assertEqual(self.s.ran, ["cd /x", "cd '/a b'", "cd ~/Projects/x"])
+        self.go("claim", "--scope", "9", "--cwd", "here")
+        self.assertEqual(self.s.ran[-1], "cd " + os.path.abspath("here"), "the pane's shell is somewhere else")
+        self.assertIn("whole path", self.go("claim", "--machine", "homelab2026", "--workspace", "w1", "--cwd", "here")[2])
+
+    def test_a_pane_that_did_not_get_into_its_folder_is_not_handed_out(self):
+        self.s.gone.add("cd /gone")
+        with mock.patch.object(self.m, "herdr_ui", lambda real=self.m.herdr_ui: mock.patch.object(ui := real(), "FOLDER_WAIT", 0).start() or ui):
+            for cmd in ("claim", "helper"):
+                rc, out, err = self.go(cmd, "--cwd", "/gone")
+                self.assertEqual((rc, out, "did not get into /gone" in err), (1, "", True), err)
+        self.assertEqual((self.m.read_claims(), self.log()), ({}, []), "it is free for the next claim, and no lane")
+
+    def test_every_pane_is_recorded_as_a_lane_until_it_is_freed(self):
+        driver = lambda: run("dispatch-log.py", "--scope", "9", "--status", "driver", "--pane", lane,
+                             env={**os.environ, "HERDR_PANE_ID": lane, "CLAUDE_CODE_SESSION_ID": "s1"}).returncode
+        for cmd in ("claim", "helper"):
+            lane = self.go(cmd, "--scope", "9", "--name", "t review", "--cwd", "/x")[1].split()[0]
+            r = self.log()[-1]
+            self.assertEqual((r["pane_id"], r["task"], r["scope"], r["worktree"], r["status"]), (lane, "t review", "9", "/x", "dispatched"))
+            self.assertEqual(driver(), 3, "a lane may not register")
+            run("dispatch-log.py", "--scope", "9", "--task", "t", "--pane", lane, "--status", "dispatched")     # /concurrency step 2
+            self.assertEqual(driver(), 3, "nor after the dispatching skill's own record")
+            run("dispatch-log.py", "--scope", "9", "--task", "t", "--pane", lane, "--status", "done")
+            self.assertEqual(driver(), 3, "nor once its task is done: the agent is still there")
+            self.assertEqual(self.go("free", lane)[0], 0)
+            self.assertEqual(self.log()[-1]["status"], "released")
+            self.assertEqual(driver(), 0, "a driver started later in the same pane can")
+
+    def test_the_record_is_on_the_panes_own_machine(self):
+        at = ("--machine", "homelab2026")
+        lane = self.go("claim", *at, "--workspace", "w1", "--name", "t", "--cwd", "~/x")[1].split()[0]
+        self.assertEqual(self.go("free", lane, *at)[0], 0)
+        self.assertEqual([(r["pane_id"], r["status"], r["machine"]) for r in self.log("homelab2026")],
+                         [(lane, "dispatched", "homelab2026"), (lane, "released", "homelab2026")])
+        self.assertEqual(self.log(), [])
+
+    def test_a_lanes_pane_is_handed_out_again_only_when_freed(self):
+        """However long ago it was claimed: its caller has yet to launch something there, or what ran there has ended."""
+        def claims(n, *at):
+            got = []
+            os.makedirs(self.m.state_dir(), exist_ok=True)
+            for _ in range(n):
+                self.m.write_claims({})                               # as after CLAIM_S
+                got.append(self.go("claim", "--scope", "9", *at)[1].split()[0])
+            return got
+        for at in ((), ("--machine", "homelab2026", "--workspace", "w1")):
+            with self.subTest(at=at):
+                got = claims(7, *at)
+                self.assertEqual(len(set(got)), 7, got)
+                self.m.write_claims({})
+                self.assertRegex(self.go("status", *at[:2])[1], got[0] + r" +in use")
+                self.assertEqual(self.go("free", got[0], *at[:2])[0], 0)
+                self.assertRegex(self.go("status", *at[:2])[1], got[0] + r" +free")
+                self.assertEqual(claims(1, *at), got[:1])
+            for p in self.s.panes.values():
+                p.update(busy=True)
+
+    def test_one_claim_reads_the_records_once(self):
+        """Over ssh each reading costs a connection, and there may be many panes to ask about."""
+        at, asked = ("claim", "--scope", "9", "--machine", "homelab2026", "--workspace", "w1"), []
+        for _ in range(3):
+            self.go(*at)
+        ui = self.m.herdr_ui()
+        with mock.patch.object(self.m, "herdr_ui", return_value=ui), \
+                mock.patch.object(ui, "on_log", lambda ssh, fn, real=ui.on_log, **kw: asked.append(fn) or real(ssh, fn, **kw)):
+            self.assertEqual(self.go(*at)[0], 0)
+        self.assertEqual(asked, ["op_open_lanes", "op_lane"])
+
+    def test_no_pane_while_the_records_cannot_be_read(self):
+        path = os.path.join(self.tmp.name, ".config/herdr/concurrency-log.jsonl")
+        self.claim()
+        before = len(self.s.panes)
+        for bad in ("{not json\n", "7\n"):
+            with open(path, "a") as f:
+                f.write(bad)
+            for cmd in ("claim", "helper"):
+                rc, out, err = self.go(cmd, "--scope", "9")
+                self.assertEqual((rc, out, "unreadable" in err), (1, "", True), err)
+            self.assertEqual((len(self.s.panes), self.go("status")[0]), (before, 1), "none is made, and none is called free")
+
+    def test_no_record_no_pane(self):
+        path = os.path.join(self.tmp.name, ".config/herdr/concurrency-log.jsonl")
+        os.makedirs(os.path.dirname(path))
+        os.symlink("/gone/log", path)                         # it has no records, and nothing can be written there
+        rc, out, err = self.go("claim", "--name", "t")
+        self.assertEqual((rc, out, "not handed out" in err), (1, "", True), err)
+        self.assertEqual(self.m.read_claims(), {})
+        os.remove(path)
+        lane = self.go("claim", "--name", "t")[1].split()[0]
+        os.rename(path, path + ".old")
+        os.makedirs(path)
+        rc, out, err = self.go("free", lane)
+        self.assertEqual((rc, out, "still a lane's" in err), (1, "", True), err)
+        self.assertTrue(self.m.read_claims(), "a slot that is still a lane's stays claimed")
+
+    def test_no_slot_on_a_machine_with_an_old_clone(self):
+        git = lambda *a: subprocess.run(["git", "-C", self.tmp.name + "/seed", "-c", "user.name=t", "-c", "user.email=t@example.com", *a], check=True, capture_output=True)
+        git("commit", "-q", "--allow-empty", "-m", "two")
+        git("push", "-q", "origin", "HEAD:main")
+        rc, out, err = self.go("claim", "--machine", "homelab2026", "--workspace", "w1")
+        self.assertEqual((rc, out, "is behind" in err), (1, "", True), err)
+        self.assertEqual(len(self.s.panes), 1, "no tab was opened for it")
+        self.assertEqual(self.go("claim")[0], 0)
+
+    def test_a_machine_whose_ssh_name_is_another(self):
+        self.s.machines = [{"id": "m1", "label": "big", "target": "homelab2026"}]
+        lane = self.claim("--machine", "big", "--workspace", "w1", "--name", "t")[1].split()[0]
+        self.assertEqual(self.go("free", lane, "--machine", "big")[0], 0)
+        self.assertEqual((self.s.sshed, [r["status"] for r in self.log("homelab2026")]), (["homelab2026"], ["dispatched", "released"]))
+
+    def test_a_machine_reached_with_a_login_and_a_port(self):
+        self.s.machines = [{"id": "m1", "label": "big", "target": "alex@homelab2026:2222"}]
+        rc, out, err = self.claim("--machine", "big", "--workspace", "w1")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.go("free", out.split()[0], "--machine", "big")[0], 0)
+        self.assertEqual((self.s.sshed, [r["status"] for r in self.log("homelab2026")]), (["ssh://alex@homelab2026:2222"], ["dispatched", "released"]))
+
+    def test_a_machine_named_almost_like_this_one_is_another(self):
+        """Its lanes are recorded there, and what runs in them is ended there: the same process id here is somebody else's."""
+        name = "ak-mba2025.example.net"
+        at = ("--machine", name, "--workspace", "w1")
+        rc, _, err = self.go("claim", "--scope", "9", *at)
+        self.assertEqual((rc, "is not one machine" in err, len(self.s.panes)), (1, True, 1), err)
+        self.s.machines = [{"id": "m1", "label": name, "target": "homelab2026"}]
+        lane = self.claim(*at)[1].split()[0]
+        self.assertEqual([len(self.log(x)) for x in ("homelab2026", "")], [1, 0])
+        with mock.patch.object(self.m.os, "kill", side_effect=AssertionError("ended a process of this machine")):
+            self.assertEqual(self.go("free", lane, "--machine", name)[0], 0)
+        self.assertEqual(self.s.sshed, ["homelab2026"])
+
+    def test_two_names_of_one_machine_share_its_locks_and_claims(self):
+        self.s.machines = [{"id": "m1", "label": "Big", "target": "homelab2026"}]
+        at = lambda name: ("claim", "--scope", "9", "--machine", name, "--workspace", "w1")
+        lane, other = (self.go(*at(name))[1].split()[0] for name in ("m1", "big"))
+        self.assertNotEqual(lane, other)
+        self.assertEqual({k.partition(":")[0] for k in self.m.read_claims()}, {"homelab2026"})
+        with self.m.PaneLock(self.m.Herdr("m1"), lane):
+            rc, _, err = self.go("free", lane, "--machine", "BIG")
+        self.assertEqual((rc, "claimed or freed by someone else" in err), (1, True), err)
+        self.s.machines[0]["target"] = "alex@homelab2026:2222"
+        self.assertEqual((self.m.Herdr("m1").host, self.m.Herdr().host), ("homelab2026", "ak-mba2025"))
+
+    def test_a_claim_beside_a_free_takes_another_pane(self):
+        """`free` has emptied the pane and has yet to release it: a lane claimed there now would be released with the last one."""
+        lane = self.claim("--name", "t")[1].split()[0]
+        self.s.panes[lane].update(busy=False, agent=None)
+        got = []
+
+        def another(pane):
+            self.m.write_claims({})                                   # its own claim is older than CLAIM_S by now
+            got.append(self.go("claim", "--scope", "9", "--name", "u")[1].split()[0])
+        self.s.during = {("pane", "report-metadata"): another}
+        self.assertEqual(self.go("free", lane)[0], 0)
+        self.assertNotEqual(got[0], lane)
+        self.assertEqual({p: [r["status"] for r in self.log() if r["pane_id"] == p][-1] for p in (lane, got[0])}, {lane: "released", got[0]: "dispatched"})
+
+    def test_a_claim_that_takes_long_keeps_its_pane(self):
+        got = []
+
+        def others(pane):
+            self.m.write_claims({})                                   # as after CLAIM_S
+            got.append(self.go("free", pane))
+            got.append(self.go("claim", "--name", "u")[1].split()[0])
+        self.s.during = {("pane", "run"): others}
+        lane = self.go("claim", "--name", "t")[1].split()[0]
+        self.assertEqual((got[0][0], "someone else" in got[0][2]), (1, True), got[0])
+        self.assertNotEqual(got[1], lane)
+        self.assertEqual({r["pane_id"]: r["status"] for r in self.log()}, {lane: "dispatched", got[1]: "dispatched"})
 
     def test_free_refuses_main_tab_and_working_agents(self):
         self.assertEqual(self.go("free", next(iter(self.s.panes)))[0], 1)
@@ -215,7 +410,7 @@ class TestSlot(unittest.TestCase):
         self.s.panes[lane].update(busy=False, agent=None)
         self.m.write_claims({f"{self.m.Herdr().host}:{lane}": self.m.time.time()})
         real = self.s.sh
-        self.m.sh = lambda cmd: (1, "", "no") if "report-metadata" in cmd else real(cmd)
+        self.m.sh = lambda cmd, **k: (1, "", "no") if "report-metadata" in cmd else real(cmd)
         rc, out, err = self.go("free", lane)
         self.assertEqual((rc, out, "report-metadata failed" in err), (1, "", True), err)
         self.assertTrue(self.m.read_claims(), "the slot is still claimed")

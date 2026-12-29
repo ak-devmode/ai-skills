@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 
@@ -70,6 +71,16 @@ def trees(path, leave=()):
 
 # ---------- machines -----------------------------------------------------------------------
 
+def host_name():
+    """This machine as the accounts map, the launchers and the dispatch log name it: `hostname -s`, in lower case."""
+    try:
+        p = subprocess.run(["hostname", "-s"], capture_output=True, text=True, timeout=5)
+        name = p.stdout.strip() if p.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        name = ""
+    return (name or socket.gethostname().split(".")[0]).lower()
+
+
 def sources(main):
     """{file name: source} of the calling script and this library, on disk or as sent by Host."""
     sent = sys.modules.get("_sent")
@@ -95,6 +106,23 @@ exec(compile(files[name], name, "exec"), {{"__name__": "__main__", "__file__": n
 """
 
 
+TARGET = re.compile(r"((?:[A-Za-z0-9._][A-Za-z0-9._-]*@)?[A-Za-z0-9._][A-Za-z0-9._-]*)(:[0-9]+)?")
+
+
+def ssh_argv(target, cmd):
+    """The one way to run a command on a machine by what Herdr or a person calls it for ssh: `name`, `login@name` or
+    `login@name:port`. Anything else, an option above all, is refused before ssh sees it."""
+    return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", ssh_place(target), cmd]
+
+
+def ssh_place(target):
+    """ssh takes a port only in a URL."""
+    m = TARGET.fullmatch(target)
+    if not m:
+        raise Stop(f"{target!r} is not a machine's name for ssh")
+    return f"ssh://{target}" if m[2] else target
+
+
 class Host:
     """A machine that runs op_* functions of the script `main` (set by the calling script)."""
     main = None
@@ -103,11 +131,12 @@ class Host:
         self.name = name               # None = this machine
 
     def argv(self, cmd):
-        return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", self.name, cmd] \
-            if self.name else ["bash", "-c", cmd]
+        return ssh_argv(self.name, cmd) if self.name else ["bash", "-c", cmd]
 
     def url(self, path):
-        return f"{self.name}:{path}" if self.name else path
+        """For git, whose short form has no room for a port."""
+        place = ssh_place(self.name) if self.name else ""
+        return place + path if place.startswith("ssh://") else f"{place}:{path}" if place else path
 
     def program(self, mode, fn, kw):
         return program(self.main, [mode, base64.b64encode(json.dumps([fn, kw]).encode()).decode()]).encode()
@@ -116,7 +145,9 @@ class Host:
         p = subprocess.run(self.argv("python3 -"), input=self.program("_op", fn, kw), capture_output=True, timeout=300)
         err = p.stderr.decode(errors="replace").strip()[-300:]
         try:
-            out = json.loads(p.stdout.decode(errors="replace").splitlines()[-1])
+            out = json.loads(p.stdout.decode(errors="replace").splitlines()[-1])      # a login shell may print before it
+            if not isinstance(out, dict) or len(out) != 1 or not {"ok", "stop"} & set(out):
+                raise ValueError("not serve()'s answer")
         except (ValueError, IndexError):
             kind = Unreachable if self.name and p.returncode == 255 else Stop
             raise kind(f"{self.name or 'this machine'}: {fn} gave no answer: {err}") from None

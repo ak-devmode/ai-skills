@@ -10,13 +10,15 @@ ssh (--remote-url) — the fetch and its read-back are the real code paths.
 
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import textwrap
 import time
 import unittest
+from unittest import mock
 
-from _helpers import run
+from _helpers import far_machine, load, run
 
 NOW = int(time.time())
 
@@ -26,6 +28,7 @@ STUBS = {
     "ssh": textwrap.dedent('''\
         [ -n "${STUB_SSH_FAIL:-}" ] && exit 255
         for a in "$@"; do host=$last; last=$a; done      # ssh [opts] HOST CMD
+        case "$last" in *ls-remote*) echo "${STUB_CLONE:-current}"; exit 0;; esac      # Clone holds the real check
         STUB_ON=$host exec sh -c "$last"'''),
 }
 for key in ("alex", "int"):
@@ -125,6 +128,10 @@ class Recommend(unittest.TestCase):
              lambda o: self.assertEqual(self.cand(o, "box", "int", "codex")["headroom"], 0)),
             ("a dead codex login that exits 0 is still dead", merged(oai_alex=(50, 60)),
              {"STUB_DEAD": "box:int:codex0 mba:int:codex0"}, "codex", ("mba", "alex"), None),
+            ("box clone behind: no lane there", merged(), {"STUB_CLONE": "behind"}, "opus", ("mba", "int"),
+             lambda o: self.assertIn("pull --ff-only", " ".join(self.cand(o, "box", "int")["notes"]))),
+            ("box clone cannot be checked: no lane there", merged(), {"STUB_CLONE": "no-origin"}, "codex", ("mba", "int"),
+             lambda o: self.assertFalse(self.cand(o, "box", "int", "codex")["clone"])),
             ("ssh failing while herdr answers: box login unverified, not recommended", merged(),
              {"STUB_SSH_FAIL": "1"}, "opus", ("mba", "int"),
              lambda o: self.assertFalse(self.cand(o, "box", "int")["login"])),
@@ -138,6 +145,18 @@ class Recommend(unittest.TestCase):
                 self.assertEqual(self.pick(out, seat), want)
                 if check:
                     check(out)
+
+    def test_duplicate_login_is_unknown_headroom(self):
+        # herdr-usage marks two accounts reporting the same Claude windows: neither row's
+        # numbers can be trusted as that account's headroom.
+        data = merged()
+        data["accounts"]["int"]["claude"]["duplicate_of"] = ["alex"]
+        data["accounts"]["alex"]["claude"]["duplicate_of"] = ["int"]
+        out = self.rec(data, "--seat", "opus")
+        for host, key in (("box", "int"), ("mba", "alex")):
+            c = self.cand(out, host, key)
+            self.assertIsNone(c["headroom"])
+            self.assertIn("same login", " ".join(c["notes"]))
 
     def test_missing_merged_still_lists_machines(self):
         out = self.rec(None)
@@ -181,6 +200,99 @@ def git(cwd, *args):
     if p.returncode:
         raise AssertionError(f"git {' '.join(args)}: {p.stderr}")
     return p.stdout.strip()
+
+
+class Clone(unittest.TestCase):
+    """clone_refusal against a real clone, reached over an ssh that runs here."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = tmp.name
+        path = far_machine(self.home)
+        env = mock.patch.dict(os.environ, PATH=path + os.pathsep + os.environ["PATH"])
+        env.start()
+        self.addCleanup(env.stop)
+        self.clone, self.m = os.path.join(self.home, "box/Projects/ai-skills"), load("placement.py")
+
+    def git(self, where, *args):
+        return subprocess.run(["git", "-C", os.path.join(self.home, where), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def test_behind_is_asked_of_origin(self):
+        self.assertEqual(self.m.clone_refusal("box"), "")
+        self.git(self.clone, "commit", "-q", "--allow-empty", "-m", "its own")
+        self.assertEqual(self.m.clone_refusal("box"), "", "a commit of its own is not behind")
+        head = self.git(self.clone, "rev-parse", "HEAD")
+        self.git("seed", "commit", "-q", "--allow-empty", "-m", "two")
+        self.git("seed", "push", "-q", "origin", "HEAD:main")
+        for step in ("not fetched", "fetched, not merged"):
+            why = self.m.clone_refusal("box")
+            self.assertIn("behind", why, step)
+            self.assertIn("ssh box 'git -C ~/Projects/ai-skills pull --ff-only origin main'", why)
+            self.git(self.clone, "fetch", "-q")
+        self.assertEqual(self.git(self.clone, "rev-parse", "HEAD"), head, "the check never moves the clone")
+
+    def test_an_answer_that_is_not_whole_proves_nothing(self):
+        """git itself says the wrong thing: a wrapper of it, first on the other machine's PATH."""
+        git = shutil.which("git")
+        for case, does, says in (("ls-remote answers, then fails", f'{git} "$@"; r=$?; [ "$1" = ls-remote ] && exit 1; exit $r', "origin does not answer"),
+                                 ("two lines", f'{git} "$@" || exit; [ "$1" = ls-remote ] && {git} "$@"; exit 0', "origin does not answer"),
+                                 ("not a commit id", f'[ "$1" = ls-remote ] && {{ echo sorry; exit 0; }}; exec {git} "$@"', "origin does not answer"),
+                                 ("merge-base breaks", f'[ "$1" = merge-base ] && exit 128; exec {git} "$@"', "cannot compare")):
+            with self.subTest(case):
+                with open(os.path.join(self.home, "box-bin/far/git"), "w") as f:
+                    f.write("#!/bin/sh\n" + does + "\n")
+                os.chmod(f.name, 0o755)
+                self.assertIn(says, self.m.clone_refusal("box"))
+
+    def test_a_folder_inside_another_repo_is_no_clone(self):
+        shutil.rmtree(self.clone)
+        os.makedirs(self.clone)
+        subprocess.run(["git", "clone", "-q", self.home + "/origin.git", self.home + "/box/outer"], check=True, capture_output=True)
+        os.rename(self.home + "/box/outer/.git", self.home + "/box/Projects/.git")
+        self.assertIn("no clone", self.m.clone_refusal("box"))
+
+    def test_only_the_whole_answer_says_current(self):
+        for out in ("probe did not report current\n", "welcome\ncurrent\n", "current current\n", "", "Current\n"):
+            with mock.patch.object(self.m, "sh", return_value=(0, out, "")):
+                self.assertIn("cannot be checked", self.m.clone_refusal("box"), out)
+
+    def test_a_login_and_a_port_reach_ssh(self):
+        for target, asked in (("me@box", "me@box"), ("me@box:2222", "ssh://me@box:2222"), ("box:22", "ssh://box:22")):
+            with mock.patch.object(self.m, "sh", return_value=(0, "behind\n", "")) as ran:
+                why = self.m.clone_refusal(target)
+            self.assertEqual(ran.call_args[0][0][-2], asked)
+            self.assertIn(f"ssh {asked} 'git", why)
+        with mock.patch.object(self.m, "sh", side_effect=AssertionError("ssh was started")):
+            for bad in ("-oProxyCommand=x", "me@-oProxyCommand=x", "box:x", "a b", "me@box:22;id", "box\n"):
+                self.assertIn("not a machine", self.m.clone_refusal(bad))
+
+    def test_what_cannot_be_checked_is_refused(self):
+        self.git(self.clone, "remote", "set-url", "origin", os.path.join(self.home, "gone.git"))
+        self.assertIn("origin does not answer", self.m.clone_refusal("box"))
+        os.rename(self.clone, self.clone + "-gone")
+        self.assertIn("no clone", self.m.clone_refusal("box"))
+        with open(os.path.join(self.home, "box-bin/ssh"), "w") as f:
+            f.write("#!/bin/sh\necho no route >&2; exit 255\n")
+        self.assertIn("no route", self.m.clone_refusal("box"))
+        self.assertIn("not a machine", self.m.clone_refusal("-oProxyCommand=x"))
+
+    def test_a_lane_host_is_asked_by_its_own_driver_too(self):
+        no_ssh = os.path.join(self.home, "box-bin/ssh")
+        with open(no_ssh, "w") as f:
+            f.write("#!/bin/sh\necho ssh was started >&2; exit 255\n")
+        with mock.patch.dict(os.environ, HOME=os.path.join(self.home, "box")):
+            for name, lane_host in (("homelab2026", True), ("ak-mba2025", False)):
+                with mock.patch.object(self.m, "this_host", return_value=name):
+                    here = (None, name, name.upper())
+                    self.assertEqual([self.m.clone_refusal(x) for x in here], ["", "", ""])
+                    self.git("seed", "commit", "-q", "--allow-empty", "-m", "more")
+                    self.git("seed", "push", "-q", "origin", "HEAD:main")
+                    for x in here:
+                        why = self.m.clone_refusal(x)
+                        self.assertEqual("Fix: git -C ~/Projects/ai-skills pull" in why, lane_host, why)
+                    self.git(self.clone, "pull", "-q", "origin", "main")
 
 
 class Git(unittest.TestCase):

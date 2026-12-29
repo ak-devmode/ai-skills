@@ -3,9 +3,8 @@
 
 Approach: every packet is written to an outbox in the lane's own worktree
 (<repo>/.decision-queue/outbox/, self-ignoring) and `PACKET <id>` is printed; that is
-the one path for every lane (Claude, codex, review). Only a DRIVER POSTs — `--driver`, and inside
-herdr only from a pane with an open driver registration on this host in the dispatch log
-(driver_identity, Alex 86) — and only when $DECISION_QUEUE_URL is set: packets to
+the one path for every lane (Claude, codex, review). Only a DRIVER POSTs — `--driver`, from
+where a driver may speak (`/plan` §5.8.2 has the rule, driver_identity decides) — and only when $DECISION_QUEUE_URL is set: packets to
 /packets, events to /events, 3 s timeout, idempotent on the client-generated id. A dead
 queue never fails the caller: the packet is printed with a `Blocked` note, exit 0, and
 `flush` re-sends later. A one-way door still stops the lane — that is a decision, not a
@@ -38,7 +37,7 @@ Failure stances (each is fail-closed unless it says otherwise):
     POSTed, marked `evt-<id>.rejected` ("packet refused"). Conflict too: the queue holds
     other content under that id, so a lane's close/stale must not apply to it
   * flush --outbox DIR that does not exist -> `Skipped: outbox DIR does not exist`, exit 0
-  * --driver in a herdr pane with no open driver registration on this host (missing log,
+  * --driver where `/plan` §5.8.2 allows no driver. In a pane of the terminal version: no open driver registration on this host (missing log,
     unreadable log, registration for another machine or none), or whose registration belongs
     to another session (a reused pane id) or with no session id at all -> not a driver (fail
     closed); `new` names the reason, `flush --driver` prints it, exit 1. The message never
@@ -231,7 +230,6 @@ def repo_of(d):
 
 
 DISPATCH_LOG = "~/.config/herdr/concurrency-log.jsonl"  # dispatch-log.py's default
-OPEN_LANE = ("dispatched", "blocked")  # a lane record that has not reached done / failed
 
 
 def session_id():
@@ -250,31 +248,47 @@ def this_machine():
         return socket.gethostname().split(".")[0].lower()
 
 
-def latest_record(pane, blank_is_here=False, path=None):
+def latest_record(pane, path=None):
     """(record or None, '') — the latest dispatch-log record for `pane` (a pane of the terminal
     version, or a terminal id of the Herdr app; older records have only a pane) on this host — or
     (None, why) when the log cannot be read. A missing log is no record. A record counts only when
-    its machine is this host (10.3-r4-03: pane ids are per herdr server); `blank_is_here` also
-    counts a record with no machine, for a check where counting it is the closed side
-    (dispatch-log.py's open-lane refusal: a local lane record often names no machine)."""
-    path = os.path.expanduser(path or DISPATCH_LOG)
-    me, last = this_machine(), None
+    its machine is this host (10.3-r4-03: pane ids are per herdr server); a
+    record naming no machine is not one here, though it does count as a lane (dispatch-log.lane_open)."""
+    path, last = os.path.expanduser(path or DISPATCH_LOG), None
     try:
-        with open(path, encoding="utf-8") as fh:
-            for n, line in enumerate(fh, 1):
-                if not line.strip():
-                    continue
-                rec = json.loads(line)
-                if not isinstance(rec, dict):
-                    return None, f"{path}:{n} is not a record"
-                host = str(rec.get("machine") or "").strip().lower()
-                if pane in (rec.get("pane_id"), rec.get("terminal_id")) and (host == me or (blank_is_here and not host)):
-                    last = rec
-    except FileNotFoundError:
-        return None, ""
+        for rec in _load("dispatch-log").records(pane, path, this_machine()):
+            if str(rec.get("machine") or "").strip():
+                last = rec
     except (OSError, ValueError) as e:  # UnicodeDecodeError and JSONDecodeError are ValueErrors
         return None, f"{path}: {e}"
     return last, ""
+
+
+def lane_refusal(pane, path=None, app=False):
+    """'' when this pane or app terminal may speak as a driver, else why not. One rule for a registration (dispatch-log.py), for
+    driver_identity and for heavy-vm-gate.py. A terminal a lane has (dispatch-log.lane_open) is refused. In the app a terminal
+    needs no registration, so the app is asked, each time, where this one came from: one that another terminal started, or that
+    was made as a lane, is a lane, recorded or not. One a person opened in the window has no parent and no such label. An answer
+    that leaves this open is a refusal (fail closed)."""
+    try:
+        rec = _load("dispatch-log").lane_open(pane, path)
+    except (OSError, ValueError) as e:  # UnicodeDecodeError and JSONDecodeError are ValueErrors
+        return f"dispatch log unreadable ({e}) — an open lane record cannot be ruled out"
+    if rec:
+        return f"{pane} is a lane (task {rec.get('task')}, {rec.get('status')} {rec.get('ts') or ''})"
+    ui = _load("herdr-ui")
+    if not ui.TERMINAL.fullmatch(pane):
+        return f"{pane!r} is not a terminal of the Herdr app" if app else ""
+    try:
+        t = ui.App().get(pane)
+        parent, labels = t["parent"], t["labels"]
+        if not isinstance(labels, dict):
+            raise ui.Stop(f"its labels are {labels!r}")
+    except (ui.Stop, OSError, KeyError, TypeError) as e:
+        return f"the Herdr app does not say who started terminal {pane} ({type(e).__name__}: {e})"
+    if parent is not None:
+        return f"terminal {pane} was started by terminal {parent}, so it is a lane"
+    return f"terminal {pane} was made as a lane" if ui.LANE_LABEL in labels else ""
 
 
 def driver_registration(pane):
@@ -296,31 +310,26 @@ def driver_registration(pane):
 
 def driver_identity(args):
     """(is_driver, detail) — the one decision of who is the driver, shared by every POST here
-    and by driver-merge.py's merge. --driver is required. Inside herdr ($HERDR_PANE_ID set) ONLY
-    a pane with an open driver registration on this host, made by THIS agent session, is the
-    driver (Alex 86, Alex 97): every other pane — a /concurrency lane, a review or fix pane, a
+    and by driver-merge.py's merge. --driver is required, and `/plan` §5.8.2 has the rule. With $HERDR_PANE_ID set the
+    registration on this host, made by THIS agent session, decides (Alex 86, Alex 97): every other pane — a /concurrency lane, a review or fix pane, a
     helper, a research lane — is a lane, whatever --driver says (lanes run /plan, whose
     documented commands carry --driver). The registration carries the session id
     (session_id()) and this session must match it: a pane id herdr reuses for a new session is
     not the driver, so a registration nobody closed is harmless (10.3-r6-03). Fails closed: no
     log, no registration, an unreadable log, a registration with no session, or no session id
     here are all "not a driver". The refusal tells a lane to stop and never names the
-    registration command (10.3-r6-05). Accepted gap (10.3-r4-02, 10.3-r8-01; Alex 98, testing
-    phase): registration admits any pane with no open lane record, and helper, review and fix
-    panes are not logged, so a /plan run in one of them registers by following its Phase 0 and
-    passes --driver. Closing it needs a lane record written at pane creation."""
+    registration command (10.3-r6-05). Every lane, helper, review and fix
+    terminal gets its lane record when it is created (herdr-slot.py, herdr-ui.py), so none of
+    them can register. In the app no registration is asked for: lane_refusal decides."""
     if not getattr(args, "driver", False):
         return False, "not a driver (no --driver)"
     if herdr_clash():
         return False, f"--driver refused: {herdr_clash()}, so whose registration counts is unknown — not a driver (fail closed)"
     pane = (os.environ.get("HERDR_PANE_ID") or "").strip()
-    if not pane and app_terminal():  # a terminal the log knows as an open lane is a lane; a missing record: plan 13.1 Task 1.5
-        rec, why = latest_record(app_terminal(), blank_is_here=True)
+    if not pane and app_terminal():
+        why = lane_refusal(app_terminal(), app=True)
         if why:
-            return False, f"--driver refused: dispatch log unreadable ({why}) — not a driver (fail closed)"
-        if rec and rec.get("kind") != "driver" and rec.get("status") in OPEN_LANE:
-            return False, (f"--driver refused: terminal {app_terminal()} is a lane (task {rec.get('task')}, {rec.get('status')}). "
-                           "A lane never merges or POSTs: stop, do not re-run.")
+            return False, f"--driver refused: {why}. A lane never merges or POSTs: stop, do not re-run."
         return True, f"--driver (Herdr app terminal {app_terminal()})"
     if not pane:
         return True, "--driver (outside herdr)"
@@ -331,6 +340,9 @@ def driver_identity(args):
     stop = "A lane never merges or POSTs: stop, do not re-run."
     if rec:
         sid, reg = session_id(), str(rec.get("session") or "").strip()
+        lane = lane_refusal(pane) if sid and reg == sid else ""
+        if lane:
+            return False, f"--driver refused: {lane}. {stop}"
         if sid and reg == sid:
             return True, f"--driver (herdr pane {pane}: driver registered {rec.get('ts')} by this session)"
         return False, (f"--driver refused: herdr pane {pane}'s driver registration ({rec.get('ts')}) belongs to "
@@ -340,10 +352,6 @@ def driver_identity(args):
             f"{why.get('ts')}" if why else "")
     return False, (f"--driver refused: herdr pane {pane} has no driver registration on this host "
                    f"({this_machine()}){seen}. {stop}")
-
-
-def is_driver(args):
-    return driver_identity(args)[0]
 
 
 def queue_url():
@@ -478,12 +486,20 @@ def _clear_refusals(d, pid):
               f"{'; '.join(bad)}; `packet.py flush` retries", file=sys.stderr)
 
 
+class Unsent(str):
+    """Why try_send attempted nothing."""
+
+
 def try_send(args, d, ev=None, pid=None):
-    """POST a stored item if this caller may. Returns a human note ('' when not attempted).
+    """POST a stored item if this caller may. Returns Unsent when nothing was attempted (no queue, or not the driver: asked
+    again at every item, as a lane can take the terminal in between), '' when the queue has it, else a human note.
     "sent" lives in a marker file, never in the state file: a concurrent close/stale must not
     be overwritten by a write-back that spans the network call (10.1-r1-02)."""
-    if not (queue_url() and is_driver(args)):
-        return ""
+    if not queue_url():
+        return Unsent("queue: DECISION_QUEUE_URL not set (outbox only)")
+    ok, why = driver_identity(args)
+    if not ok:                           # with --driver, say why it did not count (10.3-r3-04)
+        return Unsent("queue: lane writes the outbox; the driver POSTs" + (f" ({why})" if args.driver else ""))
     if ev is not None:
         pk = ev.get("packet_id")
         if pk and any((d / f"{pk}.{k}").exists() for k in ("conflict", "rejected")):
@@ -602,6 +618,12 @@ def v2_errors(args, options, evidence):
     return errs
 
 
+def send_event(args, d, ev):
+    """try_send, and a caller that asked to send (--driver) and was not let is told."""
+    note = try_send(args, d, ev=ev)
+    return None if isinstance(note, Unsent) and not (args.driver and queue_url()) else note
+
+
 def cmd_new(args):
     dirs = outboxes(args)
     if args.id:
@@ -702,12 +724,6 @@ def cmd_new(args):
     write_json(d / f"{pid}.json", doc)
     write_json(d / f"{pid}.state.json", {"status": "open"})
     note = try_send(args, d, pid=pid)
-    if not note and not queue_url():
-        note = "queue: DECISION_QUEUE_URL not set (outbox only)"
-    elif not note and not is_driver(args):
-        note = "queue: lane writes the outbox; the driver POSTs"
-        if args.driver:  # say why --driver did not count (10.3-r3-04)
-            note += f" ({driver_identity(args)[1]})"
     show(doc, " | ".join(x for x in (door_note, note) if x))
     return 0
 
@@ -727,7 +743,7 @@ def _set_status(args, pid, status, kind, body):
     state["status"] = status
     write_json(d / f"{pid}.state.json", state)
     ev = emit_event(d, kind, body, packet_id=pid)
-    note = try_send(args, d, ev=ev)
+    note = send_event(args, d, ev)
     print(f"{status.upper()} {pid}" + (f"\n  {note}" if note else ""))
     return 0
 
@@ -773,7 +789,7 @@ def cmd_touch(args):
     write_json(d / f"{args.id}.json", doc)
     ev = emit_event(d, "touch", f"{n} commits stacked since {doc['head_sha'][:7]}",
                     packet_id=args.id, reversal_cost=rc)
-    note = try_send(args, d, ev=ev)
+    note = send_event(args, d, ev)
     print(f"TOUCH {args.id} commits_stacked={n}" + (f"\n  {note}" if note else ""))
     return 0
 
@@ -785,7 +801,7 @@ def cmd_event(args):
     except ValueError as e:
         print(f"packet.py: refused, event invalid: {e}", file=sys.stderr)
         return 1
-    note = try_send(args, d, ev=ev)
+    note = send_event(args, d, ev)
     print(f"EVENT {ev['id']} {args.kind}" + (f"\n  {note}" if note else ""))
     return 0
 
@@ -867,7 +883,7 @@ def cmd_flush(args):
         print("flush: DECISION_QUEUE_URL not set; nothing sent")
         return 0
     sent = {"packets": 0, "events": 0}
-    blocked, skipped = "", []
+    blocked, skipped, lost = "", [], ""
     for d in outboxes(args):
         if not d.is_dir():
             if args.outbox or os.environ.get("PACKET_OUTBOX"):  # the default outbox may just be empty
@@ -883,6 +899,9 @@ def cmd_flush(args):
                 skipped.append(f"{SKIP}packet {pid} is marked .{marked}; not retried")
                 continue
             note = try_send(args, d, pid=pid)
+            lost = note if isinstance(note, Unsent) else ""
+            if lost:
+                break
             if note.startswith(NOT_SENT):  # one bad item never strands the rest of the outbox
                 skipped.append(note)
                 continue
@@ -890,7 +909,7 @@ def cmd_flush(args):
                 blocked = note
                 break
             sent["packets"] += 1
-        if blocked:
+        if blocked or lost:
             break
         for f in sorted(d.glob("evt-*.json")):
             if f.with_suffix(".sent").exists():
@@ -905,6 +924,9 @@ def cmd_flush(args):
                 skipped.append(f"{SKIP}{f.name} unreadable ({e}); not sent")
                 continue
             note = try_send(args, d, ev=ev)
+            lost = note if isinstance(note, Unsent) else ""
+            if lost:
+                break
             if note.startswith(NOT_SENT):
                 skipped.append(note)
                 continue
@@ -912,14 +934,16 @@ def cmd_flush(args):
                 blocked = note
                 break
             sent["events"] += 1
-        if blocked:
+        if blocked or lost:
             break
     print(f"FLUSHED {sent['packets']} packets, {sent['events']} events")
     for note in skipped:
         print(f"  {note}")
     if blocked:
         print(f"  {blocked}")
-    return 0
+    if lost:
+        print(f"flush: stopped, the rest was not sent: {lost}", file=sys.stderr)
+    return 1 if lost else 0
 
 
 def main(argv):

@@ -119,7 +119,8 @@ class Stop(Hook):
         self.raised(at=LANE)
         whole = json.loads(open(self.raised_unsent(box)).read())
         less = [{k: v for k, v in whole.items() if k != gone} for gone in whole]                           # r2-05
-        odd = [{**whole, "path": "/api/x"}, {**whole, "body": {}}, {**whole, "scope": "9"}, {**whole, "body": {"id": "cd-x"}}]
+        odd = [{**whole, "path": "delivery"}, {**whole, "path": "/api/cards/cd-other/delivery"}, {**whole, "card": None},         # r3-03
+               {**whole, "path": "/api/x"}, {**whole, "body": {}}, {**whole, "scope": "9"}, {**whole, "body": {"id": "cd-x"}}]
         for text in ("{", "[]", "{}", *map(json.dumps, less + odd)):
             with open(box + "/1-cd-x.json", "w") as f:
                 f.write(text)

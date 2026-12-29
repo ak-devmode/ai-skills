@@ -164,8 +164,11 @@ def whole(name, doc):
         return False
     if "body" not in KEPT[name]:
         return True
-    what = doc["path"].rsplit("/", 1)[-1]
-    return what in DONE and has(doc["body"], {"id": str, **({"question": str} if what == "cards" else {"turn": (str, NONE)} if what == "read" else {})})
+    what, card = doc["path"].rsplit("/", 1)[-1], doc["card"]
+    at = {"cards": "/api/cards", "phase-end": f"/api/scopes/{doc['scope']}/phase-end"}.get(what, f"/api/cards/{card}/{what}")
+    if what not in DONE or doc["path"] != at or not card and what != "phase-end" or name == "unshown" and what != "read":
+        return False
+    return has(doc["body"], {"id": str, **({"question": str} if what == "cards" else {"turn": (str, NONE)} if what == "read" else {})})
 
 
 def files(name, bad=None):

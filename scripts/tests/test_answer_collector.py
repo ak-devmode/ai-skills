@@ -259,6 +259,14 @@ class NotTold(Collect):
         self.round(60)
         self.assertEqual(self.store.cards[cid]["delivery"]["result"], "blocked")
 
+    def test_an_odd_file_in_unshown_does_not_keep_the_others(self):  # r3-03
+        cid = self.answered()
+        body = {"id": "ev-" + "1" * 16, "by": AT[DRIVER], "result": "told"}
+        with self.as_(DRIVER):
+            CARD.write(CARD.folder("unshown") + "/1.json", {**CARD.item(f"/api/cards/{cid}/delivery", body, self.SCOPE, cid, AT[DRIVER]), "at": 0})
+        self.round()
+        self.assertEqual(self.got(), [self.line(cid)])
+
     def test_an_odd_card_does_not_keep_the_others(self):
         ids = [self.answered(), self.raised()]
         self.store.alex(ids[1], option="1")

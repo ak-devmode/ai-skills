@@ -54,7 +54,8 @@ def tell(view):
         why = not_its_driver(view, term)
         now = card.get(f"/api/cards/{view['id']}")
         read = lambda v: (v["delivery"] or {}).get("result") == "read"          # one from unshown() was read before this round
-        if not now or any(now[k] != view[k] for k in ("state", "owner", "turn")) or read(now) and not read(view):
+        printed = "file" in view and not os.path.exists(view["file"])
+        if printed or not now or any(now[k] != view[k] for k in ("state", "owner", "turn")) or read(now) and not read(view):
             moved.append(now)
             return "the card has moved on"
         return why
@@ -73,7 +74,7 @@ def unshown(machine):
             continue                              # card.py is about to print them
         view = card.get(f"/api/cards/{i['card']}")
         if view and view["state"] == "answered" and view["turn"] == i["body"]["turn"]:
-            out.append(view)
+            out.append({**view, "file": path})    # card.py drops it once it has printed the words
         elif view:
             card.drop(path)                       # settled, or another driver's now
     return [v for v in out if (v["owner"] or "").startswith(machine + "/")]

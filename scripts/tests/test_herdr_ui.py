@@ -1003,7 +1003,8 @@ class LaneRecords(Base):
 
 
     def test_lanes_answered_in_another_shape_are_not_no_lanes(self):
-        ui = self.open("tui")
+        self.world("tui")
+        ui = UI.Tui()
         for answer in ({"lanes": ["w1:p2"]}, {}, None, "w1:p2", [["w1:p2"]], [None], [""], 0):
             with self.subTest(answer=answer), unittest.mock.patch.object(UI, "on_log", return_value=answer), self.assertRaisesRegex(UI.Stop, "did not list"):
                 ui.open_lanes()

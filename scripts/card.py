@@ -42,6 +42,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import threading
@@ -215,15 +216,20 @@ def drop(path):
 def call(method, path, body=None, timeout=TIMEOUT):
     """(status, reply). Status 0: no usable reply, so whether it arrived is unknown. `timeout` is for all of it: a socket's own
     starts again at every byte, and the outbox is locked meanwhile."""
-    box = [(0, {"why": f"no whole reply within {timeout:g} seconds"})]
-    t = threading.Thread(target=lambda: box.append(ask(method, path, body, timeout)), daemon=True)
+    box, line, late = [(0, {"why": f"no whole reply within {timeout:g} seconds"})], [], threading.Event()
+    t = threading.Thread(target=lambda: box.append(ask(method, path, body, timeout, line, late)), daemon=True)
     t.start()
     t.join(timeout)
-    return box[-1]
+    out = box[-1]
+    late.set()
+    for s in line if t.is_alive() else []:
+        with contextlib.suppress(OSError):
+            socket.socket.shutdown(s, socket.SHUT_RDWR)      # ends its read, and so the thread; the plain one, also under TLS
+    return out
 
 
-def ask(method, path, body, timeout):
-    """One request, as `call` wants it. A redirect is not followed."""
+def ask(method, path, body, timeout, line, late):
+    """One request, as `call` wants it: its socket goes into `line`, and once it is `late` nothing is sent. A redirect is not followed."""
     try:
         url = urllib.parse.urlsplit(queue_url())
         if not url.hostname:
@@ -233,6 +239,10 @@ def ask(method, path, body, timeout):
     except (OSError, ValueError) as exc:
         return 0, {"why": f"its address cannot be used: {exc}"}
     try:
+        conn.connect()
+        line.append(conn.sock)
+        if late.is_set():
+            return 0, {"why": "too late"}
         conn.request(method, url.path + path, None if body is None else json.dumps(body).encode(), {"Content-Type": "application/json"})
         r = conn.getresponse()
         reply = json.loads(r.read())

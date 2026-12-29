@@ -787,9 +787,13 @@ class Outbox(CardBase):
             threading.Thread(target=drip, daemon=True).start()
             self.env["DECISION_QUEUE_URL"] = f"http://127.0.0.1:{server.getsockname()[1]}"
             t0 = time.time()
+            before = set(threading.enumerate())
             with self.as_(DRIVER):
                 self.assertEqual(CARD.call("GET", "/api/cards", timeout=0.5)[0], 0)
             self.assertLess(time.time() - t0, 2)
+            for t in set(threading.enumerate()) - before:                         # r2-08: nothing goes on behind it
+                t.join(1)
+                self.assertFalse(t.is_alive())
 
     def test_an_address_that_cannot_be_used(self):  # r1-18
         self.env["DECISION_QUEUE_URL"] = "http://localhost:bad"

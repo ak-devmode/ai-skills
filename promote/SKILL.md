@@ -163,7 +163,7 @@ only from a line a person types, so never send `/ship` into a pane yourself (`pa
       --pane <id> --worktree <dir> --pr <n> --scope <scope folder> --unit <unit>`. Its last line is
       `result: …`: `merge` → retry §3.2's call with `--repo <dir>`; `review` → as `next: review`,
       then retry; `alex`, `gave-up` or `timeout` → STOP, quoting the line.
-- [ ] **After the merge**, close the pane (`herdr-ui.py close <id>`), then remove `<tmp>` if you made
+- [ ] **After the merge**, close the pane (`~/Projects/ai-skills/scripts/herdr-ui.py close <id>`), then remove `<tmp>` if you made
       it. `worktree remove` refuses only a dirty tree, not unpushed commits, so check both first:
       `git -C <tmp> status --porcelain` and `git -C <tmp> log --oneline origin/<headRefName>..HEAD` must
       print nothing; anything they print is work /ship did not push, so tell Alex and keep `<tmp>`.
@@ -171,7 +171,7 @@ only from a line a person types, so never send `/ship` into a pane yourself (`pa
 
 3.3 Launch the run in a visible pane. **`--to staging`** runs as below. **`--to main`** is one run
 for the whole ladder, and it is Alex's to start (Alex 72): once §3.2 is clear, open a pane
-(`herdr-ui.py start "<scope> main" --scope <scope number> -- zsh`) and print the one line for him to type there himself. It asks for the `yes` at once, then
+(`~/Projects/ai-skills/scripts/herdr-ui.py start "<scope> main" --scope <scope number> -- zsh`) and print the one line for him to type there himself. It asks for the `yes` at once, then
 does staging, main and the after script with nobody present —
 
 ```
@@ -184,8 +184,8 @@ Watch it with the `wait` line below and report its `DONE` or `STOP`. A staging-o
 
 ```
 ~/Projects/ai-skills/scripts/herdr-ui.py start "<scope> promote" --scope <scope number> -- python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to staging <scope>...
-herdr-ui.py wait <id> --regex '^(DONE|STOP)[ :]|^Traceback' --timeout 7200
-herdr-ui.py read <id> --lines 60
+~/Projects/ai-skills/scripts/herdr-ui.py wait <id> --regex '^(DONE|STOP)[ :]|^Traceback' --timeout 7200
+~/Projects/ai-skills/scripts/herdr-ui.py read <id> --lines 60
 ```
 
 If `wait` times out (exit 1) while the pane's last line is a `wait` (§3.4), run it again: the queue

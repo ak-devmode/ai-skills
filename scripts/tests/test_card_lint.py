@@ -12,7 +12,6 @@ import unittest
 from _helpers import load, run
 
 lint = load("card_lint.py")
-sc = lint.schema_check
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures/cards/cases.json")) as fh:
     CASES = json.load(fh)
 BASE = CASES["base"]
@@ -30,12 +29,9 @@ def built(case):
 
 class Schema(unittest.TestCase):
     def test_every_case(self):
-        schema = sc.load_schema(lint.SCHEMA)
         for case in CASES["cases"]:
             with self.subTest(case["name"]):
-                errs = sc.validate(built(case), case["def"], schema) if case["def"] else lint.check(built(case))
-                if case["valid"] and not case["def"]:       # the lint may dislike a stand-in text, the schema may not
-                    errs = [e for e in errs if e.startswith("/")]
+                errs = lint.valid_body(case["def"], built(case)) if case["def"] else lint.valid(built(case))
                 self.assertEqual(not errs, case["valid"], errs)
 
 
@@ -51,7 +47,8 @@ class Lint(unittest.TestCase):
         self.passes()
 
     def test_acronyms(self):
-        for q in ("Should the HMAC change?", "Drop the gRPC route?", "Which RPCs stay?", "Keep the SKU2 list?"):
+        for q in ("Should the HMAC change?", "Drop the gRPC route?", "Which RPCs stay?", "Keep the SKU2 list?",
+                  "Keep the HMAC (old format)?", "Keep the HMAC (for now)?", "Drop the pre-HMAC check?"):
             with self.subTest(q):
                 self.refused("not explained", question=q)
         self.passes(question="Send the summary as a PDF?")
@@ -74,21 +71,23 @@ class Lint(unittest.TestCase):
         for q in ("Accept finding 3 as it is?", "Start Task 2.1 now?", "Accept r2-03 as it is?", "Follow ADR-007 here?",
                   "Take H1 or not?", "Go back to 0123abcd?", "Merge repo#56 by hand?", "Change queue/decision/app.py?",
                   "Change app.py?", "Rename visit_note?", "Pass --force?", "Is 7.3 allowed to start?",
-                  "Rework it off the floor path?", "Close cd-0123456789ab?", "Follow § 4?"):
+                  "Rework it off the floor path?", "Close cd-0123456789ab?", "Follow § 4?",
+                  "Is phase 13.2 done?", "Change ~/.config by hand?"):
             with self.subTest(q):
                 self.refused("say what it is", question=q)
         for q in ("Wait 7.5% longer?", "Spend 1.5 hours more?", "Move 2026 visits to the new list?", "Keep the and/or wording?",
-                  "Send it to 1234567 patients?"):
+                  "Send it to 1234567 patients?", "Start phase 2 of enrollment?"):
             with self.subTest(q):
                 self.passes(question=q)
 
     def test_consequence(self):
-        for text in ("TBD", "n/a", "None.", "See below", "Needs a decision", "...", "It changes."):
+        for text in ("TBD", "n/a", "None.", "See below", "Needs a decision", "..."):
             with self.subTest(text):
                 self.refused("consequence", consequence=text)
-        self.refused("repeats the question", consequence="The visit summary should show the doctor's phone number")
+        self.refused("repeats the question", consequence="Should the visit summary show the doctor's phone number.")
+        self.passes(consequence="Patients pay less.")
         self.refused("repeats the label", options=[
-            {"id": "1", "label": "Hide the number for all patients", "consequence": "Hide the number for patients."}, BASE["options"][1]])
+            {"id": "1", "label": "Hide the number for all patients", "consequence": "Hide the number for all patients."}, BASE["options"][1]])
 
     def test_a_question_asks(self):
         self.refused("ending in ?", question="Phone number on the visit summary")

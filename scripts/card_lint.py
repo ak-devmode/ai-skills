@@ -5,22 +5,25 @@ Approach: only the summary is read, the part shown before anything is unfolded: 
 consequence, option labels and their consequences. Three refusals:
 
   acronym      two or more capitals in a row, not explained in the summary itself as
-               `Full Words (ACR)` or `ACR (full words)`, not an everyday one, not in the names file
+               `Full Words (FW)` or `FW (full words)`, not an everyday one, not in the names file
   label        a name only an agent uses: task, finding and card numbers, commits, paths, flags,
                code names, `repo#12`, this card's own scope and phase numbers
-  consequence  missing, a placeholder, under four words, or the question or label said again
+  consequence  missing, a placeholder, or the question or label said again word for word
 
 It cannot judge whether a sentence is clear; it catches what is never clear. The names file
 (products and machines Alex knows) lives outside this public repo, one name a line:
 ~/.config/decision-queue/words, or --words FILE. A missing file means no extra names.
 
-`check(card)` first runs schemas/card.schema.json and the two rules it cannot hold: option ids are
-unique, and `recommended` names one of them. The queue makes the same three checks.
+`valid(card)` and `valid_body(name, body)` run schemas/card.schema.json and the rules it cannot hold
+(option ids, the phase's scope, times that exist, real PNGs); the queue makes the same checks.
+`check(card)` is `valid`, then the lint.
 
 Usage:  card_lint.py [--words FILE] CARD.json...      prints file names and reasons; a reason quotes the refused words only
 Exit:   0 all read well · 1 a card is refused · 2 usage, or a file that cannot be read
 """
 import argparse
+import base64
+import datetime
 import json
 import os
 import re
@@ -32,15 +35,15 @@ import schema_check  # noqa: E402
 SCHEMA = schema_check.SCHEMA_PATH.with_name("card.schema.json")
 WORDS = "~/.config/decision-queue/words"
 EVERYDAY = set("AI AM PM OK ID IT PDF SMS USB VPN QR PR TV PC KB MB GB TB UK US EU".split())
-ACRONYM = re.compile(r"(?<![\w-])[A-Za-z]*[A-Z]{2,}[A-Za-z]*\d*(?![\w])")
+ACRONYM = re.compile(r"(?<!\w)[A-Za-z]*[A-Z]{2,}[A-Za-z]*\d*(?![\w])")
 LABELS = [(what, re.compile(rx, flags)) for what, rx, flags in (
     ("a task, phase or finding number",
-     r"\b(?:task|phase|scope|unit|finding|round|gate|step|stage|item|option)s? \d+(?:\.\w+)*", re.I),
+     r"\b(?:task|scope|unit|finding)s? \d+(?:\.\w+)*|\b(?:phase|round|gate|step|stage|item)s? \d+\.\d+(?:\.\w+)*", re.I),
     ("a finding or decision number", r"\b(?:r\d+-\d+|[A-Z]{1,8}-\d+|[A-Z]\d{1,3})\b", 0),
     ("a card number", r"\b(?:cd|ev|ru|pk|evt)-?[0-9a-f]{8,}|\bpk-\w+", 0),
     ("a commit", r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b", 0),
     ("a pull request reference", r"[\w.-]+#\d+", 0),
-    ("a file or path", r"(?:[\w.~-]*/){2,}[\w.-]*|\b[\w-]+\.(?:py|js|ts|go|php|md|sql|sh|json|jsonl|ya?ml|toml|proto|html|css)\b", 0),
+    ("a file or path", r"(?<![\w/])~/[\w./-]+|(?:[\w.~-]*/){2,}[\w.-]*|\b[\w-]+\.(?:py|js|ts|go|php|md|sql|sh|json|jsonl|ya?ml|toml|proto|html|css)\b", 0),
     ("a code name", r"`|\b[A-Za-z0-9]+_\w+|\w+\(\)|(?<!\S)--\w", 0),
     ("a section number", r"§", 0),
     ("a word only agents use",
@@ -59,15 +62,13 @@ def parts(card):
 
 
 def explained(acronym, summary):
-    """`Full Words (ACR)`, whose words start with its letters, or `ACR (two words or more)`."""
-    a = re.escape(acronym)
-    if re.search(rf"(?<!\w){a} \((?=[^)]*[a-z])[^)\s]+ [^)]+\)", summary):
-        return True
-    for m in re.finditer(rf"([^().!?\n]+)\({a}\)", summary):
-        initials = "".join(w[0] for w in re.findall(r"\w+", m.group(1))).lower()
-        if initials.endswith(re.sub(r"\W|\d", "", acronym).lower()):
-            return True
-    return False
+    """`Full Words (FW)` or `FW (full words)`: the words start with its letters."""
+    a, letters = re.escape(acronym), re.sub(r"\W|\d", "", acronym).lower()
+
+    def initials(text):
+        return "".join(w[0] for w in words(text))
+    return any(initials(m.group(1)).endswith(letters) for m in re.finditer(rf"([^().!?\n]+)\({a}\)", summary)) \
+        or any(initials(m.group(1)) == letters for m in re.finditer(rf"(?<!\w){a} \(([^)]+)\)", summary))
 
 
 def words(text):
@@ -103,15 +104,29 @@ def lint(card, known=()):
             continue
         if EMPTY.fullmatch(text.strip()):
             errs.append(f"{field}: no consequence: say what changes for Alex")
-        elif len(words(text)) < 4:
-            errs.append(f"{field}: too short to be a consequence: say what changes for Alex")
-        elif set(words(text)) <= set(words(labels[field])):
+        elif words(text) == words(labels[field]):
             errs.append(f"{field}: only repeats the {'question' if field == 'consequence' else 'label'}")
     return errs
 
 
-def check(card, known=()):
-    """Schema, then what the schema cannot say, then the lint. [] when the card may be raised."""
+def exists(at):
+    """The schema checked the shape; this refuses 30 February and 25 o'clock."""
+    try:
+        datetime.datetime.strptime(at[:19], "%Y-%m-%dT%H:%M:%S")
+        return at[17:19] < "60"          # strptime takes a leap second, datetime and PostgreSQL do not keep one
+    except ValueError:
+        return False
+
+
+def is_png(uri):
+    try:
+        return base64.b64decode(uri.split(",", 1)[1], validate=True).startswith(b"\x89PNG\r\n\x1a\n")
+    except ValueError:
+        return False
+
+
+def valid(card):
+    """The schema, then what it cannot say. [] when the queue will take the card."""
     errs = schema_check.validate(card, schema=schema_check.load_schema(SCHEMA))
     if errs:
         return errs
@@ -120,7 +135,30 @@ def check(card, known=()):
         errs.append("/options: two options share an id")
     if "recommended" in card and card["recommended"] not in ids:
         errs.append("/recommended: names no option of this card")
-    return errs or lint(card, known)
+    if "phase" in card and card["phase"].split(".")[0] != card["scope"].rsplit("/", 1)[1]:
+        errs.append("/phase: is not one of this card's scope")
+    if not exists(card["created_at"]):
+        errs.append("/created_at: no such time")
+    if not all(is_png(i["png"]) for i in card["detail"].get("images", [])):
+        errs.append("/detail/images: not a PNG")
+    return errs
+
+
+def valid_body(name, body):
+    """The same for a body sent about a card; `name` is one of the schema's body definitions."""
+    errs = schema_check.validate(body, name, schema_check.load_schema(SCHEMA))
+    if errs:
+        return errs
+    if name == "phase_end" and body["phase"] == body["next_phase"]:
+        errs.append("/next_phase: is the phase that ends")
+    if not exists(body.get("proof", {}).get("typed_at", "2000-01-01T00:00:00Z")):
+        errs.append("/proof/typed_at: no such time")
+    return errs
+
+
+def check(card, known=()):
+    """[] when the card may be raised."""
+    return valid(card) or lint(card, known)
 
 
 def names(path=None):

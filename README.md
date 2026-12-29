@@ -121,7 +121,7 @@ read-only context, so the author's model never grades its own work.
   confirm or **downgrade** a result, never upgrade one. It reports an evidence *rung*
   per check, never a score: 1 said so · 2 pointed at the line · 3 showed the bad case
   can't happen · 4 ran a script that fails loud · 5 reproduced in the running app.
-- `/scope` writes the finish table, `/plan` runs both at each phase checkpoint and marks
+- `/scope` writes the finish table, `/plan` runs both as each plan closes and marks
   Done through the gate, and `/closeout` checks the whole scope.
 
 ### 5.2 Reading a verdict

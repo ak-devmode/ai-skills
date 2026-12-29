@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import unittest
 
-from _helpers import load, run
+from _helpers import load, run, script
 
 JUDGE = "verify/scripts/judge.py"
 HEADER = ("| check_id | deliverable | owner | class | check | repo | dir | env | timeout | rung "
@@ -366,6 +366,22 @@ class TestJudge(unittest.TestCase):
         self.assertEqual(self.records("judged"), [])
 
     # ---- report
+    def test_weak_row_never_keeps_an_unproved_pass(self):  # 10.5-r1-01
+        with open(os.path.join(os.path.dirname(script(JUDGE)), "..", "prompts", "judge.md")) as fh:
+            prompt = fh.read()
+        self.assertIn("`weak-row` never keeps a `pass` the evidence does\n  not support", prompt)
+
+    def test_weak_row_is_a_lens_and_reported_without_failing_the_check(self):  # scope 10.5
+        self.ledger(self.base)
+        weak = {"check_id": "ok", "lens": "weak-row", "severity": "medium", "where": "finish-conditions.md",
+                "text": "existence check for a behaviour deliverable; run the endpoint instead"}
+        p = self.judge("record", "--judge", "claude-fallback x", "--input", self.answer(findings=[weak]))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        run("verify-run.py", "finalize", "--log", self.log, "--run-id", self.rid, env=self.env)
+        self.judge("report")
+        text = read(os.path.join(self.scope, "artifacts", "verify-9.1-report.md"))
+        self.assertIn("**medium** · weak-row · `ok`", text)
+
     def test_report(self):
         self.ledger(self.base)
         self.judge("record", "--judge", "claude-fallback codex not authed", "--input", self.answer())

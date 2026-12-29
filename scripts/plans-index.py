@@ -71,6 +71,7 @@ CELL_SOFT = 900
 DONE = re.compile(r"✅|\bdone\b", re.I)
 MARKER = re.compile(r"\s*⚠ (?:judge|verify)[^⚠]*")
 GATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "verdict-gate.py")
+CLOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "phase-clock.py")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import verify_lib as vl  # noqa: E402  (§10 message contract for `status`)
 
@@ -1264,6 +1265,24 @@ def standalone_unit(index: str, folder_cell: str, num: str) -> bool:
     return bool(vl.select(rows, num))
 
 
+def finish_clock(plans: str, cell: str, num: str) -> None:
+    """Done stops the phase's clock (phase-clock.py finish). A clock that fails is a warning: the
+    status has landed and stands."""
+    rel, _ = place(plans, cell)
+    if rel is None:
+        return
+    try:
+        p = subprocess.run([sys.executable, CLOCK, "finish", "--scope", os.path.join(plans, rel), "--unit", num],
+                           capture_output=True, text=True, timeout=120)
+        code, said = p.returncode, (p.stdout + p.stderr).strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        code, said = 1, str(exc)
+    if said:
+        print(said, file=sys.stderr)
+    if code:
+        print(f"plans-index: WARN the phase clock did not stop for {num}; the status stands", file=sys.stderr)
+
+
 def cmd_status(args) -> int:
     plans = plans_of(args.index)
     mode = render_mode(plans)
@@ -1286,6 +1305,7 @@ def cmd_status(args) -> int:
     ln, cells = found
     cells = (cells + [""] * len(CANONICAL))[: len(CANONICAL)]
     new = MARKER.sub("", args.status).strip()
+    timed = bool(DONE.search(new)) and not args.dry_run
     if DONE.search(new) and (sub_num(args.num) or standalone_unit(args.index, cells[2], args.num)):
         extra = (["--skip-verify", args.skip_verify] if args.skip_verify is not None else []) + \
             ([f"--{args.mode}"] if args.mode else [])
@@ -1336,6 +1356,8 @@ def cmd_status(args) -> int:
                              "check nothing else is writing the record, then re-run"), file=sys.stderr)
             return 1
         print(row_line(cells))
+        if timed:
+            finish_clock(plans, cells[2], args.num)
         return after_write(plans, mode, args.dry_run)
     cells[1] = new
     lines[ln] = build_row(*cells)
@@ -1350,6 +1372,8 @@ def cmd_status(args) -> int:
                              "check nothing else is writing the index, then re-run"), file=sys.stderr)
             return 1
     print(lines[ln])
+    if timed:
+        finish_clock(plans, cells[2], args.num)
     return 0
 
 

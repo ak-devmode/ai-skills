@@ -19,6 +19,7 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `plans-folder.sh` | hand-run `mkdir`/`mv` sweep copied into two skills | /plan §2.5, /scope §5.6–5.7 |
 | `context-gather.sh` | Step-0 bash blocks copied into two skills — /prd's cat'ed both indexes whole | /scope Step 0, /prd Step 0 |
 | `stamp-executed-by.sh` | "derive the name, write the header" prose | /plan §3.1 |
+| `phase-clock.py` | an agent guessing how long a phase takes, or remembering to time it — started by `stamp-executed-by.sh`, stopped by `plans-index.py status` at Done | /scope (`estimate`), /plan §3.1, §6.9, §11.4 (scope 13.0) |
 | `plan-ready.py` | "if it's Draft, stop" prose: a pushed plan run by its own author is ready | /plan §5.3 |
 | `repo-graph-check.py` | a four-way SHA/branch classification written as steps | /plan §5.6.1 |
 | `ledger-init.sh` | "copy the template, append a phase header" prose; `--repo` records the unit's base SHA for the gate | /plan §5.13 |
@@ -36,7 +37,8 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `resolve-identifiers.py` | grepping for a name and calling it declared — comment, fixture and sibling-service hits read as real; shell `$NAME` reads fail closed | `/verify` + `/review` local-maxima lens (scope 5 Phase 2) |
 | `verify-run.py` | "it passed" as a claim — runs each finish-table row in its declared context and is the only writer of the verdict log | `/verify`, `/plan` checkpoints, `/closeout` (scope 5) |
 | `verdict-gate.py` | "verify ran, so it's done" — applies §5 to the latest final verdict per owned check (range, rung, revision, disposition coverage); `--all` is /closeout's whole-scope view; `**Predates gate:**` phases exempt; advisory until 5 clean scopes | `plans-index.py status`/`validate`, `/plan`, `/closeout` |
-| `finish-table.py` | a finish table typed by hand — standard rows per phase, Revision + Changelog on every change, read back through the runner's parser | /scope Step 5.10, /plan §5.6.2a self-heal |
+| `finish-table.py` | a finish table typed by hand — standard rows per phase, Revision + Changelog on every change, read back through the runner's parser; approved by standing policy as written (scope 10.5) | /scope Step 5.10, /plan §5.6.2a self-heal |
+| `phase-report.py` | a "1 yes" to approve a finish table nobody read — one report per phase from the records it wrote: outcome, what is not covered (weak rows included), what is next; checks, review and "decided without you" folded | /plan §6.8 step 4 (scopes 10.5, 13.0) |
 | `review-mode.py` | each skill deciding lean vs full on its own — flag > `AI_SKILLS_REVIEW_MODE` > default `lean`; a bad env value is an error, never a silent lean | `/review`, `/verify` (plan 7) |
 | `plans-publish.sh` | commit per task, push per phase — on a trunk every machine writes; **kalpa-docs sat 11 ahead / 21 behind** | /plan §8.5b |
 | `ff-local-trunk.sh` | nothing — worktree teardown left the primary checkout's trunk behind what just merged | /closeout §13.6, herdr §3 |
@@ -118,7 +120,7 @@ by `test_entrypoint.py`'s compile check.
       `MERGED <owner/repo>#N <sha>` + `EVENT … merged`, or `PACKET <id>` + `NOT MERGED — <why>`, or
       `MERGED-ELSEWHERE <owner/repo>#N <sha>` + `PACKET <id>` (merged, but not at the checked head)
       exit: 0 eligible / merged + event written · 1 refused / not merged · 2 usage · 4 merged, event not written
-      /plan §6.8 step 4 (scope 10 §4.3). Merges only when ALL hold: caller is a driver
+      /plan §6.8 step 3 (scope 10 §4.3). Merges only when ALL hold: caller is a driver
       (packet.py's driver_identity: --driver, and inside herdr only a pane with an open driver
       registration on this host — every other pane is a lane; an unreadable log refuses — `merge` refuses a non-driver before any
       gh call), PR open + not draft, base = `main` for kalpa-docs /
@@ -192,7 +194,13 @@ by `test_entrypoint.py`'s compile check.
     context-gather.sh [repo-dir]          always exit 0; `== section ==` blocks on stdout
     plan-ready.py <plan-file> [--check]     # 0 may run · 1 may not, reason on stdout · 2 usage
     stamp-executed-by.sh <plan-file> [--repo DIR]
+      also starts the phase's clock; a clock failure is a warning on stderr, never its exit code
       exit: 0 stamped/unchanged · 1 write did not land · 2 usage · 3 no git user.name
+    phase-clock.py estimate|start|finish <plan> · wait|resume <plan> [--card ID]
+    phase-clock.py finish|show --scope DIR [--unit N.P] [--json] · history [--dry-run]     (all: [--projects DIR])
+      writes <scope>/times.jsonl, only in a private repo (an unknown or public one is refused); `history` fills finished past phases once from commits
+      expected = tasks x median hours per task of the last 40 finished phases, nearest half hour; 2 h without history
+      exit: 0 ok or nothing to time · 2 usage · 3 not saved / unreadable record
     repo-graph-check.py <scope.md> [--projects DIR]
       exit: 0 unchanged · 1 advanced only (confirm) · 3 diverged/missing (stop) · 4 no Repo Graph table / every row skipped · 2 usage
     ledger-init.sh <folder> --plan <plan> --phase "<P>: <name>" [--slug S] [--resumed] [--repo PATH [--base REV]]...
@@ -213,6 +221,11 @@ by `test_entrypoint.py`'s compile check.
     finish-table.py init --scope DIR --phase N.P[=repo,...]... [--rows F] [--test-plan-owner N.P] [--predates N.P,...] [--evidence PATH]
     finish-table.py add  --scope DIR --rows F --change TEXT [--replace]
       exit: 0 written · 2 usage · 3 refused (exists / missing / would not parse — nothing written)
+    phase-report.py --scope DIR --unit N.P [--plan FILE [--phase N]] [--projects DIR] [--no-write]
+      saves phase-report-<unit>.md where the verify report lives (artifacts/, or the private evidence home) and prints it;
+      --phase: the end of an earlier `## Phase N` of a file with several; saved as phase-report-<unit>-p<N>.md
+      a missing record says so, never zero. exit: 0 printed · 2 usage (no scope folder, or no such plan or earlier phase) · 3 not saved.
+      Reads merges-<unit>.jsonl beside the verify report, which driver-merge.py appends on a merge (never another repo's merge in a public folder).
     dispatch-log.py --scope --task --status {dispatched,done,blocked,failed} --pane [--machine --seat --branch --worktree --tail --log]
     dispatch-log.py --scope --status driver --pane "$HERDR_PANE_ID"   (/plan §5.8.2: the driver registers itself)
     dispatch-log.py --scope --task driver --status done --pane "$HERDR_PANE_ID"   (/plan §11.9: closes it)

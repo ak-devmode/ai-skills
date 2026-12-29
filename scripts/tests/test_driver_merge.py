@@ -393,6 +393,54 @@ ROUTES = [
 ]
 
 
+class MergeLogTest(unittest.TestCase):  # 10.5-r1-12
+    def test_log_reads_back_and_a_failed_write_says_how_to_recover(self):
+        with tempfile.TemporaryDirectory() as t:
+            rec = {"slug": "o/r", "pr": 7, "sha": "f" * 40, "base": "develop", "flags": []}
+            dm.log_merge(t, "9.1", rec)
+            with open(os.path.join(t, "artifacts", "merges-9.1.jsonl")) as fh:
+                self.assertEqual(json.loads(fh.read())["pr"], 7)
+            blocked = os.path.join(t, "blocked")
+            open(blocked, "w").close()  # a file where the artifacts folder must go
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                dm.log_merge(blocked, "9.1", rec)
+            self.assertIn("MERGE-UNLOGGED o/r#7", err.getvalue())
+            self.assertIn("never re-merge", err.getvalue())
+
+    def test_another_repos_merge_never_lands_in_a_public_folder(self):  # 13.0-r1-14
+        public = sorted(dm.vl.PUBLIC_REMOTES)[0]
+        rec = {"slug": "o/r", "pr": 7, "sha": "f" * 40, "base": "develop", "flags": []}
+        for name, origin, home, slug, where in (
+                ("no home declared", public, None, "o/r", None),
+                ("origin unreadable", None, None, "o/r", None),
+                ("home that is public itself", public, "pub/ev", "o/r", None),
+                ("private home", public, "priv/ev", "o/r", "priv/ev"),
+                ("the public repo's own merge", public, None, public, "pub/plans/9-x/artifacts"),
+                ("private scope", "o/docs", None, "o/r", "pub/plans/9-x/artifacts")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as t:
+                t = os.path.realpath(t)
+                for d, url in (("pub", origin), ("priv", "o/private")):
+                    subprocess.run(["git", "init", "-q", os.path.join(t, d)], check=True)
+                    if url:
+                        subprocess.run(["git", "-C", os.path.join(t, d), "remote", "add", "origin",
+                                        f"git@github.com:{url}.git"], check=True)
+                scope = os.path.join(t, "pub", "plans", "9-x")
+                os.makedirs(scope)
+                if home:
+                    with open(os.path.join(scope, "finish-conditions.md"), "w") as fh:
+                        fh.write(f"# F\n\n**Evidence:** {home}\n")
+                err = io.StringIO()
+                with mock.patch.object(dm.vl, "PROJECTS", t), contextlib.redirect_stderr(err):
+                    dm.log_merge(scope, "9.1", dict(rec, slug=slug))
+                found = [os.path.relpath(d, t) for d, _, fs in os.walk(t) if "merges-9.1.jsonl" in fs]
+                self.assertEqual(found, [where] if where else [], err.getvalue())
+                self.assertEqual("MERGE-UNLOGGED" in err.getvalue(), where is None)
+                if where is None:  # 13.0-r2-03: a refused place is never offered for a hand-made line
+                    self.assertNotIn("add this line", err.getvalue())
+                    self.assertIn("Never re-merge", err.getvalue())
+
+
 class DriverMergeTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -647,6 +695,8 @@ class DriverMergeTest(unittest.TestCase):
         packets = [readj(os.path.join(outbox, f)) for f in files
                    if f.startswith("pk") and f.endswith(".json") and not f.endswith(".state.json")]
         events = [readj(os.path.join(outbox, f)) for f in files if f.startswith("evt-")]
+        log = os.path.join(scope, "artifacts", "merges-10.3.jsonl")  # scope 10.5: the phase report reads it
+        self.merge_log = [json.loads(l) for l in open(log)] if os.path.exists(log) else []
         return rc, out.getvalue(), calls, packets, events
 
     def test_first_err_redacts_before_clipping(self):  # 11.1-r3-01
@@ -694,6 +744,7 @@ class DriverMergeTest(unittest.TestCase):
                     self.assertEqual([e["kind"] for e in events], ["merged"], out)
                     self.assertIn("pr=7", events[0]["body"])
                     self.assertIn("sha=" + "f" * 40, events[0]["body"])
+                    self.assertEqual([(m["pr"], m["sha"]) for m in self.merge_log], [(7, "f" * 40)])
                     self.assertEqual(packets, [])
                     if want.get("event"):
                         self.assertIn(want["event"], events[0]["body"])
@@ -701,6 +752,7 @@ class DriverMergeTest(unittest.TestCase):
                     self.assertIn("refused" if want.get("no_gh") else
                                   "MERGED-ELSEWHERE" if "readback_head" in o else "NOT MERGED", out)
                     self.assertEqual(events, [])
+                    self.assertEqual(self.merge_log, [])
                     if not o.get("merge_rc") and not o.get("readback") and "readback_head" not in o:
                         self.assertEqual(merges, [], "a refused PR must never reach gh pr merge")
                     door = want.get("packet", "two-way") if "packet" in want else "two-way"

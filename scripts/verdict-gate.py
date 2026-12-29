@@ -479,18 +479,27 @@ def review_presence_blocks(review_log, base, projects, scope=None, unit=None, ch
 
 
 def row_unchanged(row, pend):
-    """The table row is still the one the run checked: same deliverable, check, class, rung,
-    repo and dir as the run's pending record. A runner-decided judge row is recorded as
-    `auto: …` and counts as `judge`. No record to compare is never unchanged."""
+    """The table row is still the one the run checked: every input (`vl.row_inputs`) is what the
+    run recorded. No record to compare is never unchanged. A record from before the runner kept
+    them is compared field by field; its timeout, never written down, counts as met when the
+    check finished inside today's limit."""
     if not pend:
         return False
-    ran = pend.get("command") or ""
-    if ran.startswith(vl.AUTO_PREFIX):
-        ran = "judge"
-    return (pend.get("deliverable"), ran, pend.get("class"), pend.get("rung_required"),
-            pend.get("dir")) == (row["deliverable"], row["check"], row["class"], row["rung"],
-                                 row["dir"]) and vl.canonical_key(pend.get("repo") or "", None) \
-        == vl.canonical_key(row["repo"], None)
+    now, ran = vl.row_inputs(row), pend.get("row")
+    if ran is None:
+        env, cmd = dict(pend.get("env") or {}), pend.get("command") or ""
+        unit = env.pop("VERIFY_UNIT", None)
+        if "VERIFY_BASE" not in now["env"]:
+            env.pop("VERIFY_BASE", None)  # the runner's, from the ledger or --range
+        # the runner's own unit replaces one the row declares, so neither side carries it
+        now["env"] = {k: v for k, v in now["env"].items() if k != "VERIFY_UNIT"}
+        took = pend.get("duration_s")
+        ran = {"deliverable": pend.get("deliverable"), "owner": unit, "class": pend.get("class"),
+               "check": "judge" if cmd.startswith(vl.AUTO_PREFIX) else cmd, "repo": pend.get("repo"),
+               "dir": pend.get("dir"), "env": env, "rung": pend.get("rung_required"),
+               "timeout": now["timeout"] if took is not None and took <= now["timeout"] else None}
+    same = [dict(x, repo=vl.canonical_key(x.get("repo") or "", None)) for x in (now, ran)]
+    return same[0] == same[1]
 
 
 def evidence_line(pend):
@@ -522,13 +531,9 @@ def evaluate(scope, unit, projects, checkout=None, cwd=None):
                                           f"at least one row whose owner is {unit} or {unit}/…", "0 rows",
                                           table["path"], "code", "add the unit's rows, bump Revision",
                                           f"{vl.CONTRACT} §3.4"))
+    # §3.1.1: no human approval of the table (scope 10.5). An **Approved:** line, any value,
+    # marks a table under the current contract, which wants review outcomes accepted (§6.4).
     appr = table.get("approval")
-    if appr is not None and appr != table["revision"]:
-        found = "pending" if appr == "pending" else f"rev {appr} approved, table is rev {table['revision']}"
-        blocks.append(("table-approval", "the finish table's current revision is not approved by a human",
-                       f"**Approved:** rev {table['revision']} — <who>, <date>", found, table["path"], "code",
-                       f"show the user the rows; on their yes: finish-table.py approve --scope {scope} --by <name>"))
-        report.append("BLOCK  table-approval  finish table not approved")
     if vl.evidence_home(scope) and not os.path.isdir(evidence):
         blocks.append(("evidence-home", "the declared evidence home does not exist", "the directory the "
                        "**Evidence:** line names, holding the unit's verdict log", f"no {evidence}", table["path"],
@@ -641,7 +646,7 @@ def evaluate(scope, unit, projects, checkout=None, cwd=None):
             report.append(f"BLOCK  {fid}  {what}")
         name = "review" if own else f"review {log_unit}"
         if appr is not None and n and not cov and not accepted(log_):
-            # §6.4 — a table under the human checkpoint wants review outcomes recorded too: by the
+            # §6.4 — a table under the current contract wants review outcomes recorded too: by the
             # session on a SHIP (standing policy), by the user's answer at a /review §5.1 stop
             bid = "review-acceptance" if own else f"review-acceptance:{log_unit}"
             blocks.append((bid, "review outcomes not accepted since the last "

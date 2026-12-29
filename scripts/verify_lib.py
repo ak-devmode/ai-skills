@@ -47,6 +47,18 @@ def _git_lines(path, *args):
 WORKTREE_KEY = re.compile(r"\.worktrees/.+$")
 
 
+# The columns that do not change what a check runs or what a pass means: the row's name, the
+# artifact it leaves behind, and `unreachable_ok`, which the gate reads from the current row.
+NOT_INPUTS = ("check_id", "evidence", "unreachable_ok")
+
+
+def row_inputs(row):
+    """A parsed row's inputs, as `verify-run.py` records them and `verdict-gate.py` compares them
+    (§4.3, §5.2). Every column counts unless NOT_INPUTS names it, so a new one is compared from
+    the start. The owner counts as its unit: that picks VERIFY_UNIT, the base and the head."""
+    return {c: row[c].split("/")[0] if c == "owner" else row[c] for c in COLUMNS if c not in NOT_INPUTS}
+
+
 def canonical_key(key, projects=None):
     """A logged repo key as its primary checkout's key, so one repo's records count together
     however a review reached it (review adhoc-06). A live path resolves through git (its common
@@ -480,7 +492,7 @@ def parse_table_text(text, path):
         if m:
             approved = m.group(1).strip()
     errors = []
-    # §3.5 human checkpoint: `pending`, or `rev N — <who>, <date>`. No line = a table that
+    # The approval line (§3.1.1): `pending`, or `rev N — <who>, <date>`. No line = a table that
     # predates the checkpoint (exempt).
     approved_rev = None
     if approved is not None and approved != "pending":
@@ -653,6 +665,15 @@ def select(rows, owner):
 
 
 # ---------- §4 verdict log ---------------------------------------------------------
+
+def progress_file(scope):
+    """The scope's `progress.md`, else a standalone plan's `<stem>-PROGRESS.md` or `PROGRESS.md`
+    (/plan §2.3), else None."""
+    own = os.path.join(scope, "progress.md")
+    found = [own] if os.path.isfile(own) else sorted(
+        glob.glob(os.path.join(scope, "*-PROGRESS.md")) + glob.glob(os.path.join(scope, "PROGRESS.md")))
+    return found[0] if found else None
+
 
 def read_jsonl(path):
     """Records in file order. Raises ContractError on a malformed line."""

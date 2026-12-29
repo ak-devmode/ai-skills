@@ -348,11 +348,12 @@ def execute(row, projects, run_id, unit, rev, bases=None, scope=None, pins=None,
     overlay = dict(row["env"], VERIFY_UNIT=row["owner"].split("/")[0] or unit)  # its own unit (§4.3a)
     if (bases or {}).get(row["repo"]):
         overlay["VERIFY_BASE"] = bases[row["repo"]]
+    declared = vl.row_inputs(row)
     row = dict(row, env=overlay)
     rec = {"schema": vl.SCHEMA, "ts": now(), "run_id": run_id, "run_state": "pending", "unit": unit,
            "check_id": row["check_id"], "deliverable": row["deliverable"], "class": row["class"],
            "rung_required": row["rung"], "rung_reached": 0, "table_rev": rev, "repo": row["repo"],
-           "unreachable_ok": row["unreachable_ok"], "pin": None, "ran_at": None,
+           "unreachable_ok": row["unreachable_ok"], "row": declared, "pin": None, "ran_at": None,
            "dir": row["dir"], "env": row["env"], "sha": None, "dirty": None, "machine": None, "job": None,
            "deployed_version": None, "command": row["check"], "exit_code": None,
            "duration_s": 0, "output_sha256": None, "output_tail": None}

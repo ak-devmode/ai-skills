@@ -31,7 +31,7 @@ correct answer is enforced by `scripts/verify-run.py`, `scripts/verdict-gate.py`
 
 | # | Artifact | Writer | Readers |
 |---|---|---|---|
-| §3 | `finish-conditions.md` | `/scope`; `/plan` self-heal drafts it, Alex confirms | `verify-run.py`, `verdict-gate.py`, `/verify`, `/closeout` |
+| §3 | `finish-conditions.md` | `/scope`; `/plan` self-heal drafts it (standing policy, no approval) | `verify-run.py`, `verdict-gate.py`, `/verify`, `/closeout` |
 | §4 | `artifacts/verify-<unit>.jsonl` | `verify-run.py` only (all three run states) | `verdict-gate.py`, `/verify`, `/closeout` |
 | §5 | gate result (stdout + exit) | `verdict-gate.py` | `plans-index.py status`/`validate`, `/plan`, `/closeout` |
 | §6 | `artifacts/review-<unit>.jsonl` | `review/scripts/review.py` (`record`, `dispose`) | `verdict-gate.py` (coverage), `/verify` (rejection audit) |
@@ -64,7 +64,7 @@ is no threshold score — a rung-2 proof isn't blocked by a number, it is visibl
 
 **Writer:** `/scope` (template `templates/finish-conditions.md.template`, through
 `scripts/finish-table.py`); on an older scope with none, `/plan` drafts it from the scope's
-deliverables and Alex confirms once.
+deliverables and writes it; approved by standing policy (§3.1.1), nobody is asked.
 **Readers:** `verify-run.py` (executes rows), `verdict-gate.py` (evaluates rows), `/verify`
 (judges `judge` rows), `/closeout` (runs all rows).
 
@@ -80,12 +80,12 @@ Optional `**Evidence:** <path>` names the private evidence home of a scope in a 
 **Writer in practice:** `scripts/finish-table.py` (`init` with the standard rows per
 phase, `add` with the revision bump) — never typed by hand.
 
-3.1.1 **`**Approved:**`** — the human checkpoint on the table (Alex, 2026-09-29). `init`
-writes `pending`; `finish-table.py approve --by <name>` writes `rev <N> — <who>, <date>`,
-run only on the user's explicit yes after they have read the rows in plain English; `add`
-resets it to `pending`, because a changed table is a new promise. The gate blocks
-(`table-approval`) while the line names anything but the current revision. A table with no
-`**Approved:**` line predates the checkpoint and is exempt — from both this and §6.4.
+3.1.1 **`**Approved:**`** — approved by standing policy (Alex, 2026-10-29, scope 10.5;
+the human checkpoint of 2026-09-29 is retired). `init` and `add` write `rev <N> — standing
+policy, <date>` for the revision they write; nobody is asked, and the gate never blocks on
+this line. An older `pending` or `rev <N> — <who>, <date>` line still parses. The line's
+presence marks a table under the current contract, which wants review outcomes accepted
+(§6.4); a table with no `**Approved:**` line predates that and is exempt from §6.4.
 
 3.2 **One row per check**, columns in this order:
 
@@ -172,7 +172,8 @@ finalization is a single append — a run is final entirely or not at all.
 4.3 **`pending`** — one record per check the runner touched:
 `check_id` · `deliverable` · `class` · `rung_required` · `rung_reached` (4 for a class-B
 command, 5 for a class-A command, 0 when not executed) · `table_rev` · `unreachable_ok` (the
-row's, as a bool) · `repo` · `dir` ·
+row's, as a bool) · `row` (the table row's inputs as declared — every column but `check_id`,
+`evidence` and `unreachable_ok`, with the owner as its unit; `verify_lib.row_inputs`) · `repo` · `dir` ·
 `env` (the row's overlay only — never the caller's environment — plus `VERIFY_UNIT` and, when
 the ledger records one for the row's repo, `VERIFY_BASE`, which the runner exports so a
 static command can name the unit's range, e.g. `--range $VERIFY_BASE..HEAD`) · `cwd` (resolved) · `sha`
@@ -324,8 +325,11 @@ toward the same cap. The cap stops the loop; it never changes a verdict.
 - the result is `fail` or `inconclusive`;
 - the result is `verified-unreachable` and the row's `unreachable_ok` is `no`;
 - `rung_reached` < the row's `rung`;
-- the verdict's `table_rev` differs from the table's current `Revision` (re-run after a
-  table change);
+- the verdict's `table_rev` differs from the table's current `Revision` and the change touched
+  this row: any input in the record's `row` (§4.3) differs from the table's. A record from before
+  `row` existed is compared by its own fields, and its timeout counts as unchanged only when the
+  check finished inside the current one. A bump for other rows expires nothing. The base is the
+  ledger's, not the row's: the range check below reads it;
 - the verdict's `sha` for that repo is outside the unit's range `base..HEAD` — `base` is the
   repo's SHA recorded by `ledger-init.sh` in the phase block at phase start. A `sha` after
   `base` that landed (§5.2.2) counts as inside: the lane it was taken on was squash-merged.
@@ -567,7 +571,9 @@ its evidence. Its `finish-conditions.md` header then names a home, relative to t
 - **One resolver**, `verify_lib.evidence_dir`: the declared directory, else `<scope>/artifacts`.
   `verify-run.py log-path --scope DIR --unit N.P` prints the unit's `--log` from it.
 - **What moves there:** the verdict log, the judge's answers (`verify-<unit>-judge-<run_id>.json`)
-  `verify-<unit>-report.md` and the feature-map handoff (§8.3). The review log (§6), test plans and
+  `verify-<unit>-report.md`, the phase report that quotes it (`phase-report-<unit>.md`, `phase-report-<unit>-p<N>.md`), the merge log
+  (`merges-<unit>.jsonl`; without a home, a public scope folder gets only its own repo's merges) and the
+  feature-map handoff (§8.3). The review log (§6), test plans and
   `closeout-prep.md` stay in the scope folder.
 - **No evidence text in a public file.** A reason, finding, gap, lever, `lever_id` or command output
   read from the home is never copied into the scope folder, the public `TO-DO.md`, an index row, a

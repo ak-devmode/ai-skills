@@ -101,6 +101,7 @@ Exit:   0 eligible (check) / merged and event written (merge) · 1 refused / not
         2 usage · 4 merged, event not written
 """
 import argparse
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -111,6 +112,9 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import verify_lib as vl  # noqa: E402
+
 PACKET = os.path.join(HERE, "packet.py")
 VERDICT_GATE = os.path.join(HERE, "verdict-gate.py")
 REVIEW_PY = os.path.join(os.path.dirname(HERE), "review", "scripts", "review.py")
@@ -792,6 +796,32 @@ def supersede(repo, kind, head, label, pid):
               f"driver-merge: warning: {old} not marked stale ({first_err(err, src)})", file=sys.stdout if src == 0 else sys.stderr)
 
 
+def log_merge(scope, unit, rec):
+    """Append the merge to merges-<unit>.jsonl beside the scope's other evidence, for phase-report.py
+    (scope 10.5). It names a repo, so a scope folder that is not private gets only merges of its own
+    repo; another repo's needs the scope's declared home (contract §7.4). The merge already landed: a
+    failed or refused write is a warning, never a refusal of the merge. The line may be added by hand
+    only where this would have written it, so a refused place is never named for that."""
+    try:
+        path = vl.evidence_file(scope, f"merges-{unit}.jsonl")
+        top, own = vl.destination(path)
+        why = top and vl.not_private(top, own)
+        why = f"{path} is {why}, and the merge is another repo's" if why and own != rec["slug"].lower() else None
+    except (OSError, vl.ContractError) as e:
+        why = str(e)
+    if why:
+        print(f"driver-merge: MERGE-UNLOGGED {rec['slug']}#{rec['pr']} {rec['sha']} — merged, but not written: "
+              f"{why}\nDeclare or repair the scope's private evidence home (verify-contracts.md §7.4). Never "
+              "re-merge, and never add this merge to a public folder", file=sys.stderr)
+        return
+    try:
+        vl.append_verified(path, [rec])  # written, then read back (ARCHITECTURE §3.9)
+    except (OSError, vl.ContractError) as e:
+        print(f"driver-merge: MERGE-UNLOGGED {rec['slug']}#{rec['pr']} {rec['sha']} — merged, but {path} "
+              f"did not read back ({str(e).splitlines()[0]}); add this line to it by hand, never re-merge: "
+              f"{json.dumps(rec)}", file=sys.stderr)
+
+
 def post_event(repo, body):
     rc, out, err = sh([sys.executable, PACKET, "event", "--kind", "merged", "--body", body, "--driver"],
                       cwd=repo, timeout=60)
@@ -1070,6 +1100,9 @@ def main(argv):
             flags += [f"branch updated to {facts['updated'][:12]}"] if facts["updated"] else []
             print(f"MERGED {facts['label']} {sha}" + (f" · {gh_flag}" if gh_flag else ""))
             body = f"repo={facts['slug']} pr={a.pr} base={facts['base']} sha={sha}" + "".join(f" · {f}" for f in flags)
+            log_merge(a.scope, a.unit, {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                                        "slug": facts["slug"], "pr": a.pr, "base": facts["base"], "sha": sha,
+                                        "flags": flags})
             return EXIT_OK if post_event(a.repo, body) else EXIT_NO_EVENT
         failed = [("merge", why)]
         print(f"  [FAIL] merge: {why}")

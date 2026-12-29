@@ -1,6 +1,6 @@
 ---
 name: ready-to-clear
-version: 1.1.0
+version: 1.1.2
 description: |
   Independent clear-readiness validation. Spawns a FRESH subagent that checks disk
   truth (progress files, closeout-prep ledger, PLANS-INDEX) against git truth
@@ -43,7 +43,7 @@ open `NOT READY` verdict — surface the failure list to the user instead.
 ## 2. Invocation Contexts
 
 - **Standalone** — user asks "ready to clear?" at any point. Run Steps 3–6.
-- **From /plan** — at §11.8.4 (A/D/E gate handoff) and §11.8.5 (scope complete),
+- **From /plan** — at §11.8.4 (a stop at a gate) and §11.8.5 (scope complete),
   before the `/clear` suggestion is emitted.
 - **From /scope** — at Step 8.4.3, before telling the user to run `/clear`.
 - **After /closeout** — /closeout intentionally leaves an uncommitted working tree
@@ -224,8 +224,10 @@ belong in the progress file's decision log, and that is where to check for them.
 - PLANS-INDEX.md row status matches the claim (plan → Done; scope archival
   repointed paths per /scope Step 7.2).
 - Parent scope progress.md: Plans table row updated + scope-level Resume Context
-  repointed (/plan §11.5).
-- Closeout state is explicit: either /closeout ran (evidence: doc-drift edits,
+  repointed (/plan §6.8 step 7).
+- Only when the claim is that the scope, or a standalone plan, is complete — closeout is due
+  then and not at any other phase's end (/plan §11.6.2), so its absence there is no failure:
+  closeout state is explicit. Either /closeout ran (evidence: doc-drift edits,
   summary, archive) or the deferral is durable (TO-DO.md entry + Resume Context
   "Open blockers" line — /plan §11.6). A closeout that is neither run nor
   durably deferred = FAIL.

@@ -1,6 +1,6 @@
 ---
 name: scope
-version: 3.15.1
+version: 3.17.1
 effort: xhigh
 description: |
   Task scoping, skill router, and progress tracker. Reads current context (git diff,
@@ -58,14 +58,14 @@ There are exactly six gate types:
   later work.
 
 **Token/context size is NOT a gate.** Automatic context compaction means a single
-phase may span multiple sessions; a large phase gets intra-phase resume checkpoints
-inside its one plan file (see §5.9), it does not get split into more phases. Conversely,
+phase may span multiple sessions; a large phase may carry save points, added by hand
+inside its one plan file (`/markdown-style` §8.7.1); it does not get split into more phases. Conversely,
 several gate-free chunks of work belong in ONE phase even if that phase is large —
 do not mint a new phase just because you estimate the work won't fit one window.
 
 If a boundary isn't one of A–F, it is not a phase boundary — it's just a long phase.
-Every CHECKPOINT this skill emits records its gate type so /plan knows whether to
-pause-and-clear (A/D/E — you're stopping anyway) or roll straight through (B/C).
+Every phase-ending CHECKPOINT this skill emits records its gate type; /plan reads it to decide whether
+to stop or continue (`/plan` §6.5, §6.8 own that rule).
 
 ---
 
@@ -422,14 +422,14 @@ Based on all answers, decide the execution model. **Phasing is decided by gates
   step that wants its own rollback, no compliance checkpoint
 - The deliverables are coupled enough that one PR / one review makes sense
 - This holds even if the work is large — a big gate-free task is one atomic plan
-  that may span several sessions via compaction + intra-phase checkpoints, not
+  that may span several sessions via compaction + save points, not
   several phases
 
 **Phased** (one plan file per phase) if the work crosses **one or more gates**:
 - Count the gates A–F the work crosses; each gate is a phase boundary
 - Tightly-coupled, gate-free chunks between two gates collapse into a single phase
 - Tag each resulting boundary with its gate type — it flows into the CHECKPOINT
-  (§5.9) so /plan knows whether to pause-and-clear (A/D/E) or roll through (B/C)
+  (§5.9), which /plan reads to stop or continue (`/plan` §6.8 step 5)
 
 When phased, each phase becomes one plan file. Scope generates plan stubs that
 `/plan` can execute. See Step 5.9.
@@ -707,13 +707,15 @@ Write each from `templates/plan-stub.md.template`; conventions are `/markdown-st
 §8 and §8.9.
 
 **The Gate field is required on every phase-boundary CHECKPOINT.** `/plan` reads it to
-decide whether to suggest `/clear` (A/D/E — a natural pause) or roll through (B/C). The
-final phase uses the gate that best describes its exit.
+decide what follows (`/plan` §6.5, §6.8 — the one statement of that rule). A checkpoint
+ends a phase when a `## Phase` heading, or the end of the file, comes next; any other is a
+save point and carries no Gate. A wait on a person
+inside a phase is a `HUMAN` task; a one-way step is a phase boundary. The final phase uses the gate that best describes its exit.
 
 **A table-write phase carries the identity map.** If a phase creates, alters or re-owns
 a table, its CHECKPOINT Review field must name the Step 4.5 deviations landing in that
 phase — an unapproved deviation is not eligible to ship. Crossing an owner boundary
-makes it gate A (or E if irreversible), never a roll-through B/C.
+makes it gate A (or E if irreversible), never B/C.
 
 **A phase that absorbed a TO-DO item carries it as a task.** Step 0.9.4 named the phase for
 each folded item; write it into that stub's task list with a pointer back to its `TO-DO.md`
@@ -722,8 +724,7 @@ context. An item folded at scope time and absent from every stub is dropped work
 decision's clothes.
 
 **Sizing is a within-phase concern, never a phasing trigger.** Do not split a phase
-because you estimate it exceeds a context window; compaction plus intra-phase resume
-checkpoints handle that. Split one phase into two files only when the work is *both*
+because you estimate it exceeds a context window; compaction plus save points handle that. Split one phase into two files only when the work is *both*
 very large *and* detail-dense, and label the split "same gate, sequential sessions."
 
 Also add an index row for each plan stub, via the script (§5.8) — never the old
@@ -731,8 +732,13 @@ seven-column row, which is the leak §5.8 exists to stop. It lands in the same r
 ```bash
 ~/Projects/ai-skills/scripts/plans-index.py add "$PLANS_DIR/PLANS-INDEX.md" \
   --num "$N.$P" --status "📝 Draft ($(date +%F))" --folder "\`{N}-{slug}/\`" \
-  --desc "Phase {P} — {phase description}" --creator "$(git config user.name)"
+  --desc "Phase {P} — {Title}: {summary}" --creator "$(git config user.name)"
+~/Projects/ai-skills/scripts/phase-clock.py estimate "{scope-folder}/{N}.{P}-{slug}-PLAN.md"
 ```
+Keep that wording exactly, em dash and colon included: the plan map copies the title from it.
+`estimate` sets the phase's expected working time from recent phases (never guess one); run it
+once the stub's tasks are written, and again if they change. It is worked out again when the
+phase starts, then fixed.
 
 **Every phase carries its verification tasks** — the template's `Review` and `Verify`
 tasks, before the CHECKPOINT. A phase that produces commits keeps both ("if there is a
@@ -770,19 +776,13 @@ supply the phase list and the rows for the scope's own deliverables:
 - Later changes go through `finish-table.py add --rows F --change "…"`. It bumps the
   Revision and logs the change, and a revision bump invalidates earlier verdicts (§5.2).
 
-**5.10.1 Human checkpoint — the user approves the table.** The table is the one artifact
-the user reads instead of the code, so it is written for them. Present every row owned by
-a phase as one plain-English line — *"Done means <deliverable>; proven by <what runs, or
-what the judge reads>"* — grouped by phase, rung-2 `judge` rows flagged as the weaker
-kind. Then stop and ask, as its own message. On an explicit yes only:
-
-```bash
-~/Projects/ai-skills/scripts/finish-table.py approve --scope "$PLANS_DIR/$N-{slug}" --by "<name>"
-```
-
-Never approve on the user's behalf, and never read "continue" as a yes to rows they have
-not seen. Edits they ask for go through `add`, then the plain-English list again. The
-gate blocks every unit until the current revision is approved (`verify-contracts.md` §3.1.1).
+**5.10.1 No approval question.** The table is approved by standing policy as `init` and
+`add` write it (`verify-contracts.md` §3.1.1, Alex 2026-10-29, scope 10.5) — never ask the
+user to approve rows. Write each row so it reads in plain English — *"Done means
+<deliverable>; proven by <what runs, or what the judge reads>"* — because the user reads
+them later, in the phase report `/plan` prints at the end of each phase, and amends a row
+there (through `add --replace`). The `/verify` judge flags rows too weak for their
+deliverable.
 
 **5.10.2 Publish the stubs and the table** the same way as 5.8, naming the scope folder (plus, in `local` mode, `PLANS-INDEX.md` and `archive/INDEX.md`
 — the stub rows re-rendered them):

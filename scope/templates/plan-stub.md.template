@@ -38,7 +38,7 @@
 ### Task {P}.V: Verify
 - **Type**: AI
 - **Action**: `/verify {N}.{P}` — runs the rows this phase owns in `finish-conditions.md`;
-  mark Done only through `plans-index.py status` (/plan §6.8)
+  after the checkpoint's Gate, mark Done only through `plans-index.py status` (/plan §6.8)
 - **Acceptance**: gate verdict recorded in `artifacts/verify-{N}.{P}-report.md`
 
 ---

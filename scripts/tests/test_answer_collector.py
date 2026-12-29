@@ -1,0 +1,234 @@
+"""Tests for scripts/answer-collector.py (scope 13.2, Task 2.2): the agent is told, once, and only the right one.
+
+Approach: rounds of the collector in this process, on the throwaway machine of test_card.py: fake terminals, fake store. `later`
+moves its clock. What was typed to an agent is `got` of its terminal.
+"""
+import contextlib
+import io
+import os
+import plistlib
+import time
+import unittest
+from unittest import mock
+
+from _helpers import REPO, load
+from test_card import AT, CARD, DRIVER, LANE, CardBase
+
+COLLECTOR = load("answer-collector.py")
+PROMPT = "Do you want to proceed?\n\u276f 1. Yes\n  2. No\n"
+
+
+class Collect(CardBase):
+    def setUp(self):
+        super().setUp()
+        self.due, self.later = {}, 0
+
+    def round(self, later=0):
+        """One round, `later` seconds after the last one."""
+        self.later += later
+        at, out = time.time() + self.later, io.StringIO()
+        env = {k: v for k, v in self.env.items() if not k.startswith(("HERDR_", "HC_"))}       # started at login, in no terminal
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(COLLECTOR.time, "time", lambda: at), contextlib.redirect_stdout(out):
+            self.up = COLLECTOR.round_(self.due)
+        return out.getvalue()
+
+    def got(self, terminal=DRIVER):
+        return self.now(terminal)["got"]
+
+    def answered(self, **more):
+        self.owned()
+        cid = self.raised(**more)
+        self.store.alex(cid, words="SECRET words; rm -rf /")
+        return cid
+
+    def line(self, cid):
+        return f"card {cid} was answered"
+
+    def results(self):
+        return [b["result"] for b in self.posts("/delivery")]
+
+
+class Told(Collect):
+    def test_one_line_and_nothing_of_the_answer(self):
+        cid = self.answered()
+        self.round()
+        self.assertEqual(self.got(), [self.line(cid)])
+        self.assertEqual((self.got(LANE), self.results()), ([], ["told"]))
+
+    def test_again_after_two_minutes_then_every_ten_until_read(self):
+        cid = self.answered()
+        for later, times in ((0, 1), (5, 1), (110, 1), (10, 2), (300, 2), (290, 2), (15, 3), (605, 4)):
+            self.round(later)
+            self.assertEqual(self.got(), [self.line(cid)] * times)
+        self.card("read", cid)
+        self.round(1000)
+        self.assertEqual(len(self.got()), 4)
+
+    def test_an_open_card_is_not_told(self):
+        self.owned()
+        self.raised()
+        self.round()
+        self.assertEqual(self.got(), [])
+
+    def test_two_answers_at_once(self):
+        ids = [self.answered(), self.raised()]
+        self.store.alex(ids[1], option="1")
+        self.round()
+        self.assertEqual(sorted(self.got()), sorted(map(self.line, ids)))
+        for cid in ids:
+            self.card("read", cid)
+            self.card("decide", cid, "Done")
+        self.assertEqual([self.stands(c) for c in ids], ["decided"] * 2)
+
+    def test_the_mac_was_asleep(self):
+        cid = self.answered()
+        self.store.down = True                          # its network is not back yet
+        self.round(8 * 3600)
+        self.assertIs(self.up, False)
+        self.store.down = False
+        self.round(5)
+        self.assertEqual(self.got(), [self.line(cid)])
+
+    def test_raised_while_the_queue_was_down(self):
+        self.owned()
+        self.store.down = True
+        self.card("raise", self.file())
+        self.round()
+        self.assertEqual(len(self.box()), 1)
+        self.store.down = False
+        self.round(5)
+        self.assertEqual((len(self.store.cards), self.box()), (1, []))
+        cid = list(self.store.cards)[0]
+        self.store.alex(cid, option="1")
+        self.round(5)
+        self.assertEqual(self.got(), [self.line(cid)])
+
+    def test_a_card_outside_a_scope_goes_to_who_asked(self):
+        cid = self.raised(at=LANE, scope="app/0", phase=None)
+        self.store.alex(cid, option="1")
+        self.round()
+        self.assertEqual((self.got(), self.got(LANE)), ([], [self.line(cid)]))
+
+    def test_words_fetched_while_nobody_looked_are_told_again(self):
+        """The reply to the agent's own `read` was lost and the collector sent it again: the store calls it read, the agent has not seen it."""
+        cid = self.answered()
+        self.store.down = True
+        self.card("read", cid, "--scope", self.SCOPE, rc=1)
+        self.store.down = False
+        self.round()
+        self.round(60)
+        self.assertEqual(self.got(), [self.line(cid)])
+        self.assertIn("SECRET words", self.card("read", cid))
+        self.round(1000)
+        self.assertEqual(len(self.got()), 1)
+
+
+class NotTold(Collect):
+    """Nothing is typed into what is not the right agent at its input line, and the card says why, once per reason."""
+
+    def blocked(self, cid, why, terminal=DRIVER):
+        self.round()
+        self.round(60)
+        self.round(60)
+        self.assertEqual((self.got(terminal), self.results()), ([], ["blocked"]))
+        self.assertRegex(self.store.cards[cid]["delivery"]["why"], why)
+
+    def test_at_a_permission_prompt(self):
+        cid = self.answered()
+        self.put(DRIVER, screen=PROMPT)
+        self.blocked(cid, "not at its input line")
+        self.put(DRIVER, screen="\u276f ")
+        self.round(60)
+        self.assertEqual((self.got(), self.results()), ([self.line(cid)], ["blocked", "told"]))
+
+    def test_the_agent_is_gone(self):
+        cid = self.answered()
+        self.put(DRIVER, agent=None, status=None, prog="")
+        self.blocked(cid, "no agent runs there")
+
+    def test_the_terminal_is_a_lane_now(self):
+        cid = self.answered()
+        with self.as_(DRIVER):
+            CARD.load("dispatch-log").op_lane(DRIVER, "t", "9-x", "dispatched")
+        self.blocked(cid, ".")
+
+    def test_the_terminal_drives_another_scope_now(self):
+        cid = self.answered()
+        with self.as_(DRIVER, "another"):
+            CARD.register("app/8")
+        self.blocked(cid, "no driver of app/9")
+
+    def test_nobody_drives_the_scope(self):
+        cid = self.raised()
+        self.store.alex(cid, option="1")
+        self.round()
+        self.assertEqual((self.got(), self.results()), ([], []))
+        self.owned(at=LANE)
+        self.round(5)
+        self.assertEqual((self.got(), self.got(LANE)), ([], [self.line(cid)]))
+
+    def test_an_odd_card_does_not_keep_the_others(self):
+        ids = [self.answered(), self.raised()]
+        self.store.alex(ids[1], option="1")
+        real = COLLECTOR.tell
+
+        def odd(view):
+            if view["id"] == ids[1]:
+                raise KeyError("x")
+            return real(view)
+        with mock.patch.object(COLLECTOR, "tell", odd):
+            self.round()
+        self.assertEqual((self.got(), sorted(self.results())), ([self.line(ids[0])], ["blocked", "told"]))
+
+
+class ANewDriver(Collect):
+    def test_the_old_one_gets_nothing_more(self):
+        cid = self.answered()
+        self.owned(at=LANE)
+        self.round()
+        self.assertEqual((self.got(), self.got(LANE)), ([], [self.line(cid)]))
+
+    def test_told_again_when_the_old_one_had_read_it(self):
+        cid = self.answered()
+        self.round()
+        self.card("read", cid)
+        self.owned(at=LANE)
+        self.round(5)
+        self.assertEqual((len(self.got()), self.got(LANE)), (1, [self.line(cid)]))
+        self.assertIn(f"ALREADY READ by {AT[DRIVER]}", self.card("read", cid, at=LANE))
+
+    def test_restarted_in_the_same_terminal(self):
+        cid = self.answered()
+        self.round()
+        self.owned(session="after-clear")
+        self.round(5)
+        self.assertEqual(self.got(), [self.line(cid)] * 2)
+        self.assertIn("SECRET words", self.card("read", cid, session="after-clear"))
+
+    def test_another_machine_is_not_this_ones_business(self):
+        cid = self.answered()
+        self.store.scope(self.SCOPE)["owner"] = self.store.cards[cid]["owner"] = f"other-box/{DRIVER}"
+        self.round()
+        self.assertEqual((self.got(), self.results()), ([], []))
+
+
+class TheLoop(Collect):
+    def test_once_and_a_failure(self):
+        with mock.patch.object(COLLECTOR, "round_", side_effect=RuntimeError("x")), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(COLLECTOR.main(["--once"]), 0)
+            self.assertEqual(COLLECTOR.main(["--what"]), 2)
+        self.assertIn("RuntimeError: x", err.getvalue())
+
+    def test_the_login_items_start_it(self):
+        with open(os.path.join(REPO, "scripts/login/answer-collector.plist"), "rb") as f:
+            mac = plistlib.load(f)
+        with open(os.path.join(REPO, "scripts/login/answer-collector.service")) as f:
+            linux = f.read()
+        self.assertTrue(mac["KeepAlive"] and mac["RunAtLoad"])
+        self.assertIn("Restart=always", linux)
+        for text in (" ".join(mac["ProgramArguments"]), linux):
+            self.assertIn("Projects/ai-skills/scripts/answer-collector.py", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

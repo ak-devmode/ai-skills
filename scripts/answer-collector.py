@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""answer-collector.py: tells this machine's agents that Alex answered, and sends what they could not (scope 13.2, Task 2.2).
+
+Approach: started at login (scripts/login/), it loops every 5 seconds over three things:
+  1. the outbox, by the same function card.py uses;
+  2. the answered, unread cards whose owner is a terminal of this machine, and those whose words a
+     `read` fetched while nobody was looking (unshown/);
+  3. for each, one line typed to that terminal: `card <id> was answered`. Never the question or the
+     answer: the agent gets the words from `card.py read`.
+Before typing it makes sure whose terminal it is (dispatch log) and that the agent is at its input
+line (herdr-ui.py). If not, nothing is typed and the card shows why. The line is said again after 2
+minutes, then every 10. What was said when is kept in memory: a restart says it once more, which does no harm.
+
+Usage: answer-collector.py [--once]        --once: one round, then exit
+Exit:  only by a signal; a round that fails is printed and the next one tries again
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import card  # noqa: E402
+
+EVERY, FIRST, THEN, LOOK = 5, 120, 600, 30        # seconds: a round, the second telling, later ones, and a look at a blocked one
+
+
+def not_its_driver(view, term):
+    """'' when this terminal belongs to the driver of the card's scope, else why not."""
+    if card.number(view["scope"]) == "0":
+        return "" if view["asked_by"] == view["owner"] else "this terminal did not ask it"
+    why = card.load("packet").lane_refusal(term)
+    if why:
+        return why
+    log, own = card.load("dispatch-log"), []
+    try:
+        for rec in log.records(term, os.path.expanduser(log.LOG), log.this_host()):
+            own = own + [rec] if rec.get("kind") == "driver" else []
+    except (OSError, ValueError) as exc:
+        return f"the dispatch log cannot be read ({exc})"
+    drives = any(card.scope_number(r.get("scope")) == card.number(view["scope"]) and r.get("session") == own[-1].get("session") for r in own)
+    return "" if drives else f"no driver of {view['scope']} is known in terminal {term}"
+
+
+def tell(view):
+    """Type the line. '' or why not."""
+    term = view["owner"].split("/", 1)[1]
+    why = not_its_driver(view, term)
+    if not why:
+        ui = card.load("herdr-ui")
+        try:
+            ui.for_address(term).nudge(term, f"card {view['id']} was answered")
+        except ui.Stop as exc:
+            why = str(exc)
+    return " ".join(why.split())[:200]
+
+
+def unshown(machine):
+    """Cards whose `read` went out but whose words no agent has seen yet."""
+    out = []
+    for path, i in card.files("unshown"):
+        if time.time() - i["at"] < LOOK:
+            continue                              # card.py is about to print them
+        status, view = card.call("GET", f"/api/cards/{i['card']}")
+        if status == 200 and view["state"] == "answered" and view["turn"] == i["body"]["turn"]:
+            out.append(view)
+        elif status == 200:
+            card.drop(path)                       # settled, or another driver's now
+    return [v for v in out if (v["owner"] or "").startswith(machine + "/")]
+
+
+def round_(due):
+    """One round. `due`: {(card, turn): [next time, times told, why it was last blocked]}. False when the queue does not answer."""
+    card.deliver()
+    machine, now = card.load("herdr-ui").this_machine(), time.time()
+    got = card.get("/api/cards", machine=machine, unread=1)
+    if got is None:
+        return False
+    waiting = {(v["id"], v["turn"]): v for v in [*got["cards"], *unshown(machine)]}
+    for key in set(due) - set(waiting):
+        del due[key]
+    for key, view in waiting.items():
+        seen = due.setdefault(key, [0, 0, (view["delivery"] or {}).get("why")])
+        if now < seen[0]:
+            continue
+        try:
+            why = tell(view)
+        except Exception as exc:                  # one odd card must not keep the others from being told
+            why = f"the collector failed: {type(exc).__name__}: {exc}"[:200].replace("\n", " ")
+        if why:
+            seen[0] = now + LOOK
+        else:
+            seen[1] += 1
+            seen[0] = now + (FIRST if seen[1] == 1 else THEN)
+        if why and why == seen[2]:
+            continue                              # said already
+        seen[2] = why or None
+        print(f"{card.utc()} {view['id']} {view['owner']}: {why or 'told'}", flush=True)
+        body = {"id": card.new_id("ev-"), "by": view["owner"], "turn": view["turn"], "result": "blocked" if why else "told", **({"why": why} if why else {})}
+        card.deliver(card.item(f"/api/cards/{view['id']}/delivery", body, view["scope"], view["id"], view["owner"]))
+    return True
+
+
+def main(argv):
+    if argv not in ([], ["--once"]):
+        print(__doc__, file=sys.stderr)
+        return 2
+    due, up = {}, None
+    while True:
+        try:
+            now_up = round_(due)
+            if now_up != up:
+                print(f"{card.utc()} the queue {'answers' if now_up else 'does not answer'}", flush=True)
+            up = now_up
+        except Exception as exc:
+            print(f"{card.utc()} {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        if argv:
+            return 0
+        time.sleep(EVERY)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

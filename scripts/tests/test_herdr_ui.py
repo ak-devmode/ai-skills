@@ -75,6 +75,7 @@ def claude(t):
     t.update(agent="claude", status="idle", prog="claude")
     t["screen"] += "\n\u276f \n"
 def launch(t, argv):
+    if argv[0] == "env": argv = [x for x in argv[1:] if "=" not in x]
     if argv[0] == "claude": claude(t)
     elif argv[0] in ("true", "nosuch"): ended(t, {"true": 0, "nosuch": 127}[argv[0]])
     else: t["prog"] = " ".join(argv)
@@ -700,6 +701,23 @@ class Grid(Base):
                 self.assertEqual(len(self.now()["t"]), 2 if "immortal" in state else 1)
         env = self.cockpit()
         self.assertEqual(self.now(self.lane(env, "l0", argv=["true"]))["state"], "finished", "one that has already ended did start")
+
+    def began(self, *looks):
+        """What began() makes of these looks at the terminal, the last one repeated."""
+        looks = list(looks)
+
+        def get(ui, lane):
+            g = looks.pop(0) if len(looks) > 1 else looks[0]
+            if isinstance(g, Exception):
+                raise g
+            return g
+        with unittest.mock.patch.object(UI.App, "get", get):
+            return UI.App(None).began("t9")
+
+    def test_env_in_front_is_not_yet_the_command(self):
+        env = {"state": "live", "foreground": {"pid": 7, "name": "env", "argv": ["env", "nosuch"]}}
+        self.assertIn("127", self.began(env, {"state": "finished", "exit_code": 127}))
+        self.assertEqual(self.began(env, {"state": "live", "foreground": {"pid": 7, "name": "sleep", "argv": ["sleep", "9"]}}), "")
 
     def test_a_lane_that_ended_can_still_be_read_and_closed(self):
         env = self.cockpit()

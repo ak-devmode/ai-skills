@@ -792,7 +792,7 @@ class App(Ui):
             if g["state"] != "live":
                 code = g.get("exit_code")
                 return "" if type(code) is int and code not in (126, 127) else f"it ended with exit code {code}"
-            if f.get("argv") and self.GATE not in f["argv"] and f.get("name") != "stty":
+            if f.get("argv") and self.GATE not in f["argv"] and f.get("name") not in ("stty", "env"):       # env only makes way for the command
                 return ""
             time.sleep(0.2)
         return why

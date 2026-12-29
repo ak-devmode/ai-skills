@@ -37,7 +37,7 @@ Output: run prints one line per step: `<env> <repo> #<pr> <step> ok|fail|n/a` (s
   `<env> <repo> wait <run>` once when a level's lock is held by that run, then `DONE <run>` or
   `STOP <run>: <reason> — then: ship.py resume <run>` (a changed intent names a new `run` instead).
 Exit:   0 done / plan ok · 1 STOP · 2 usage
-State:  $SHIP_HOME (default ~/.cache/ship): runs/<run>/{run.json,journal.jsonl,prod-token}, wt/<run>/<repo>.
+State:  $SHIP_HOME (default ~/.cache/ship): runs/<run>/{run.json,journal.jsonl (holds the prod yes)}, wt/<run>/<repo>.
 """
 import argparse
 import contextlib
@@ -345,12 +345,14 @@ class Engine:
                                                 os.path.join(home(), "wt", self.run_id, r), check=False)
             self.journal(event="done")
             self.out(f"DONE {self.run_id}")
+            notify(f"ship DONE {self.run_id}", " ".join(os.path.basename(x) for x in self.spec["scopes"]))
             return 0
         except Stop as e:
             self.release()  # before the line prints: a STOP on screen means the repos are free
             why = str(e) + self.unreleased()
             self.journal(event="stop", reason=why)
             self.out(f"STOP {self.run_id}: {why} — then: {self.next_step(e)}")
+            notify(f"ship STOP {self.run_id}", why)
             return 1
         except BaseException as e:  # a bug, Ctrl-C or a signal: free the repos, then let it out
             self.release()
@@ -706,8 +708,10 @@ class Engine:
         if g.tip(f"origin/{lv}") and not g.ok("merge-base", "--is-ancestor", f"origin/{lv}", pr["headRefOid"]):
             self.check_locks()
             self.gh.update_branch(rc["slug"], n)
-            self.emit(lv, repo, n, "update", "ok", ref=g.tip(f"origin/{lv}"))
-            return self.wait(("update", lv, repo, n), f"{repo} #{n} catching up with {lv}")  # 11.1-r1-17
+            tip = g.tip(f"origin/{lv}")
+            self.emit(lv, repo, n, "update", "ok", ref=tip)
+            # keyed by the tip: a later update (a resume, a moved level) gets its own clock, not the first one's
+            return self.wait(("update", lv, repo, n, tip), f"{repo} #{n} catching up with {lv}")  # 11.1-r1-17
         judged = pr["headRefOid"]
         need = gating(self.cfg, repo, lv)
         if need is None:
@@ -730,7 +734,7 @@ class Engine:
             self.check_locks()
             self.gh.update_branch(rc["slug"], n)
             self.emit(lv, repo, n, "update", "ok", ref=pr["headRefOid"])
-            return self.wait(("update", lv, repo, n), f"{repo} #{n} catching up with {lv}")
+            return self.wait(("update", lv, repo, n, pr["headRefOid"]), f"{repo} #{n} catching up with {lv}")
         if pr.get("mergeStateStatus") == "UNKNOWN":  # GitHub still computing (11.1-r1-16)
             return self.wait(("mergeable", lv, repo, n), f"{repo} #{n} mergeability")
         if pr.get("mergeStateStatus") not in MERGE_OK:  # no --admin, ever (D64): GitHub enforces checks
@@ -799,13 +803,29 @@ class Engine:
             self.emit(lv, repo, n, "approve", "ok", ref=head)
         return self.wait(("approve", lv, repo, n, head), f"{repo} #{n} review approval")
 
-    def prod_gate(self):
-        """D42: Alex's `yes` on this process's TTY for exactly the plan's intent, asked once per
-        process."""
-        cur = make_intent_hash(self.cfg, self.gh, self.spec["scopes"], self.git, self.spec)
+    def confirmed(self, cur):
+        """A `yes` already given for exactly this intent: in this process, or journaled by an
+        earlier `run`/`resume` of the run. Alex, 2026-12-29: ask once, up front, and keep it, so a
+        resume never waits on him again. This reverses 11.1-r1-28's in-process-only rule: a
+        same-user process could forge the journal line, and the agent rule is never to write it."""
+        if getattr(self, "_prod_yes", None) == cur:
+            return True
+        if not os.path.exists(self.jpath):
+            return False
+        for ln in open(self.jpath):
+            e = json.loads(ln)
+            if e.get("event") == "prod-confirm" and e.get("hash") == cur:
+                self._prod_yes = cur  # the merge's own re-check (intent_still) reads it
+                return True
+        return False
+
+    def prod_gate(self, cur=None):
+        """D42: Alex's `yes` on the TTY for exactly the plan's intent, asked once per run. `cur` is
+        the hash the CLI just planned (the up-front ask); otherwise it is re-observed here."""
+        cur = cur or make_intent_hash(self.cfg, self.gh, self.spec["scopes"], self.git, self.spec)
         if cur != self.spec["hash"]:
             raise IntentChanged("plan", " — prod merge refused")
-        if getattr(self, "_prod_yes", None) == cur:  # in-process only: no file can stand in (11.1-r1-28)
+        if self.confirmed(cur):
             return
         summary = ", ".join(f"{r} {sorted(p)}" for r, p in sorted(self.plan["intent"]["prs"].items()))
         then = (self.cfg["after"].get(self.cfg["ladder"][-1]) or {}).get("script")
@@ -1850,6 +1870,19 @@ def exit_on_signals():
         signal.signal(s, leave)
 
 
+def notify(title, body):
+    """A macOS notification for a run's DONE or STOP (Alex, 2026-12-29: a STOP sat unseen
+    overnight). Best effort: off macOS, without osascript, or under SHIP_NOTIFY=0 it does nothing,
+    and it never raises."""
+    if os.environ.get("SHIP_NOTIFY", "1") == "0" or sys.platform != "darwin" or not shutil.which("osascript"):
+        return
+    script = f'display notification {json.dumps(sl.clip(body, 200))} with title {json.dumps(title)} sound name "Glass"'
+    try:
+        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def stay_awake(out=say):
     """Keep a Mac from idle-sleeping while a run or resume drives (2026-12-23: scope 179's
     backmerge merged on GitHub at 21:48, but the MBA idle-slept on battery and the engine's gh
@@ -1963,7 +1996,15 @@ def main(argv=None, gh=None, host=None, ask=None, out=say):
                 json.dump(spec, fh, indent=1)
             out(f"run {spec['run']}")
         stay_awake(out)
-        return Engine(cfg, spec, gh, host, ask=ask, out=out).run()
+        eng = Engine(cfg, spec, gh, host, ask=ask, out=out)
+        if a.cmd == "run" and spec["to"] == cfg["ladder"][-1]:
+            eng.plan = plan  # Alex 2026-12-29: the yes comes first, before preflight and the develop merges
+            try:
+                eng.prod_gate(spec["hash"])
+            except Stop as e:
+                eng.journal(event="stop", reason=str(e))
+                raise
+        return eng.run()
     except Stop as e:
         out(f"STOP: {e}")
         return 1

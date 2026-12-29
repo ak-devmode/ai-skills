@@ -34,7 +34,12 @@ st["calls"].append([me] + a)
 T, S, HOST = st["t"], st["s"], "ak-mba2025"
 out, rc = {}, 0
 def save():
+    if st.get("lag"): st.setdefault("past", []).append([time.time(), json.loads(json.dumps(st["s"]))])
     with open(path, "w") as f: json.dump(st, f)
+def seen():
+    """The spaces as the layout shows them: as they were `lag` seconds ago."""
+    old = [s for at, s in st.get("past", []) if at <= time.time() - st.get("lag", 0)]
+    return S if not st.get("lag") else old[-1] if old else st["past"][0][1]
 def done():
     save()
     fcntl.flock(turn, fcntl.LOCK_UN)
@@ -211,7 +216,7 @@ elif me == "hc":
     elif a[0] == "connect":
         json.loads(sys.stdin.readline())
         out = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"value": {"spaces": [{"id": s, "tabs": [
-            {"id": k, "name": t["name"], "root": t["root"]} for k, t in v["tabs"].items() if t.get("root")]} for s, v in S.items()]}}}) + "\n"
+            {"id": k, "name": t["name"], "root": t["root"]} for k, t in v["tabs"].items() if t.get("root")]} for s, v in seen().items()]}}}) + "\n"
     elif a[0] == "machine": out = {"machines": st["machines"]}
     elif a[0] == "run":
         far = opt("--on") + "/" if "--on" in a else ""
@@ -250,6 +255,8 @@ elif me == "hc":
             save()
             fcntl.flock(turn, fcntl.LOCK_UN)
             time.sleep(st["linger"])                # having typed, it stays to see whether a turn starts
+            fcntl.flock(turn, fcntl.LOCK_EX)
+            st = json.load(open(path))
             out = {"started": None if word is None else word == "working", "status": word, "turn": 0}
         elif a[0] == "get": out = dict(row(t), status=status(x), **({} if st["mute"] else {"labels": x["labels"], "parent": x.get("parent")}), pid=1, exit_code=x.get("exit_code"),
                                           foreground=front(x if time.time() > st["behind"] else {"prog": ""}))   # what is in front shows late
@@ -742,6 +749,24 @@ class Grid(Base):
         before = self.tree("13 lanes")
         self.ui(env, "close", far, "--force")
         self.assertEqual(self.tree("13 lanes"), before)
+
+    def test_a_layout_that_shows_late_is_waited_for(self):
+        """The app answers a command before its layout shows what it did (seen live, 2026-12-29)."""
+        env = self.cockpit(lag=0.3)
+        lanes = [self.lane(env, f"l{i}").strip() for i in range(3)]
+        self.assertEqual(self.tabs(), {"1": ["t1"], "13 lanes": lanes + [None] * 3})
+        self.ui(env, "close", lanes[1], "--force")
+        lanes[1] = self.lane(env, "again").strip()
+        self.assertEqual(self.tabs(), {"1": ["t1"], "13 lanes": lanes + [None] * 3})
+        self.hc(env, "kill", lanes.pop(0))
+        time.sleep(0.4)
+        lanes.append(self.lane(env, "more").strip())
+        self.assertEqual(self.tabs(), {"1": ["t1"], "13 lanes": lanes + [None] * 3})
+        self.assertEqual(self.shape("13 lanes"), self.EVEN)
+        for t in lanes:
+            self.ui(env, "close", t, "--force")
+        self.assertEqual(self.ui(env, "close-tabs", "--scope", "13").split(), ["closed", "13", "lanes"])
+        self.assertEqual(self.tabs(), {"1": ["t1"]})
 
     def test_two_starts_at_once_take_two_places(self):
         """Two processes, one place left: each gets a place, its own command and its own record."""

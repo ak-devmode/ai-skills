@@ -287,12 +287,12 @@ def working(host, machine, claims):
     def tui():
         h = Herdr(machine)
         return busy_count(h, h.tabs(), h.panes(), claims)
-    for name, count in (("herdr", tui), ("hc", lambda: ui.App(machine, run=sh).busy({k.partition(":")[2] for k in claims if k.startswith(host + ":")}))):
+    for one, count in ((ui.Tui, tui), (ui.App, lambda: ui.App(machine, run=sh).busy({k.partition(":")[2] for k in claims if k.startswith(host + ":")}))):
         try:
             n += count()
         except (Refused, ui.Stop, KeyError, TypeError) as exc:
-            if not ui.missing(name, str(exc)) and '"server_not_running"' not in str(exc):
-                unknown.append(f"{name}: {exc}")
+            if not ui.missing(one.PROGRAM, str(exc)) and '"server_not_running"' not in str(exc):
+                unknown.append(f"{one.PROGRAM}: {exc}")
     return n, "; ".join(unknown)
 
 

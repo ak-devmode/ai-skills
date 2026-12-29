@@ -64,7 +64,7 @@ from snapshot_lib import Host, Stop  # noqa: E402
 TERMINAL = re.compile(r"(?:([\w.-]+)/)?(t[0-9a-z]{1,8})")
 LANE_LABEL = "lane"      # on every terminal of the app made for a lane; packet.lane_refusal looks for it
 PLACES = 6               # a lanes tab is three columns of two
-SHOW_WAIT = 10           # seconds the app gets to show a new terminal in its tab
+SHOW_WAIT = 10           # seconds the app gets to show in its layout what was done; it answers a command before that
 LAUNCH_WAIT = 10         # seconds a command gets to take the place of its gate
 LANE_TAG = re.compile(r"\s*\[lane ([^/\]\[\n]+)/([^/\]\[\n]+)/([^/\]\[\n]+) [A-Za-z0-9_-]{8,64}\]")
 
@@ -332,7 +332,7 @@ class Ui:
 
 
 class Tui(Ui):
-    kind = "tui"
+    kind, PROGRAM = "tui", "herdr"
 
     def __init__(self, machine=None, run=None):
         super().__init__(machine, run)
@@ -572,7 +572,7 @@ def full(t):
 
 
 class App(Ui):
-    kind = "app"
+    kind, PROGRAM = "app", "hc"
     # Holds a new lane's command until it is claimed: it waits for one word, and runs nothing when it reads another. A command
     # that is not known yet comes behind the word. -icanon: a terminal cuts a longer line at 1024 characters without it.
     GATE = 'stty -echo -icanon; IFS= read -r go; stty echo icanon; case "$go" in "$0") exec "$@";; "$0 "*) eval "exec ${go#* }";; *) exit 126;; esac'
@@ -858,10 +858,12 @@ class App(Ui):
             except Stop as exc:
                 try:
                     if spare:
-                        self.do("pane.close", "--pane", spare)
+                        self.do("pane.close", "--pane", spare[0])
                 except Stop as left:
-                    raise Stop(f"{exc}. An empty place too many, {spare}, is left beside it: {left}")
+                    raise Stop(f"{exc}. An empty place too many, {spare[0]}, is left beside it: {left}")
                 raise
+            with contextlib.suppress(Stop):
+                spare and spare[1]()
 
     @staticmethod
     def end(lane, live=True, between=lambda: None):
@@ -1045,11 +1047,21 @@ class App(Ui):
             raise Stop(f"the Herdr app did not say how its tabs are divided ({exc!r}): {(err or out).strip()[:200]}")
         return found
 
-    def checked(self, ws, mine, tab):
-        """The tab's Grid, or raise unless it is an even one."""
-        g = next((g for g in self.grids(ws, mine) if g.tab == self.own(tab)), None)
-        if not g or not g.even:
-            raise Stop("it is not three even columns of two places")
+    def settled(self, ws, mine, tab, fits):
+        """The tab's Grid, None when it is gone, once `fits` is true of it, else as it is after SHOW_WAIT."""
+        end = time.time() + SHOW_WAIT
+        while True:
+            g = next((g for g in self.grids(ws, mine) if g.tab == self.own(tab)), None)
+            if fits(g) or time.time() >= end:
+                return g
+            time.sleep(0.1)
+
+    def checked(self, ws, mine, tab, there=lambda g: True):
+        """The tab's Grid once it is an even one with everything `there`, or raise."""
+        fits = lambda g: bool(g and g.even and there(g))
+        g = self.settled(ws, mine, tab, fits)
+        if not fits(g):
+            raise Stop("it did not get to its place in the lanes tab" if g and g.even else "it is not three even columns of two places")
         return g
 
     def take(self, ws, mine):
@@ -1059,7 +1071,9 @@ class App(Ui):
             if len(g.lanes) >= PLACES:
                 continue
             try:
-                g = self.checked(ws, mine, g.tab) if g.whole else self.repair(ws, mine, g)
+                if g.whole and not g.even:
+                    raise Stop("its places are not even, as after a resize by hand")
+                g = g if g.whole else self.repair(ws, mine, g)
                 return g.tab, g.empty[0], [p for p, _ in g.panes].index(g.empty[0])
             except Stop as exc:
                 print(f"herdr-ui: warning: tab '{g.name}' ({g.tab}) is left alone: {exc}. It holds {self.holds(ws, mine, g.tab)}", file=sys.stderr)
@@ -1108,33 +1122,31 @@ class App(Ui):
             self.do("pane.swap", "--pane", pane, "--target", place)
         for pane in g.empty + new[:len(g.lanes)]:
             self.do("pane.close", "--pane", pane)
-        return self.checked(ws, mine, g.tab)
+        return self.checked(ws, mine, g.tab, lambda now: now.lanes == g.lanes)
 
     def put(self, ws, mine, spot, lane, name):
         """Move a new lane, which the app shows somewhere in the tab, to its empty place, and see that it is there."""
         tab, place, nth = spot
-        end, pane = time.time() + SHOW_WAIT, None
-        while not pane:
-            pane = next((p for g in self.grids(ws, mine) if g.tab == tab for p, term in g.panes if term == self.own(lane)), None)
-            if not pane and time.time() >= end:
-                raise Stop("the Herdr app did not show it in the lanes tab")
-            time.sleep(0 if pane else 0.2)
+        shown = lambda g: next((p for p, term in g.panes if term == self.own(lane)), None) if g else None
+        pane = shown(self.settled(ws, mine, tab, shown))
+        if not pane:
+            raise Stop("the Herdr app did not show it in the lanes tab")
         self.do("pane.swap", "--pane", pane, "--target", place)
         self.do("pane.close", "--pane", place)
-        if self.checked(ws, mine, tab).panes[nth] != (pane, self.own(lane)):
-            raise Stop("it did not get to its place in the lanes tab")
+        self.checked(ws, mine, tab, lambda g: g.panes[nth] == (pane, self.own(lane)))
         try:
             self.do("pane.rename", "--pane", pane, "--name", name)
         except Stop as exc:
             print(f"herdr-ui: warning: {lane} keeps running without its title: {exc}", file=sys.stderr)
 
     def spare(self, lane, g):
-        """An empty place beside a lane that is about to end, whose room it gets: None when the lane is in no whole grid."""
+        """An empty place beside a lane that is about to end, whose room it gets, and how to wait until it has it. None when the
+        lane is in no whole grid."""
         up = g.get("labels") or {}
         if g["state"] == "live" and up.get("driver") and up.get("scope"):
             mine = {k: up[k] for k in ("driver", "scope")}
-            for pane in (p for x in self.grids(None, mine) if x.whole for p, term in x.panes if term == self.own(lane)):
-                return self.split(pane, "right", mine)
+            for tab, pane in ((x.tab, p) for x in self.grids(None, mine) if x.whole for p, term in x.panes if term == self.own(lane)):
+                return self.split(pane, "right", mine), lambda: self.settled(None, mine, tab, lambda g: g and g.whole and pane not in g.lanes)
 
     def clear(self, ws, mine, tab):
         """Close the empty places of a tab with nothing else in it; the last takes the tab along. What is left, "" for nothing."""
@@ -1143,6 +1155,7 @@ class App(Ui):
                 if g.tab == self.own(tab) and not g.lanes:
                     for pane in g.empty:
                         self.do("pane.close", "--pane", pane)
+                    self.settled(ws, mine, tab, lambda now: not now)
         except Stop as exc:
             return f"{exc}; it holds {self.holds(ws, mine, tab)}"
         return self.holds(ws, mine, tab)

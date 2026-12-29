@@ -268,17 +268,17 @@ def deliver(own=None):
         write(os.path.join(folder("refused"), os.path.basename(path)), {**it, "why": explain(reply)})
         os.unlink(path)
         if it["path"] == "/api/cards":
-            dead.add(it["card"])
+            dead[it["card"]] = explain(reply)
     with locked():
         if own:
             write(os.path.join(box, f"{time.time_ns():020d}-{own['body']['id']}.json"), own)
-        dead = {i["card"] for _, i in files("refused") if i["path"] == "/api/cards"}
+        dead = {i["card"]: i["why"] for _, i in files("refused") if i["path"] == "/api/cards"}
         for path, it in files("outbox"):
             first = it["body"]["id"]
-            if it["scope"] in scopes or it["card"] and it["card"] in cards:
+            if first in out or it["scope"] in scopes or it["card"] and it["card"] in cards:     # in out: sent just now, for its old one
                 continue
             if it["card"] in dead:
-                how, reply = "refused", {"error": "its card was refused"}
+                how, reply = "refused", {"why": dead[it["card"]] if it["path"] == "/api/cards" else "its card was refused"}
             else:
                 status, reply = call("POST", it["path"], it["body"])
                 how = verdict(it["path"], status, reply)

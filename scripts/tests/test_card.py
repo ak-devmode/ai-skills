@@ -465,25 +465,44 @@ class Rulings(CardBase):
         self.assertEqual((self.stands(new), self.box() + self.box("refused")), ("open", []))
 
     def test_undone_while_the_raise_waited(self):  # r1-07
-        """Its id is known already, so what became of it is said, and a run that is stopped half way asks Alex once."""
+        """Its id is known already, so what became of it is said, and a run that is stopped half way asks Alex once,
+        whichever of the two files comes first after that."""
+        for digit in "0f":
+            for stops in ("before it is noted", "after"):
+                with self.subTest(digit=digit, stops=stops):
+                    self.undone_while_it_waited("cd-" + digit * 15 + str(len(stops) % 10), stops)
+
+    def undone_while_it_waited(self, cid, stops):
+        for old in {i["card"] for i in self.box("refused")}:
+            self.card("clear", old)
         self.owned()
         rid = self.ruling()
         n = len(self.store.cards)
         got = {"rulings": [dict(self.store.rulings[rid])]}
         real = CARD.get
         self.store.down = True
-        with mock.patch.object(CARD, "get", lambda path, *a, **k: got if path == "/api/rulings" else real(path, *a, **k)):
+        with mock.patch.object(CARD, "get", lambda path, *a, **k: got if path == "/api/rulings" else real(path, *a, **k)), \
+                mock.patch.object(CARD, "new_id", lambda kind: cid):
             old = re.search(r"cd-\w+", self.card("raise", self.file(**self.P), "--ruling", rid)).group()
         self.card("decide", old, "Hidden", "--words", "hide them")
         self.store.down = False
         self.store.undo(rid)
-        with mock.patch.object(CARD.os, "unlink", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+        write = CARD.write
+
+        def stop(path, doc):
+            if "/refused/" in path:
+                raise KeyboardInterrupt
+            write(path, doc)
+        with mock.patch.object(CARD.os, "unlink", side_effect=KeyboardInterrupt) if stops == "after" else mock.patch.object(CARD, "write", stop), \
+                self.assertRaises(KeyboardInterrupt):
             self.card("send")
         out = self.card("send")
         new = list(self.store.cards)[-1]
         self.assertEqual((len(self.store.cards), self.stands(new), self.box()), (n + 1, "open", []))
         self.assertIn("REFUSED", out)
         self.assertEqual([i["card"] for i in self.box("refused")], [old, old])
+        self.assertIn(f"asked as {new}", out)
+        self.assertIn(f"asked as {new}", self.box("refused")[0]["why"])
 
 
 class TakeOver(CardBase):

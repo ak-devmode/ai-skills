@@ -555,6 +555,12 @@ class Grid:
         cols = root["children"] if root["type"] == "row" else []
         self.whole = len(cols) == 3 and all(c["type"] == "column" and [b["type"] for b in c["children"]] == ["block"] * 2 for c in cols)
         self.even = self.whole and self.fair(cols) and all(self.fair(c["children"]) for c in cols)
+        self.fixed = self.pixels(root)
+
+    @classmethod
+    def pixels(cls, node):
+        """Whether anything in it has a size in pixels, which only a person gives."""
+        return "px" in (node.get("size") or {}) or any(cls.pixels(c) for c in node.get("children") or [])
 
     @staticmethod
     def fair(nodes):
@@ -1115,7 +1121,7 @@ class App(Ui):
             if len(g.lanes) >= PLACES:
                 continue
             try:
-                if g.whole and not g.even:
+                if g.fixed or g.whole and not g.even:
                     raise Stop("its places are not even, as after a resize by hand")
                 g = g if g.whole else self.repair(ws, mine, g)
                 return g.tab, g.empty[0], [p for p, _ in g.panes].index(g.empty[0])

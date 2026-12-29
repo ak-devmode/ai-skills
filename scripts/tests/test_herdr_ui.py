@@ -621,6 +621,18 @@ class Grid(Base):
         for sizes, even in (([None, None], True), ([{"weight": 1}, {"weight": 1}], True), ([{"px": 300}, {"px": 800}], False), ([{"px": 300}, None], False)):
             self.assertEqual(UI.Grid.fair([{"size": s} for s in sizes]), even, sizes)
 
+    def test_a_tab_sized_in_pixels_is_not_rebuilt(self):
+        """With a hole in it, it was put right, and the sizes a person gave it were gone."""
+        env = self.cockpit()
+        lanes = [self.lane(env, f"l{i}") for i in range(6)]
+        self.hc(env, "kill", lanes[5])
+        def px(t):
+            for col, n in zip(t["root"]["children"], (300, 800, 300)):
+                col["size"] = {"px": n}
+        before = self.tree("13 lanes", px)
+        new = self.lane(env, "new")
+        self.assertEqual((self.tree("13 lanes"), self.tabs()["13 lanes 2"][0]), (before, new))
+
     def test_a_tab_with_anything_else_in_it_is_never_used_or_closed(self):
         env = self.cockpit()
         first = self.lane(env, "l0")

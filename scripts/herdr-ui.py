@@ -799,15 +799,19 @@ class App(Ui):
         if not grids or len(grids[-1]["panes"]) >= 6:
             r = self.made("tab.new", ("tab", "terminal"), "--name", label + (f" {len(grids) + 1}" if grids else ""), "--space", d["ws"],
                           "--folder", folder, "--focus", "false")
-            term, pane = r["terminal"], self.pane_of(r["terminal"])
-            grids.append({"tab": r["tab"], "panes": [pane]})
+            grid = None
         else:
             g = grids[-1]["panes"]
             at, way = (g[-1], "right") if len(g) < 3 else (g[len(g) - 3], "down")
             r = self.made("pane.split", ("pane", "terminal"), "--direction", way, "--pane", at)
-            term, pane = r["terminal"], r["pane"]
-            g.append(pane)
+            grid = g
+        term = r["terminal"]                          # claimed before anything else is asked: a failure below must not leave it unclaimed
         self.record_or_end(self.at(term), lane["label"] or "lane", label[:-len(" lanes")], folder)
+        pane = r.get("pane") or self.pane_of(term)
+        if grid is None:
+            grids.append({"tab": r["tab"], "panes": [pane]})
+        else:
+            grid.append(pane)
         self.call_it(term, pane, lane["label"] or "lane")
         return self.at(term)
 

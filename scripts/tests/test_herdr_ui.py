@@ -900,6 +900,19 @@ class LaneRecords(Base):
             lane = ui.open_lane(d, {"tab": "13 lanes 2", "label": "l1"}, self.tmp)
         self.assertEqual([(r["terminal_id"], r["task"], r["scope"]) for r in self.log()], [(lane, "l1", "13")])
 
+    def test_a_ported_lane_is_claimed_before_its_pane_is_looked_up(self):
+        for claimed in (True, False):
+            with self.subTest(claimed=claimed), unittest.mock.patch.dict(os.environ, self.world("app"), clear=True):
+                ui, d = UI.App(), {"space": "Port", "tab": "main", "label": "driver"}
+                ui.open_driver(d, self.tmp)
+                before, at = set(self.now()["t"]), len(self.log())
+                no = unittest.mock.patch.object(ui, "record", side_effect=UI.Stop("the log is full")) if not claimed else contextlib.nullcontext()
+                with no, unittest.mock.patch.object(ui, "pane_of", side_effect=UI.Stop("does not show terminal")):
+                    with self.assertRaisesRegex(UI.Stop, "does not show" if claimed else "was ended"):
+                        ui.open_lane(d, {"tab": "13 lanes", "label": "l1"}, self.tmp)
+                new = set(self.now()["t"]) - before
+                self.assertEqual((len(new), {r["terminal_id"] for r in self.log()[at:]}), (int(claimed), new))
+
     def test_no_lane_on_a_machine_with_an_old_clone(self):
         far_machine(self.tmp)
         git = lambda *a: subprocess.run(["git", "-C", self.tmp + "/seed", "-c", "user.name=t", "-c", "user.email=t@example.com", *a], check=True, capture_output=True)

@@ -693,7 +693,8 @@ class Replies(Base):
         """The agent ended and a shell is there, it waits for a permission, or Claude asks something of its own."""
         for kind in ("tui", "app"):
             for state in ({"agent": None, "status": None, "prog": ""}, {"status": "blocked"}, {"status": None},
-                          {"screen": "Do you trust this folder?\n\u276f 1. Yes\nEnter to confirm"}, {"screen": "starting"}):
+                          {"screen": "Do you trust this folder?\n\u276f 1. Yes\nEnter to confirm"}, {"screen": "starting"},
+                          {"screen": "Do you want to proceed?\n\u276f 1. Yes\n  2. No"}):
                 with self.subTest(kind=kind, state=state):
                     env, lane, tag = self.asker(kind)
                     self.put(lane, **state)

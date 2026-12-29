@@ -148,7 +148,7 @@ APP_LAG = 1             # the app shows what is in front, and that an agent has 
 HELD_AFTER = 7          # seconds after which a send still running is held by a draft: one that has typed watches 5 s for a turn
 SEND_WAIT = 60          # seconds a person's draft may hold back a text in the app
 QUESTION = re.compile(r"enter to confirm|esc to (exit|cancel)|then enter", re.I)
-READY = re.compile(r"^\s*(?:│\s*)?❯(?!\s*(No|Yes|Exit|\d+\.)\b)", re.M)
+READY = re.compile(r"^\s*(?:│\s*)?❯(?!\s*(?:(?:No|Yes|Exit)\b|\d+\.))", re.M)
 
 
 def wait_ready(screen, seconds=60):
@@ -288,6 +288,15 @@ class Ui:
         if host.lower() != w["host"] or agent not in w["names"] or w["space"] not in (None, space):
             raise Stop(f"reply refused: the card is from {agent} in {space} on {host}, not {' or '.join(w['names'])}"
                        + (f" in {w['space']}" if w["space"] else "") + f" on {w['host']}")
+        self.at_input_line(lane, w, "reply refused", "the answer")
+        self.tell(lane, text)
+
+    def nudge(self, lane, text):
+        """One line for the agent that runs there (answer-collector.py, which knows whose terminal it is), only at its input line."""
+        self.at_input_line(lane, self.who(lane), "not told", "it")
+        self.tell(lane, text)
+
+    def at_input_line(self, lane, w, refused, what):
         why = ""
         if not w["agent"]:
             why = "no agent runs there"
@@ -297,8 +306,7 @@ class Ui:
             seen = self.screen(lane)
             why = "Claude is asking something" if QUESTION.search(seen) else "" if READY.search(seen) else "Claude's input line is not on its screen"
         if why:
-            raise Stop(f"reply refused: {lane} is not at its input line ({why}); the answer was not sent")
-        self.tell(lane, text)
+            raise Stop(f"{refused}: {lane} is not at its input line ({why}); {what} was not sent")
 
 
 class Tui(Ui):

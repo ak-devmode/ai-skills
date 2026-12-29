@@ -31,7 +31,7 @@ Script-owned (`plans-index.py`); PLANS-INDEX.md is rendered from it.
 **Scope:** ai-skills/plans/archive/11-ship-skill-engine/scope.md
 **Last action:** (2026-12-29) closed out. 11.1–11.4 done and verified (advisory, accepted at the run cap / run 1 per Alex). 11.3 promote run 20261228-193456-b0d5 DONE. 11.5 split to scope 14. Ran without a closeout ledger beyond reconstructed bases, so §3/§4/§10 ledger steps were skipped. 11.1's verdict of record is `artifacts/verify-11.1.jsonl` (run 3 final, Alex 78 A), written before the evidence home was declared, so the gate reads no 11.1 verdict in the evidence home; not re-run.
 **Next action:** none here. Residuals: plans/TO-DO.md (§ "/promote after the 11.3 run and verify", "/promote engine — deferred at 11.2 review round 3", "names-resolve flags script inputs"); failed verify checks in the private TO-DO (kalpa-docs verify-evidence/ai-skills/TO-DO.md).
-**Open blockers:** none
+**Open blockers:** none. Closeout test run (2026-12-29, heavy 321b765a): 1417 tests, 2 failures, neither in scope 11 code — `test_packet.py` "Blocked" assertion (scope 13.2 card work landed today, 25b95a6) and `test_verdict_gate_limits` peak memory 162 MB vs a 150 MB ceiling on homelab.
 **Key files changed:** scripts/ship.py, scripts/ship_lib.py, scripts/app_lib.py, scripts/driver-merge.py, scripts/ship-handoff.py, promote/SKILL.md; kalpa-docs/ship.toml, pmg-docs/ship.toml; wellmed-infrastructure workflows
 
 ---

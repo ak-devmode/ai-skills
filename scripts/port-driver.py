@@ -675,7 +675,12 @@ def cmd_go(a):
     d, panes = st["driver"], {}
     old = left_open(st)
     if old:                              # half-open from a try that never reached READY; forgotten only once it is closed
-        herdr(old["ui"], old["dst"]).close_space(old["ws"])
+        at = herdr(old["ui"], old["dst"])
+        lanes = at.lanes_in(old["ws"])
+        if lanes is not None:            # saved before it closes: afterwards nothing can say which lanes are left to release
+            st["opened"] = old = {**old, "lanes": lanes}
+            save(st)
+        at.close_space(old["ws"], old.get("lanes", ()))
         st["opened"] = None
         save(st)
     d.pop("grids", None)

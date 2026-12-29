@@ -233,12 +233,13 @@ class Ui:
         for host, own in there.items():
             on_log(self.ssh(host), "op_release", addresses=own, log=self.trial)
 
-    def close_space(self, ws):
-        """Close a workspace and release its lanes, or raise. One that is already gone is closed."""
+    def close_space(self, ws, before=()):
+        """Close a workspace and release its lanes, or raise. One that is already gone is closed, and `before`, what lanes_in() gave
+        when it was still there, is released: an earlier try may have closed it and then not reached the log."""
         lanes = self.lanes_in(ws)
         if lanes is not None:
             self.shut(ws)
-            self.release(lanes)
+        self.release(before if lanes is None else lanes)
 
     def screen(self, pane):
         return self.look(pane)[1].strip()

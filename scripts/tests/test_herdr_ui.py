@@ -523,7 +523,10 @@ class Identity(Base):
         saved, m = [], {"sid": "s", "pane": "p", "label": "d", "space": "Port", "tab": "1", "to": self.tmp, "ws": "source"}
         for fails, want in (("close", "old"), ("open", "new"), ("early", None)):
             class Fake:
-                def close_space(self, ws):
+                def lanes_in(self, ws):
+                    return []
+
+                def close_space(self, ws, before):
                     if fails == "close":
                         raise pd.Stop("still open")
 
@@ -558,7 +561,10 @@ class Identity(Base):
             def find(self, *a):
                 return dict(me), []
 
-            def close_space(self, ws):
+            def lanes_in(self, ws):
+                return []
+
+            def close_space(self, ws, before):
                 closed.append((self.kind, self.machine, ws))
 
             def open_driver(self, d, folder):
@@ -881,6 +887,34 @@ class LaneRecords(Base):
                 before = len(self.log())
                 ui.close_space(d["ws"])
                 self.assertEqual([(r.get("terminal_id") or r["pane_id"], r["status"]) for r in self.log()[before:]], [(lane, "released")])
+
+    def test_a_space_closed_without_its_releases_is_released_by_the_next_go(self):
+        pd = load("port-driver.py")
+        for kind in ("app", "tui"):
+            with self.subTest(kind=kind), unittest.mock.patch.dict(os.environ, self.world(kind), clear=True):
+                ui, d = UI.use(kind), {"space": "Port", "tab": "main", "label": "driver"}
+                driver = ui.open_driver(d, self.tmp)
+                lane = next(p for p, t in self.now()["t"].items() if p != driver and p not in ("t1", "w1:p1", "w1:p2"))
+                ui.record(lane, "l1", "13", self.tmp)
+                saved = {"port": "x", "ui": kind, "src": "a", "dst": None, "driver": {"sid": "s", "pane": "p", "to": self.tmp}, "lanes": [], "repos": [],
+                         "maps": [], "opened": {"ws": d["ws"], "ui": kind, "dst": None}, "dst_host": "b", "src_host": "a"}
+
+                def save(st):
+                    saved.clear()
+                    saved.update(json.loads(json.dumps(st)))
+                host = unittest.mock.Mock()
+                host.op.return_value = {self.tmp: {"trusted": True}}
+                go = lambda: pd.cmd_go(unittest.mock.Mock(port="x", wait=0))
+                status = lambda: [r["status"] for r in self.log() if lane in (r["pane_id"], r.get("terminal_id"))]
+                with unittest.mock.patch.multiple(pd, load=lambda p: json.loads(json.dumps(saved)), save=save, Host=lambda n: host, settle=lambda *a: None,
+                                                  copy_conversation=lambda *a: None, herdr=lambda *a: ui), contextlib.redirect_stdout(io.StringIO()), \
+                        unittest.mock.patch.object(ui, "open_driver", side_effect=UI.Stop("far enough")):
+                    with unittest.mock.patch.object(ui, "release", side_effect=UI.Stop("the log is full")), self.assertRaisesRegex(UI.Stop, "log is full"):
+                        go()
+                    self.assertEqual((d["ws"] in self.now()["s"], saved["opened"]["ws"], status()), (False, d["ws"], ["dispatched"]))
+                    with self.assertRaisesRegex(UI.Stop, "far enough"):
+                        go()
+                self.assertEqual((status(), saved["opened"]), (["dispatched", "released"], None))
 
     def test_a_lane_that_cannot_be_recorded_is_ended(self):
         log = Path(self.tmp, ".config/herdr/concurrency-log.jsonl")

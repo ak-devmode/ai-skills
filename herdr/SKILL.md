@@ -172,7 +172,9 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
   prints no address: read its reason before trying again. In the app an empty place is a notice, not a
   shell: nothing can be typed or started in it. A lanes tab resized by hand is left alone; the next lane
   opens another one. Variables go behind `env`:
-  `-- env CLAUDE_CODE_DISABLE_1M_CONTEXT=1 claude-int --model opus … "<prompt>"`. Never run
+  `-- env CLAUDE_CODE_DISABLE_1M_CONTEXT=1 claude-int --model opus … "<prompt>"`. **Never a secret:** your
+  shell would put its value on the command line. The `glm` line of §6 goes whole, in single quotes, behind
+  `-- zsh -c '…'`: the lane's own shell then reads the Keychain. Never run
   `herdr pane split`, `tab create` or `workspace create` for an agent.
 - **On another machine** it refuses while the ai-skills clone there is behind origin/main, and prints
   the command for Alex; never pull that clone yourself (`/concurrency` §5.1 step 3). The terminal

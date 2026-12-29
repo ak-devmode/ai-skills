@@ -1,6 +1,6 @@
 ---
 name: verify
-version: 0.12.0
+version: 0.13.0
 description: |
   Independent verification of a unit of scoped work. A deterministic runner executes
   every finish-condition row the unit owns and records evidence; a judge from the
@@ -172,16 +172,10 @@ follows run 1 without asking: fix what the first run found, then run again. At t
 - **Only process nits left** — a comment that doesn't match, a stale table, a timestamp more
   than an hour old, doc wording: note each as accepted in the unit's closing summary and
   accept the gate as reported. Never another run for a nit.
-- **Anything else** — a failed or downgraded check that is not a nit, a design decision, the
-  same check failing in both runs, or a fix that raised a new edge case (propose the reframe):
-  bring it to the user, inline: `1.` one more run, or `2.` stop here and accept the gate as
-  reported. Ask again before each further run.
-
-At the STOP, when the gate is not a clean PASS, `report` also writes one one-way `generic`
-packet (`scripts/packet_emit.py`, outbox in the repo it runs in, `PACKET <id>` printed, stable
-id per run): options stop-and-accept, one more run, propose a reframe. The inline question
-above still applies when `DECISION_QUEUE_URL` is unset; a packet that cannot be written only
-warns. A clean PASS at the cap is the nit-only case and writes none.
+- **Anything else** — fix a new defect, or reframe where the same check failed twice or a fix
+  raised a new edge case, and run once more. After that run the gate goes into the phase
+  report as it stands, never as passed. The user is asked only for a choice the scope does
+  not answer (`/plan` §6.9).
 
 Lean and full runs count toward the same cap.
 
@@ -192,7 +186,7 @@ like any other finding at the stop above. It never triggers another run on its o
 
 > **Why (Alex, 2026-10-18, WellMed scope 171).** A per-run check-in stopped every unit for
 > a yes that was always given, and nits drew whole extra runs. The loop now runs on its own
-> and stops only where the user's judgment is the input (`review/SKILL.md` §5.1).
+> and ends at its cap.
 
 ---
 

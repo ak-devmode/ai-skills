@@ -1,6 +1,6 @@
 ---
 name: scope
-version: 3.17.1
+version: 3.17.2
 effort: xhigh
 description: |
   Task scoping, skill router, and progress tracker. Reads current context (git diff,
@@ -470,7 +470,8 @@ frontends and all skills are potentially applicable.
 - `/plan-ceo-review` is **always YES**. It catches "why are we doing it this way at all?"
   reframes that save entire phases of wasted work. Run it first, before eng review.
 
-**`/promote` is YES whenever the scope merges a deployable PR into a repo with a branch ladder**
+**`/promote` is YES (the agent asks Alex when its time comes, and never starts it: `/promote` §1)
+whenever the scope merges a deployable PR into a repo with a branch ladder**
 (develop → staging → main, or develop → main; Alex, 2026-12-26, scope 11): it takes exactly the
 scope's PRs up the ladder, heals it and proves each deploy. A repo with a single deploy branch
 keeps its merge-and-deploy flow. Chatwoot is the exception (scope 11 D27): its adapter script
@@ -710,7 +711,7 @@ Write each from `templates/plan-stub.md.template`; conventions are `/markdown-st
 decide what follows (`/plan` §6.5, §6.8 — the one statement of that rule). A checkpoint
 ends a phase when a `## Phase` heading, or the end of the file, comes next; any other is a
 save point and carries no Gate. A wait on a person
-inside a phase is a `HUMAN` task; a one-way step is a phase boundary. The final phase uses the gate that best describes its exit.
+inside a phase is a `HUMAN` task; a one-way step the scope does not already say yes to is a phase boundary. The final phase uses the gate that best describes its exit.
 
 **A table-write phase carries the identity map.** If a phase creates, alters or re-owns
 a table, its CHECKPOINT Review field must name the Step 4.5 deviations landing in that

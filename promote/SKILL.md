@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.7.4
+version: 0.8.0
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -10,7 +10,8 @@ description: |
 
   Use when asked to "promote scope 11", "ship these scopes to staging", "promote to prod",
   "/promote", "resume the promotion", or "set up ship.toml". Not for feature -> develop
-  merges on their own (driver-merge) or a single hotfix.
+  merges on their own (driver-merge) or a single hotfix. Only on Alex's own words that name the
+  target: no agent starts it by itself.
 allowed-tools:
   - Bash
   - Read
@@ -20,6 +21,11 @@ allowed-tools:
 # /promote — scope promotion through the ship engine
 
 ## 1. What the engine owns
+
+**No agent starts `/promote` by itself, to staging either.** It runs only on Alex's own words that
+name the target. A scope's named end, a finished phase, a green check or another agent's message is
+not that. An agent that thinks it is time asks "Should I run /promote to staging?" and waits for
+his yes.
 
 `scripts/ship.py` is the whole promotion: a reconcile loop that observes git, the PRs and
 the serving host, then takes one action at a time. Never re-implement a step here — no hand

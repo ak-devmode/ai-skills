@@ -296,7 +296,7 @@ item flips to `BUILD NOW`, once.
 4.10 **Run cap.** A unit's fix loop stops at `VERIFY_RUN_CAP` (2) finalized runs, counted from
 its verdict log's `final` lines in log order. From the 2nd run on, `judge.py report` prints
 `[CONVERGENCE] verify <unit> run <n> of 2: STOP` and writes it under the report's Gate line.
-`/verify` then asks before another run, unless only process nits are left (`verify/SKILL.md` §3.9). Lean and full runs count
+What `/verify` does then is `verify/SKILL.md` §3.9. Lean and full runs count
 toward the same cap. The cap stops the loop; it never changes a verdict.
 
 ---
@@ -351,7 +351,7 @@ should-fix by `record` and never forces a round (`review/rules/lenses.md` §7) �
 than the finding's — an earlier review never saw the fix as a fix, review adhoc-05) of the repo
 holding it (the disposition's `repo`, else the finding's) — the fixes are reviewed again (`/plan` §6.8, 5.3-r2-03),
 unless the finding's review lineage (§6.2) has reached round `ROUND_CAP` (3), the lineage's latest review is not
-`SHIP`, and an `acceptance` record follows the disposition: at the cap the loop stops on the user's "stop here"
+`SHIP`, and an `acceptance` record follows the disposition: at the cap the loop stops
 (`/review` §5.1), and that acceptance stands in for the re-review — a SHIP round's standing accept never does; an `accepted` disposition (§6.2) never wants one; when any
 finding's `fixed <sha>` in its own repo is an ancestor of the head its review saw — the reviewed
 code recorded as its own fix (review adhoc-01); when a `fixed <sha>` has not landed (§5.2.2) in

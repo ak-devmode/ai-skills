@@ -771,10 +771,24 @@ class Replies(Base):
                     with unittest.mock.patch.dict(os.environ, env, clear=True):
                         ui = UI.for_address(lane)
                         if says:
-                            self.assertRaisesRegex(UI.Stop, says, ui.nudge, lane, "card x was answered")
+                            self.assertRaisesRegex(UI.Stop, says, ui.nudge, lane, "card x was answered", lambda: "")
                         else:
-                            ui.nudge(lane, "card x was answered")
+                            ui.nudge(lane, "card x was answered", lambda: "")
                     self.assertEqual(self.now(lane)["got"], [] if says else ["card x was answered"])
+
+    def test_a_nudge_asks_again_whether_it_is_stale(self):  # 13.2-agent-r2-02
+        def odd():
+            raise KeyError("odd")
+        with unittest.mock.patch.object(UI, "HELD_AFTER", 1):
+            for then, says in ((lambda: "taken over", "taken over"), (odd, "odd")):
+                with self.subTest(says=says):
+                    env, lane, _ = self.asker("app")
+                    self.put(lane, status="done", draft={"status": "done"})
+                    self.put(hold=30)
+                    asked = iter([lambda: "", then])
+                    with unittest.mock.patch.dict(os.environ, env, clear=True):
+                        self.assertRaisesRegex(UI.Stop, says, UI.for_address(lane).nudge, lane, "card x was answered", lambda: next(asked)())
+                    self.assertEqual(self.now(lane)["got"], [])
 
     def test_an_agent_that_is_done_gets_its_answer(self):
         """Claude is `done` after every turn. hc has no condition for that word, so a miss can only be reported."""

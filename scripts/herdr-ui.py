@@ -293,10 +293,14 @@ class Ui:
             raise Stop(f"reply refused: {lane} is not at its input line ({why}); the answer was not sent")
         self.tell(lane, text)
 
-    def nudge(self, lane, text):
-        """One line for the agent that runs there (answer-collector.py, which knows whose terminal it is), only at its input line,
-        also after waiting for a person's draft. Only Claude's is known by its screen: any other agent must have ended its turn."""
+    def nudge(self, lane, text, stale):
+        """One line for the agent that runs there, only at its input line, also after waiting for a person's draft. Only Claude's is
+        known by its screen: any other agent must have ended its turn. `stale` is answer-collector.py's own question, whose terminal
+        it is: why the line is no longer for it, or ''. Asked at the same moments."""
         def away():
+            why = stale()
+            if why:
+                return why
             w = self.who(lane)
             return self.away(lane, w) or ("its agent is working" if w["agent"] != "claude" and w["state"] == "working" else "")
         why = away()
@@ -772,8 +776,8 @@ class App(Ui):
                 pause = 0.5
                 try:
                     why = "" if fits() else "another program is in front now"
-                except Stop as exc:
-                    why = str(exc)
+                except Exception as exc:         # whatever went wrong: a send nobody watches is not left running
+                    why = str(exc) or type(exc).__name__
                 if not why and time.time() >= end:
                     why = "a person's draft is still there"
                 if why:

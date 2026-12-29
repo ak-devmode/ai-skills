@@ -7,8 +7,9 @@ Approach: started at login (scripts/login/), it loops every 5 seconds over three
      `read` fetched while nobody was looking (unshown/);
   3. for each, one line typed to that terminal: `card <id> was answered`. Never the question or the
      answer: the agent gets the words from `card.py read`.
-Before typing it makes sure whose terminal it is (dispatch log, and the take-over kept in turns/),
-that the card is still its driver's, and that the agent is at its input line (herdr-ui.py). If not,
+Before typing, and again while a person's draft holds the line back, it makes sure whose terminal it is
+(dispatch log, and the take-over kept in turns/), that the card is still its driver's, and that the agent is
+at its input line (herdr-ui.py). If not,
 nothing is typed and the card shows why. The line is said again after 2 minutes, then every 10.
 What was said when is kept in memory: a restart says it once more, which does no harm.
 
@@ -47,17 +48,20 @@ def not_its_driver(view, term):
 def tell(view):
     """Type the line. '' or why not; None when the card has moved on, or the queue is gone: the next round sees what is so then."""
     term = view["owner"].split("/", 1)[1]
-    why = not_its_driver(view, term)
-    if not why:
+    ui, moved = card.load("herdr-ui"), []
+
+    def stale():
+        why = not_its_driver(view, term)
         now = card.get(f"/api/cards/{view['id']}")
         if not now or any(now[k] != view[k] for k in ("state", "owner", "turn")):
-            return None
-        ui = card.load("herdr-ui")
-        try:
-            ui.for_address(term).nudge(term, f"card {view['id']} was answered")
-        except ui.Stop as exc:
-            why = str(exc)
-    return " ".join(why.split())[:200]
+            moved.append(now)
+            return "the card has moved on"
+        return why
+    try:
+        ui.for_address(term).nudge(term, f"card {view['id']} was answered", stale)
+    except ui.Stop as exc:
+        return None if moved else " ".join(str(exc).split())[:200]
+    return ""
 
 
 def unshown(machine):

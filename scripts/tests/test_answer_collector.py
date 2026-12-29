@@ -185,6 +185,29 @@ class NotTold(Collect):
             self.round()
         self.assertEqual((self.got(), self.results()), ([], []))
 
+    def test_the_card_moves_on_while_a_draft_holds_the_line(self):  # r2-02
+        """The adapter asks again during the wait (test_herdr_ui.py); here, what the collector answers it then."""
+        real, typed, moved = COLLECTOR.card.load, [], []
+        for moves in (lambda cid: self.card("decide", cid, "done"), lambda cid: self.owned(at=LANE)):
+            ui = real("herdr-ui")
+            cid = self.answered()
+
+            def nudge(term, text, stale=lambda: ""):
+                why = stale()
+                if not why:
+                    moved.append(moves(cid))
+                    why = stale()
+                if why:
+                    raise ui.Stop(why)
+                typed.append(text)
+            here = mock.Mock(Stop=ui.Stop, this_machine=ui.this_machine, for_address=lambda term: mock.Mock(nudge=nudge))
+            with self.subTest(moves=moves), mock.patch.object(COLLECTOR.card, "load", lambda name: here if name == "herdr-ui" else real(name)):
+                self.round()
+                self.assertEqual((typed, self.results()), ([], []))
+            self.assertEqual(len(moved), 1)
+            moved.clear()
+            self.due.clear()
+
     def test_nobody_drives_the_scope(self):
         cid = self.raised()
         self.store.alex(cid, option="1")

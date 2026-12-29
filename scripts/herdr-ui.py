@@ -17,20 +17,28 @@ its command starts, so it can never register as a driver, and stays one until it
 while that machine's ai-skills clone is behind (placement.clone_refusal).
 A lane on another machine cannot send to its driver (the driver's short address means nothing there), so drivers read.
 
+Where a lane opens. Terminal version: a slot of the lanes grid (herdr-slot.py). App: the same grid, in tabs `<scope> lanes`,
+`<scope> lanes 2` of the driver's space, never in the driver's own tab. Its cells are plain shells labelled cell=1: start types
+the command into an empty one, close puts a new shell in the lane's place, and the last lane of a tab takes the tab with it.
+The app shows no other machine's terminal in a tab of this one, so a lane there has no pane: its driver label nests it under
+its driver in the sidebar, which opens it. The same goes for a caller that no space shows.
+
 Usage: herdr-ui.py [--ui app|tui] [--machine HOST] COMMAND
-  start NAME [--cwd DIR] [--scope S] [--workspace W] -- CMD...   prints the lane's address. Terminal version:
-                         in a claimed slot of the lanes grid (herdr-slot.py)
+  start NAME [--cwd DIR] [--scope S] [--workspace W] [--over] -- CMD...   prints the lane's address. A shell gets CMD: put
+                         variables behind `env`. --workspace: default the caller's; the app calls it a space
   name  LANE LABEL       read LANE [--lines N]        list
   send  LANE TEXT        reply LANE TEXT              reply refuses when TEXT's lane tag is another terminal's
-  wait  LANE [--output TEXT] [--timeout S]            until the lane stops working, or has TEXT on its screen
+  wait  LANE [--output REGEX] [--timeout S]           until the lane stops working, or has REGEX on its screen
   close LANE [--force]   ends what runs in it. Terminal version: the pane goes back to the grid
   terminal [--machine HOST] ARGS...                   the terminal version, as is
   selftest [--machines local,HOST]                    one throwaway lane per machine under a throwaway driver (in the
                          app unless --ui tui); closes only what it started
-Exit: 0 ok · 1 refused or failed, or wait timed out · 2 usage · 3 the environment does not say which Herdr
+Exit: 0 ok · 1 refused or failed, or wait timed out · 2 usage · 3 the environment does not say which Herdr ·
+      4 start: too many agents work there (herdr-slot.py LIMITS); ask Alex, then --over
 """
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
@@ -51,11 +59,17 @@ from snapshot_lib import Host, Stop  # noqa: E402
 
 TERMINAL = re.compile(r"(?:([\w.-]+)/)?(t[0-9a-z]{1,8})")
 LANE_LABEL = "lane"      # on every terminal of the app made for a lane; packet.lane_refusal looks for it
+CELL = "cell"            # on every shell this made for the app's lanes grid; no other terminal is ever taken for a lane
+LANES = re.compile(r"^(?P<base>.+ lanes)(?: (?P<n>\d+))?$")      # as in herdr-slot.py
 LANE_TAG = re.compile(r"\s*\[lane ([^/\]\[\n]+)/([^/\]\[\n]+)/([^/\]\[\n]+) [A-Za-z0-9_-]{8,64}\]")
 
 
 class Unclear(Stop):
     """The environment does not say which Herdr this is."""
+
+
+class Full(Stop):
+    """Past the number of agents that may work on this machine without a yes."""
 
 
 # ---------- which program ------------------------------------------------------------------
@@ -98,10 +112,10 @@ def this_machine():
 
 # ---------- running them -------------------------------------------------------------------
 
-def sh(cmd, timeout=60):
-    """(exit code, stdout, stderr); 127 when it could not run or did not end in time."""
+def sh(cmd, timeout=60, text=None):
+    """(exit code, stdout, stderr); 127 when it could not run or did not end in time. `text` goes to its stdin."""
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, input=text)
     except (OSError, subprocess.SubprocessError) as exc:
         return 127, "", str(exc)
     return p.returncode, p.stdout, p.stderr
@@ -248,11 +262,11 @@ class Ui:
         return self.look(pane)[1].strip()
 
     def wait(self, lane, output=None, timeout=180, poll=1.0):
-        """True once the lane has `output` on its screen or, without it, has stopped working; False when time is up."""
+        """True once the lane has `output` (a regular expression) on its screen or, without it, has stopped working; False when time is up."""
         end = time.time() + timeout
         while True:
             if output:
-                if output in self.read(lane):
+                if re.search(output, self.read(lane), re.M):
                     return True
             else:
                 st = self.status(lane)
@@ -366,18 +380,20 @@ class Tui(Ui):
         return [{"lane": p["pane_id"], "name": p.get("label") or "", "status": p.get("agent_status") or "unknown", "cwd": p.get("cwd") or "",
                  "machine": self.m or this_machine()} for p in run_json(self.h + ["pane", "list"])["panes"]]
 
-    def start(self, name, argv, cwd=None, scope=None, workspace=None, labels=None):
+    def start(self, name, argv, cwd=None, scope=None, workspace=None, labels=None, over=False):
         cwd = cwd or os.getcwd()
-        return self.launch(self.claim(name, cwd, scope, workspace), name, argv, cwd)
+        return self.launch(self.claim(name, cwd, scope, workspace, over), name, argv, cwd)
 
-    def claim(self, name, cwd, scope, workspace):
+    def claim(self, name, cwd, scope, workspace, over=False):
         """A slot of the lanes grid: the only way a pane becomes a lane's."""
-        cmd = [os.path.join(HERE, "herdr-slot.py"), "claim", "--name", name, "--cwd", cwd]
+        cmd = [os.path.join(HERE, "herdr-slot.py"), "claim", "--name", name, "--cwd", cwd] + ["--over"] * over
         for flag, value in (("--scope", scope), ("--workspace", workspace), ("--machine", self.m)):
             cmd += [flag, value] if value else []
         rc, out, err = self.run(cmd, timeout=180)
         if rc or not out.split():
-            raise Stop(f"no lane slot: {err.strip()[:300]}")
+            raise (Full if rc == 4 else Stop)(f"no lane slot: {err.strip()[:300]}")
+        if err.strip():
+            print(err.strip(), file=sys.stderr)
         return out.split()[0]
 
     def launch(self, pane, name, argv, cwd):
@@ -501,6 +517,11 @@ class Tui(Ui):
         return "" if p.returncode == 0 else (p.stderr or p.stdout).strip()[:200]
 
 
+def full(t):
+    """An app address with its machine, as it is known from every machine."""
+    return t if "/" in t else f"{this_machine()}/{t}"
+
+
 class App(Ui):
     kind = "app"
     # Holds a new lane's command until it is claimed: it waits for one word, and runs nothing when it reads another.
@@ -563,7 +584,26 @@ class App(Ui):
         return (g.get("status") or {}).get("app") if g["state"] == "live" else None
 
     def state(self, g):
-        return "done" if g["state"] != "live" else self.STATES.get((g.get("status") or {}).get("state"), "unknown")
+        """A lane in a cell of the grid leaves a shell behind when its command ends."""
+        if g["state"] != "live" or (self.has(g, CELL) and self.has(g, LANE_LABEL) and not self.agent(g) and self.shell(g)):
+            return "done"
+        return self.STATES.get((g.get("status") or {}).get("state"), "unknown")
+
+    @staticmethod
+    def has(g, label):
+        return (g.get("labels") or {}).get(label) == "1"
+
+    @staticmethod
+    def shell(g):
+        """Whether an idle shell is in front. The terminal's own process is its shell, unless a program was started in it directly."""
+        f = g.get("foreground") or {}
+        return g["state"] == "live" and f.get("pid") == g.get("pid") and (f.get("name") or "").lstrip("-") in slots().SHELLS
+
+    def busy(self, claimed):
+        """How many lanes of this machine are at work, those just started (`claimed`) included."""
+        rows = run_json(["hc", "ls", "--json", "--label", LANE_LABEL + "=1"], run=self.run).get("terminals") or []
+        here = [(t["address"].rpartition("/"), t.get("status")) for t in rows]
+        return sum(1 for (host, _, t), st in here if (host or None) == self.m and (self.STATES.get(st) in ("working", "blocked") or not st and t in claimed))
 
     def status(self, lane):
         """As Tui.status. A lane whose program has ended is done."""
@@ -579,29 +619,43 @@ class App(Ui):
     def list(self):
         rows = run_json(["hc", "ls", "--json"])["terminals"]
         cut = lambda t: (t["address"].rpartition("/")[0] or None)
-        return [{"lane": t["address"], "name": self.called(t), "status": self.STATES.get(t.get("status"), "unknown"), "cwd": t.get("cwd") or "",
-                 "machine": cut(t) or this_machine()} for t in rows if cut(t) == self.m]
+        return [{"lane": t["address"], **self.called(t), "cwd": t.get("cwd") or "", "machine": cut(t) or this_machine()} for t in rows if cut(t) == self.m]
 
     def called(self, t):
-        """A listed terminal's label. `hc ls` leaves labels out, so each is asked for; one that has just gone keeps what the list said."""
+        """A listed terminal's label and state. `hc ls` leaves labels out, so each is asked for; one that has just gone keeps what the list said."""
         try:
-            return self.label(self.get(t["address"]))
+            g = self.get(t["address"])
+            return {"name": self.label(g), "status": self.state(g)}
         except Stop:
-            return t.get("name") or ""
+            return {"name": t.get("name") or "", "status": self.STATES.get(t.get("status"), "unknown")}
 
-    def start(self, name, argv, cwd=None, scope=None, workspace=None, labels=None):
+    def start(self, name, argv, cwd=None, scope=None, workspace=None, labels=None, over=False):
         """Made as a lane, claimed, and only then told to run its command."""
-        if workspace:
-            raise Stop("--workspace belongs to the terminal version")
         if self.m and not cwd:
             raise Stop("name the folder on the other machine (--cwd)")
+        cwd, s, word = cwd or os.getcwd(), slots(), secrets.token_hex(8)
         self.may_place()
-        word = secrets.token_hex(8)
-        labels = {LANE_LABEL: "1", "port.name": name, **({"scope": scope} if scope else {}), **(labels or {})}
-        g = run_json(["hc", "run", "--json", "--bg", "--outlive-parent", "--name", plain(name), "--cwd", cwd or os.getcwd()]
-                     + (["--on", self.m] if self.m else []) + [x for k, v in labels.items() for x in ("--label", f"{k}={v}")] + ["--", "sh", "-c", self.GATE, word, *argv])
-        lane = self.at(g["address"])
-        self.record_or_end(lane, name, scope, cwd or os.getcwd())
+        driver, up = self.driver()
+        scope = scope or up.get("scope")
+        space = self.space(workspace, driver)
+        labels = {LANE_LABEL: "1", "port.name": name, **({"scope": scope} if scope else {}), **({"driver": driver} if driver else {}), **(labels or {})}
+        host = (self.m or this_machine()).lower()
+        with s.Lock():              # from the counting to the claim: two starts at once take two cells, and count each other
+            if not s.room(host, self.m, s.read_claims(), over, ask=up.get(LANE_LABEL) != "1"):     # a lane's helper never waits for a yes
+                raise Full(f"{name} was not started")
+            if space:
+                lane = self.cell(space["id"], (scope or space["name"] or "driver") + " lanes", name, cwd, labels)
+            else:
+                g = run_json(["hc", "run", "--json", "--bg", "--outlive-parent", "--name", plain(name), "--cwd", cwd]
+                             + (["--on", self.m] if self.m else []) + [x for k, v in labels.items() for x in ("--label", f"{k}={v}")] + ["--", "sh", "-c", self.GATE, word, *argv])
+                lane = self.at(g["address"])
+                self.record_or_end(lane, name, scope, cwd)
+            s.write_claims({**s.read_claims(), f"{host}:{lane.rpartition('/')[2]}": time.time()})
+        if space:
+            err = self.start_in(lane, name, argv[1:], cwd) if argv[0] == "claude" else self.type_in(lane, argv, cwd)
+            if err:
+                raise Stop(f"{lane} is open but {argv[0]} is not ready: {err}")
+            return lane
         try:
             run_json(["hc", "send", "--json", lane, word])
         except Stop as exc:
@@ -616,15 +670,36 @@ class App(Ui):
                 raise Stop(f"{lane} is open but claude is not ready: {err}")
         return lane
 
+    def driver(self):
+        """(full address of the driver a lane started here belongs to, this terminal's own labels). What a lane starts, its
+        review for one, belongs to the lane's driver."""
+        own = (os.environ.get("HC_TERMINAL_ID") or "").strip()
+        if not own:
+            print("herdr-ui: no HC_TERMINAL_ID here, so the lane is nested under no driver", file=sys.stderr)
+            return None, {}
+        labels = App(None, self.run).get(own).get("labels") or {}
+        return (labels.get(LANE_LABEL) == "1" and labels.get("driver") or full(own)), labels
+
+    def shown(self):
+        """Every (space, tab, pane) of the window, or nothing where there is none: homelab2026 has no window."""
+        try:
+            return [(s, t, x) for s in json.loads(self.run(["herdr-app", "ls"])[1])["spaces"] for t in s["tabs"] for x in t["terminals"]]
+        except (ValueError, KeyError):
+            return []
+
+    def space(self, named, driver):
+        """The space whose lanes tabs take a lane: the one named, else the driver's. None when none here can show it."""
+        hit = next((s for s, _, x in self.shown() if (s["id"] == named if named else driver and self.same(x["terminal"], driver))), None)
+        fits = hit and (hit.get("machine") or None) == self.m
+        if named and not fits:
+            raise Stop(f"no space {named} for {self.m or 'this machine'} in the Herdr app")
+        return hit if fits else None
+
     def name(self, lane, label):
         """Rename it in the app window, when there is one here and it shows the lane, and in this tool's own label."""
         lane = self.get(lane)["address"]
         run_json(["hc", "label", "--json", lane, f"port.name={label}"])
-        try:
-            spaces = json.loads(self.run(["herdr-app", "ls"])[1])["spaces"]
-        except (ValueError, KeyError):
-            return
-        for pane in [x["pane"] for s in spaces for t in s["tabs"] for x in t["terminals"] if self.same(x["terminal"], lane)]:
+        for pane in [x["pane"] for _, _, x in self.shown() if self.same(x["terminal"], lane)]:
             run_json(["herdr-app", "do", "pane.rename", "--pane", pane, "--name", label])
 
     def send(self, lane, text):
@@ -640,7 +715,27 @@ class App(Ui):
             raise Stop("that is this session's own terminal")
         if not force and self.state(g) in ("working", "blocked"):
             raise Stop(f"{lane} is {self.state(g)}; --force to end it")
-        self.end(lane, g["state"] == "live", lambda: self.release([lane]))
+        end = lambda: self.end(lane, g["state"] == "live", lambda: self.release([lane]))
+        if not self.has(g, CELL):
+            return end()
+        with slots().Lock():        # a closed pane's neighbours grow into its place, so a new shell takes it first
+            tab, pane = next(((t, x["pane"]) for _, t, x in self.shown() if self.same(x["terminal"], lane)), (None, None))
+            last = tab and all(self.free(x["terminal"]) for x in tab["terminals"] if x["pane"] != pane)
+            spare = None
+            if tab and not last:
+                try:
+                    spare = self.new_cell("right", pane)[0]
+                except Stop:        # no room for it on the screen: a hole, which a later lane fills
+                    pass
+            try:
+                end()
+            except Stop:
+                if spare:
+                    run_json(["herdr-app", "do", "pane.close", "--pane", spare])
+                raise
+            if last and len(tab["terminals"]) > 1:
+                with contextlib.suppress(Stop):      # the lane is closed; what stays is a tab of empty shells, for the next lane
+                    run_json(["herdr-app", "do", "tab.close", "--id", tab["id"], "--confirmed", "true"])
 
     @staticmethod
     def end(lane, live=True, between=lambda: None):
@@ -709,11 +804,9 @@ class App(Ui):
         run_json(["herdr-app", "do", "space.close", "--id", ws, "--confirmed", "true"])
 
     def front(self, lane):
-        """As Tui.front. The terminal's own process is its shell, unless a program was started in it directly."""
+        """As Tui.front."""
         g = self.get(lane)
-        f = g.get("foreground") or {}
-        shell = g["state"] == "live" and f.get("pid") == g.get("pid") and (f.get("name") or "").lstrip("-") in slots().SHELLS
-        return bool(self.agent(g)), shell
+        return bool(self.agent(g)), self.shell(g)
 
     def empty(self, lane):
         """Looked at twice: the first look may still show the shell from before a program started."""
@@ -778,11 +871,9 @@ class App(Ui):
     def pane_of(self, term):
         """The pane showing a terminal: space.new and tab.new name only the terminal."""
         for _ in range(40):
-            for s in run_json(["herdr-app", "ls"])["spaces"]:
-                for t in s["tabs"]:
-                    for x in t["terminals"]:
-                        if self.same(x["terminal"], self.at(term)):
-                            return x["pane"]
+            for _, _, x in self.shown():
+                if self.same(x["terminal"], self.at(term)):
+                    return x["pane"]
             time.sleep(0.25)
         raise Stop(f"the Herdr app does not show terminal {term}")
 
@@ -795,6 +886,7 @@ class App(Ui):
         pane = self.pane_of(r["terminal"])
         self.made("pane.split", ("pane",), "--direction", "down", "--pane", pane)
         self.call_it(r["terminal"], pane, d["label"])
+        d["address"] = full(self.at(r["terminal"]))
         return self.at(r["terminal"])
 
     def call_it(self, term, pane, label):
@@ -803,28 +895,100 @@ class App(Ui):
             run_json(["hc", "label", "--json", self.at(term), f"port.name={label}"])
 
     def open_lane(self, d, lane, folder):
-        """Tabs of six, filled three columns wide then a second row, like the terminal grid."""
+        """A ported lane's place: an empty shell in the lanes grid of its driver's new space."""
         self.may_place()
-        label = re.sub(r" lanes( \d+)?$", "", lane["tab"]) + " lanes"
-        grids = d.setdefault("grids", {}).setdefault(label, [])
-        if not grids or len(grids[-1]["panes"]) >= 6:
-            r = self.made("tab.new", ("tab", "terminal"), "--name", label + (f" {len(grids) + 1}" if grids else ""), "--space", d["ws"],
-                          "--folder", folder, "--focus", "false")
-            grid = None
+        base = re.sub(r" lanes( \d+)?$", "", lane["tab"])
+        with slots().Lock():
+            return self.cell(d["ws"], base + " lanes", lane["label"] or "lane", folder, {"scope": base, "driver": d["address"]})
+
+    # The lanes grid. Whoever calls cell() holds herdr-slot.py's Lock.
+
+    def cell(self, ws, base, name, folder, labels):
+        """An empty cell of the space's `base` tabs, claimed as a lane's; the first tab with one, or with a hole, else a new tab."""
+        tabs = {t["id"]: (int(m["n"] or 1), t) for s, t, _ in self.shown() if s["id"] == ws for m in [LANES.match(t["name"] or "")] if m and m["base"] == base}
+        tabs = sorted(tabs.values(), key=lambda x: x[0])
+        for _, t in tabs:
+            hit = next(((x["pane"], x["terminal"]) for x in t["terminals"] if self.free(x["terminal"])), None)
+            cols = [] if hit else self.columns(ws, t["id"])
+            alone = next((panes[0] for _, panes in cols if len(panes) == 1), None) if len(cols) == 3 else None
+            if hit or alone:
+                pane, term = hit or self.new_cell("down", alone)
+                break
         else:
-            g = grids[-1]["panes"]
-            at, way = (g[-1], "right") if len(g) < 3 else (g[len(g) - 3], "down")
-            r = self.made("pane.split", ("pane", "terminal"), "--direction", way, "--pane", at)
-            grid = g
-        term = r["terminal"]                          # claimed before anything else is asked: a failure below must not leave it unclaimed
-        self.record_or_end(self.at(term), lane["label"] or "lane", label[:-len(" lanes")], folder)
-        pane = r.get("pane") or self.pane_of(term)
-        if grid is None:
-            grids.append({"tab": r["tab"], "panes": [pane]})
-        else:
-            grid.append(pane)
-        self.call_it(term, pane, lane["label"] or "lane")
-        return self.at(term)
+            n = tabs[-1][0] + 1 if tabs else 1
+            pane, term = self.grid(ws, base if n == 1 else f"{base} {n}", folder)
+        lane = self.at(term)
+        self.record_or_end(lane, name, base[:-len(" lanes")], folder)
+        for what in (lambda: run_json(["hc", "label", "--json", lane, *(f"{k}={v}" for k, v in labels.items())]), lambda: self.call_it(term, pane, name)):
+            try:
+                what()
+            except Stop as exc:     # the lane is claimed and works: only the sidebar or its title is wrong
+                print(f"herdr-ui: warning: {lane} keeps running without all its labels: {exc}", file=sys.stderr)
+        return lane
+
+    def free(self, term):
+        """Whether a terminal is an empty cell: a shell this made for the grid, never a lane's since, with nothing in front of it."""
+        try:
+            g = self.get(self.at(term))
+        except Stop:
+            return False
+        return self.has(g, CELL) and not self.has(g, LANE_LABEL) and not self.agent(g) and self.shell(g)
+
+    def new_cell(self, way, pane):
+        r = self.made("pane.split", ("pane", "terminal"), "--direction", way, "--pane", pane)
+        run_json(["hc", "label", "--json", self.at(r["terminal"]), CELL + "=1"])
+        return r["pane"], r["terminal"]
+
+    def columns(self, ws, tab):
+        """[(weight, [pane, ...]), ...] of a tab, left to right, as the app keeps them; [] for any other shape. `herdr-app ls` has
+        no sizes, and a tab that is not on screen has none in characters either."""
+        ask = {"jsonrpc": "2.0", "id": 1, "method": "doc.get", "params": {"name": "herdr-app", **({"on": self.m} if self.m else {})}}
+        own, pre = lambda x: x.rpartition("/")[2], self.m + "/" if self.m else ""
+        try:
+            got = next(d for d in map(json.loads, self.run(["hc", "connect"], text=json.dumps(ask) + "\n")[1].splitlines()) if d.get("id") == 1)
+            root = next(t["root"] for s in got["result"]["value"]["spaces"] if s["id"] == own(ws) for t in s["tabs"] if t["id"] == own(tab))
+            cols = [(c, c["children"] if c["type"] == "column" else [c]) for c in root["children"]] if root["type"] == "row" else []
+            return [((c.get("size") or {}).get("weight", 1), [pre + b["id"] for b in blocks]) for c, blocks in cols if all(b["type"] == "block" for b in blocks)]
+        except (ValueError, KeyError, TypeError, StopIteration) as exc:
+            raise Stop(f"the Herdr app did not say how tab {tab} is divided: {exc!r}")
+
+    def grid(self, ws, label, folder):
+        """A new tab of three columns of two; its first cell. A split only halves, and a tab that is not on screen cannot be resized,
+        so the thirds are made of 32nds (11, 11, 10): cut finer, then close what lies between, whose room goes to its left."""
+        r = self.made("tab.new", ("tab", "terminal"), "--name", label, "--space", ws, "--folder", folder, "--focus", "false")
+        first = self.pane_of(r["terminal"])
+        run_json(["hc", "label", "--json", self.at(r["terminal"]), CELL + "=1"])
+
+        def spacer(pane):
+            return self.made("pane.split", ("pane",), "--direction", "right", "--pane", pane, "--argv", '["sleep", "60"]')["pane"]
+
+        def cut(pane, halves):
+            """Split it, go on in the right or the left half, and so on; the last piece on the right is a cell."""
+            for right in halves:
+                extra.append(spacer(pane))
+                pane = extra[-1] if right else pane
+            return self.new_cell("right", pane)[0]
+        extra = [spacer(first)]
+        third = cut(extra[0], [0, 1])
+        second = cut(first, [1, 0, 1])
+        for pane in extra:
+            run_json(["herdr-app", "do", "pane.close", "--pane", pane])
+        for pane in (first, second, third):
+            self.new_cell("down", pane)
+        cols = self.columns(ws, r["tab"])
+        if [len(p) for _, p in cols] != [2, 2, 2] or max(w for w, _ in cols) - min(w for w, _ in cols) > 0.05:
+            print(f"herdr-ui: warning: tab '{label}' is not an even 3x2: {cols}", file=sys.stderr)
+        return first, r["terminal"]
+
+    def type_in(self, lane, argv, folder):
+        """"" once the shell of an empty cell has been given the command, else why not."""
+        try:
+            self.empty(lane)
+            self.deliver(lane, f"cd {folder_word(folder)} && {shlex.join(argv)}", lambda: self.front(lane)[1])
+        except Stop as exc:
+            return str(exc)
+        time.sleep(APP_LAG)         # until the app shows the command in front, the lane would look finished
+        return ""
 
     def start_in(self, pane, label, argv, folder=None):
         try:
@@ -934,7 +1098,7 @@ def selftest_app(machines, nonce):
         ui = use(pick(), m)
         ui.trial = trial_log(nonce)
         try:
-            lane = try_lane(ui, nonce, lambda: ui.start(f"selftest-{nonce}", LANE, cwd="/tmp", labels={"selftest": nonce}))
+            lane = try_lane(ui, nonce, lambda: ui.start(f"selftest-{nonce}", LANE, cwd="/tmp", labels={"selftest": nonce}, over=True))
             print(f"SELFTEST ok {m or 'local'}: {lane} started under {os.environ['HC_TERMINAL_ID']}, reported, closed", flush=True)
         except (Stop, KeyError) as exc:
             bad += 1
@@ -1013,6 +1177,7 @@ def main(argv):
     s.add_argument("name")
     for flag in ("--cwd", "--scope", "--workspace"):
         s.add_argument(flag)
+    s.add_argument("--over", action="store_true")
     sub.add_parser("list")
     for name, extra in (("name", "label"), ("read", None), ("send", "text"), ("reply", "text"), ("wait", None), ("close", None)):
         s = sub.add_parser(name)
@@ -1037,7 +1202,7 @@ def main(argv):
             cmd = argv[cut + 1:]
             if not cmd:
                 ap.error("start needs a command after --")
-            print(ui.start(a.name, cmd, a.cwd, a.scope, a.workspace))
+            print(ui.start(a.name, cmd, a.cwd, a.scope, a.workspace, over=a.over))
             return 0
         if a.cmd == "list":
             for r in ui.list():
@@ -1061,7 +1226,7 @@ def main(argv):
         return 3
     except Stop as exc:
         print(f"herdr-ui: {exc}", file=sys.stderr)
-        return 1
+        return 4 if isinstance(exc, Full) else 1
 
 
 if __name__ == "__main__":

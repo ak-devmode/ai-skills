@@ -67,7 +67,7 @@ class Base(unittest.TestCase):
             return 0, self.version, ""
         if cmd[:2] == ["herdr", "pane"] and cmd[2] in ("get", "process-info"):
             return 0, json.dumps({"result": {"pane": {"pane_id": "w1:p9"}, "process_info": {"shell_pid": 1, "foreground_processes": [self.front]}}}), ""
-        return 0, "w1:p9\n" if "helper" in cmd else "", ""
+        return 0, "w1:p9 a1 app lanes\n" if "claim" in cmd else "", ""
 
     def main(self, *argv):
         out = io.StringIO()
@@ -103,7 +103,7 @@ class OpenTest(Base):
         rc, out = self.open()
         self.assertEqual((rc, out), (0, "PANE w1:p9\nTYPE /ship 7\n"))
         runs = [c for c in self.calls if c[:3] == ["herdr", "pane", "run"]]
-        self.assertEqual(runs, [["herdr", "pane", "run", "w1:p9", "claude --permission-mode auto"]])
+        self.assertEqual(runs, [["herdr", "pane", "run", "w1:p9", f"cd {self.wt} && env claude --permission-mode auto"]])
         self.assertFalse([c for c in self.calls if any("/ship" in x for x in c)], "never types /ship itself")
         self.assertFalse([c for c in self.calls if {"send-text", "send-keys"} & set(c)])
         with open(os.path.join(self.wt, sho.STEWARD)) as f:
@@ -117,6 +117,14 @@ class OpenTest(Base):
         self.assertFalse([c for c in self.calls if c[:3] == ["herdr", "pane", "run"]])
         self.assertEqual(self.count(), {"7": 0}, "nothing was launched, so the attempt is returned")
 
+    def test_in_the_app_it_opens_a_terminal_of_the_app(self):
+        ui, started = sho.herdr_ui(), []
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1"}), mock.patch.object(sho, "herdr_ui", lambda: ui), \
+                mock.patch.object(ui.App, "start", lambda _, *a, **k: started.append((a, k)) or "t7"):
+            os.environ.pop("HERDR_PANE_ID", None)
+            self.assertEqual(self.open(), (0, "PANE t7\nTYPE /ship 7\n"))
+        self.assertEqual(started, [(("ship app #7", ["env", "claude", "--permission-mode", "auto"], self.wt), {"over": True})])
+
     def test_third_handoff_is_refused(self):
         self.assertEqual([self.open()[0] for _ in range(3)], [0, 0, 3])
 
@@ -128,7 +136,7 @@ class OpenTest(Base):
         seen, real = [], self.fake_sh
 
         def spy(cmd, **k):
-            if "helper" in cmd:
+            if "claim" in cmd:
                 seen.append(self.count())
             return real(cmd, **k)
         with mock.patch.object(self, "fake_sh", spy):
@@ -140,7 +148,7 @@ class OpenTest(Base):
         inner, real = [], self.fake_sh
 
         def overlap(cmd, **k):  # a second `open` runs while the first is opening its pane
-            if "helper" in cmd and not inner:
+            if "claim" in cmd and not inner:
                 inner.append(None)
                 inner[0] = self.open()[0]
             return real(cmd, **k)
@@ -186,7 +194,7 @@ class OpenTest(Base):
 
     def test_only_an_attempt_that_launched_nothing_is_returned(self):
         real = self.fake_sh
-        for hit, want in ((lambda c: "helper" in c, {"7": 0}), (lambda c: c[:3] == ["herdr", "pane", "run"], {"7": 1})):
+        for hit, want in ((lambda c: "claim" in c, {"7": 0}), (lambda c: c[:3] == ["herdr", "pane", "run"], {"7": 0})):
             with mock.patch.object(self, "fake_sh", lambda cmd, hit=hit, **k: (1, "", "boom") if hit(cmd) else real(cmd, **k)):
                 self.assertEqual(self.open()[0], 3)
             self.assertEqual(self.count(), want)

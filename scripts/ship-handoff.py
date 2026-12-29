@@ -5,8 +5,8 @@ Alex 69).
 Approach: everything around /ship that has one right answer lives here; /ship does the fixing.
   * `steward` renders the rules /ship must know from ship.toml. The built-in reads exactly one
     project file, `.claude/skills/steward/SKILL.md` in the checkout, so that is the form.
-  * `open` checks the PR's worktree, writes that file (kept out of git), opens a helper pane there
-    and starts Claude in auto mode. It never types /ship: Claude Code starts a watch only from a
+  * `open` checks the PR's worktree, writes that file (kept out of git), opens a lane's terminal there
+    (herdr-ui.py, in either Herdr) and starts Claude in auto mode. It never types /ship: Claude Code starts a watch only from a
     line a person types, so `open` prints the one line for Alex and stops there.
   * `wait` polls `driver-merge.py check` until its `next:` route is no longer /ship's. A watch
     does not end when the PR goes green, so the PR is the signal, never the pane's prose.
@@ -25,6 +25,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -45,9 +46,9 @@ class Refused(Exception):
     pass
 
 
-def sh(cmd, cwd=None, timeout=120):
+def sh(cmd, cwd=None, timeout=120, text=None):     # herdr-ui.py runs its commands through this too
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, cwd=cwd, input=text, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as e:
         return 127, "", str(e)
     return p.returncode, p.stdout, p.stderr
@@ -175,23 +176,13 @@ def cmd_open(a, cfg):
     check_worktree(cfg, a.repo, wt)
     write_steward(wt, steward(cfg, a.repo, a.pr))
     count_handoff(wt, a.pr, +1)
-    helper = os.path.join(HERE, "herdr-pane.sh")
-    rc, out, err = sh([helper, "helper", "--cwd", wt])
-    pane = out.strip()
-    if rc or not pane:
-        count_handoff(wt, a.pr, -1)  # nothing was launched. Once a line is typed, the attempt stays spent
-        raise Refused(f"no helper pane: {err.strip()[:200]}")
-    sh([helper, "name", pane, f"ship {a.repo} #{a.pr}", "--source", "promote"])  # a label; not worth failing on
     adapter = herdr_ui()
-    ui = adapter.Tui(run=sh)  # the helper pane is a pane of the terminal version
-    try:                         # whatever else is in front would read the line below as its own input
-        ui.empty(pane)
+    try:             # behind `env` it is typed like any program, so the launcher may be an account's
+        pane = adapter.use(adapter.pick_or_terminal(), run=sh).start(
+            f"ship {a.repo} #{a.pr}", ["env", *shlex.split(a.launcher), "--permission-mode", "auto"], wt, over=True)
     except adapter.Stop as exc:
-        count_handoff(wt, a.pr, -1)
+        count_handoff(wt, a.pr, -1)  # nothing was launched
         raise Refused(f"Claude was not started: {exc}")
-    rc, _, err = ui.type(pane, f"{a.launcher} --permission-mode auto")
-    if rc:
-        raise Refused(f"pane {pane} opened but Claude did not start: {err.strip()[:200]}")
     print(f"PANE {pane}")
     print(f"TYPE /ship {a.pr}")
     return 0

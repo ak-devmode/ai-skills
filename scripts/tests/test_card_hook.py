@@ -1,0 +1,112 @@
+"""Tests for scripts/card-hook.py (scope 13.2, Task 2.3): what an agent is told at its start and at every turn, and that a
+failing hook never stops it. Runs in this process on the throwaway machine of test_card.py; the last class starts the script."""
+import json
+import subprocess
+import sys
+import unittest
+
+from _helpers import load, script
+from test_card import AT, CARD, DRIVER, LANE, CardBase
+
+HOOK = load("card-hook.py")
+
+
+class Hook(CardBase):
+    def hook(self, name="UserPromptSubmit", at=DRIVER, session=None):
+        with self.as_(at, session):
+            out = HOOK.reply({"hook_event_name": name, "session_id": session or "s-" + at})
+        if name == "Stop":
+            return (out or {}).get("reason", "")
+        self.assertIn((out or {"hookSpecificOutput": {"hookEventName": name}})["hookSpecificOutput"]["hookEventName"], name)
+        return out["hookSpecificOutput"]["additionalContext"] if out else ""
+
+
+class Turn(Hook):
+    def test_nothing_to_say(self):
+        n = len(self.store.calls)
+        self.assertEqual((self.hook(), self.hook("Stop"), len(self.store.calls)), ("", "", n))
+        self.owned()
+        self.assertEqual((self.hook("SessionStart"), self.hook()), ("", ""))
+
+    def test_answered_until_decided_and_never_the_words(self):
+        self.owned()
+        cid, other = self.raised(), self.raised(door="one-way")
+        self.store.alex(cid, words="SECRET")
+        for _ in range(2):
+            text = self.hook()
+            self.assertRegex(text, rf"(?s)Alex answered.*{cid}.*wait for Alex.*{other}")
+            self.assertNotIn("SECRET", text)
+            self.card("read", cid)
+        self.card("decide", cid, "Done")
+        self.assertNotIn(cid, self.hook())
+
+    def test_no_longer_the_owner(self):
+        self.owned()
+        self.raised()
+        self.owned(at=LANE)
+        self.assertEqual(self.hook(), f"You no longer own {self.SCOPE}: {AT[LANE]} has it. Stop work on it and tell Alex.")
+        self.assertNotIn("no longer", self.hook(at=LANE))
+
+    def test_after_a_clear(self):
+        self.owned()
+        self.assertIn(f"take-over {self.SCOPE}", self.hook(session="new"))
+        self.owned(at=LANE)
+        self.assertEqual((self.hook(session="new"), self.hook()), ("", ""))         # that conversation is over, and so is its turn
+
+    def test_refused_writes_until_cleared(self):
+        self.owned()
+        self.store.down = True
+        cid = self.raised()
+        self.store.down = False
+        self.store.handle = lambda path, body: (400, {"error": "invalid", "why": "no such thing"})
+        self.card("send")
+        del self.store.handle
+        self.assertRegex(self.hook(), f"(?s)refused.*{cid}.*no such thing")
+        self.card("clear", cid)
+        self.assertEqual(self.hook(), "")
+
+    def test_the_queue_is_down(self):
+        self.owned()
+        self.store.down = True
+        self.assertEqual(self.hook(), HOOK.DOWN)
+
+    def test_outside_a_scope(self):
+        cid = self.raised(at=LANE, scope="app/0", phase=None)
+        self.assertIn(cid, self.hook(at=LANE))
+        self.assertEqual(self.hook(), "")
+
+
+class Stop(Hook):
+    def test_a_lane_waits_for_its_outbox(self):
+        self.owned()
+        with self.as_(DRIVER):
+            CARD.load("dispatch-log").op_lane(LANE, "t", "9-x", "dispatched")
+        self.assertEqual(self.hook("Stop", at=LANE), "")
+        self.store.down = True
+        self.raised(at=LANE)
+        self.assertIn("card.py send --wait", self.hook("Stop", at=LANE))
+        self.assertEqual(self.hook("Stop"), "")                                      # a driver is not a lane
+        self.store.down = False
+        self.card("send", at=LANE)
+        self.assertEqual(self.hook("Stop", at=LANE), "")
+
+
+class NeverStopsAnAgent(Hook):
+    def test_whatever_it_is_given(self):
+        env = {**self.env, "HERDR_PANE_ID": DRIVER}
+        self.owned()
+        self.store.stop()
+        for text in ("", "[]", "{", '{"hook_event_name": "Stop"}', '{"hook_event_name": "Else"}'):
+            got = subprocess.run([sys.executable, script("card-hook.py")], capture_output=True, text=True, input=text, env=env)
+            self.assertEqual((got.returncode, got.stdout, got.stderr), (0, "", ""), text)
+
+    def test_as_a_program(self):
+        self.owned()
+        cid = self.raised()
+        got = subprocess.run([sys.executable, script("card-hook.py")], capture_output=True, text=True, input=json.dumps({"hook_event_name": "SessionStart", "session_id": "s-" + DRIVER}),
+                  env={**self.env, "HERDR_PANE_ID": DRIVER})
+        self.assertIn(cid, json.loads(got.stdout)["hookSpecificOutput"]["additionalContext"])
+
+
+if __name__ == "__main__":
+    unittest.main()

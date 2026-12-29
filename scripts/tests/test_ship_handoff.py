@@ -125,6 +125,15 @@ class OpenTest(Base):
             self.assertEqual(self.open(), (0, "PANE t7\nTYPE /ship 7\n"))
         self.assertEqual(started, [(("ship app #7", ["env", "claude", "--permission-mode", "auto"], self.wt), {"over": True})])
 
+    def test_in_the_app_only_a_start_that_never_was_is_returned(self):
+        ui = sho.herdr_ui()
+        for exc, want in ((ui.NotStarted("no place"), {"7": 0}), (ui.Full("eight already"), {"7": 0}), (ui.Stop("t7 did not show it"), {"7": 1})):
+            with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1"}), mock.patch.object(sho, "herdr_ui", lambda: ui), \
+                    mock.patch.object(ui.App, "start", side_effect=exc), contextlib.redirect_stderr(io.StringIO()):
+                os.environ.pop("HERDR_PANE_ID", None)
+                self.assertEqual(self.open()[0], 3)
+            self.assertEqual(self.count(), want, exc)
+
     def test_third_handoff_is_refused(self):
         self.assertEqual([self.open()[0] for _ in range(3)], [0, 0, 3])
 
@@ -194,7 +203,7 @@ class OpenTest(Base):
 
     def test_only_an_attempt_that_launched_nothing_is_returned(self):
         real = self.fake_sh
-        for hit, want in ((lambda c: "claim" in c, {"7": 0}), (lambda c: c[:3] == ["herdr", "pane", "run"], {"7": 0})):
+        for hit, want in ((lambda c: "claim" in c, {"7": 0}), (lambda c: c[:3] == ["herdr", "pane", "run"], {"7": 1})):
             with mock.patch.object(self, "fake_sh", lambda cmd, hit=hit, **k: (1, "", "boom") if hit(cmd) else real(cmd, **k)):
                 self.assertEqual(self.open()[0], 3)
             self.assertEqual(self.count(), want)

@@ -176,11 +176,14 @@ def cmd_open(a, cfg):
     check_worktree(cfg, a.repo, wt)
     write_steward(wt, steward(cfg, a.repo, a.pr))
     count_handoff(wt, a.pr, +1)
-    adapter = herdr_ui()
+    adapter, ui = herdr_ui(), None
     try:             # behind `env` it is typed like any program, so the launcher may be an account's
-        pane = adapter.use(adapter.pick_or_terminal(), run=sh).start(
+        ui = adapter.use(adapter.pick_or_terminal(), run=sh)
+        pane = ui.start(
             f"ship {a.repo} #{a.pr}", ["env", *shlex.split(a.launcher), "--permission-mode", "auto"], wt, over=True)
     except adapter.Stop as exc:
+        if ui and not isinstance(exc, adapter.NotStarted):      # the command may have gone in: the attempt stays spent
+            raise Refused(f"Claude may be running in a terminal that is still open; look there before a retry, which is another handoff: {exc}")
         count_handoff(wt, a.pr, -1)  # nothing was launched
         raise Refused(f"Claude was not started: {exc}")
     print(f"PANE {pane}")

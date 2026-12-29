@@ -405,7 +405,7 @@ class Tui(Ui):
             cmd += [flag, value] if value else []
         rc, out, err = self.run(cmd, timeout=180)
         if rc or not out.split():
-            raise (Full if rc == 4 else Stop)(f"no lane slot: {err.strip()[:300]}")
+            raise (Full if rc == 4 else NotStarted)(f"no lane slot: {err.strip()[:300]}")
         if err.strip():
             print(err.strip(), file=sys.stderr)
         return out.split()[0]
@@ -413,7 +413,10 @@ class Tui(Ui):
     def launch(self, pane, name, argv, cwd):
         """Start a lane's command in its claimed pane."""
         if argv[0] != "claude":
-            self.empty(pane)
+            try:
+                self.empty(pane)
+            except Stop as exc:
+                raise NotStarted(f"{pane} is open, and {argv[0]} was not started in it: {exc}")
             rc, out, err = self.type(pane, f"cd {folder_word(cwd)} && {shlex.join(argv)}")
         else:
             out, err = "", self.start_in(pane, name, argv[1:], cwd)

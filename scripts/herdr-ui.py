@@ -223,7 +223,10 @@ class Ui:
 
     def open_lanes(self):
         """Every terminal of this machine that a lane has, or raise when the log cannot say."""
-        return set(on_log(self.ssh(self.m), "op_open_lanes", log=self.trial))
+        got = on_log(self.ssh(self.m), "op_open_lanes", log=self.trial)
+        if not isinstance(got, list) or not all(isinstance(x, str) and x for x in got):
+            raise Stop(f"the dispatch log's machine did not list its lanes: {str(got)[:80]}")
+        return set(got)
 
     def release(self, lanes):
         """The other end of record(): for terminals in which nothing of the lane runs any more."""

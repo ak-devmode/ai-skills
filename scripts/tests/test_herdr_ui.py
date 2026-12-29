@@ -1002,6 +1002,14 @@ class LaneRecords(Base):
         self.assertFalse(os.path.exists(trial))
 
 
+    def test_lanes_answered_in_another_shape_are_not_no_lanes(self):
+        ui = self.open("tui")
+        for answer in ({"lanes": ["w1:p2"]}, {}, None, "w1:p2", [["w1:p2"]], [None], [""], 0):
+            with self.subTest(answer=answer), unittest.mock.patch.object(UI, "on_log", return_value=answer), self.assertRaisesRegex(UI.Stop, "did not list"):
+                ui.open_lanes()
+        with unittest.mock.patch.object(UI, "on_log", return_value=["w1:p2"]):
+            self.assertEqual(ui.open_lanes(), {"w1:p2"})
+
     def test_a_drivers_card_reaches_the_queue(self):
         """The selftest runs the same step in a real terminal of the app."""
         for parent, sent in ((None, True), ("t1", False)):

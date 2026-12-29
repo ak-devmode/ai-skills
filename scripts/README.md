@@ -22,7 +22,7 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `card_lint.py` | raising a decision card Alex could not read cold: unexplained acronym, internal label, no consequence; also checks `schemas/card.schema.json` | `card.py raise` (scope 13.2) |
 | `card.py` | a decision put to Alex in prose or lost in a terminal: raise, read, decide, close; take a scope over, end a phase; writes wait on this machine while the queue is down | agents (scope 13.2); not yet named by the skills |
 | `answer-collector.py` | an agent finding out by itself that Alex answered: a login item that types `card <id> was answered` at its input line | `login/`, below |
-| `card-hook.py` | an agent forgetting its open cards, a scope it lost or a refused write (SessionStart, UserPromptSubmit, Stop; Claude and Codex) | dev-workbench `settings.json`, `~/.codex/hooks.json` |
+| `card-hook.py` | an agent forgetting its open cards, a scope it lost or a refused write (SessionStart, UserPromptSubmit, Stop; Claude and Codex) | nothing until it is set up: the lines are in "Decision cards", below |
 | `card_wait.py` | telling the phase's clock how long a card held it up; saves the waits the queue shows as over, never holds up a card | `card.py` (scope 13.2) |
 | `phase-clock.py` | an agent guessing how long a phase takes, or remembering to time it — started by `stamp-executed-by.sh`, stopped by `plans-index.py status` at Done | /scope (`estimate`), /plan §3.1, §6.9, §11.4 (scope 13.0) |
 | `plan-ready.py` | "if it's Draft, stop" prose: a pushed plan run by its own author is ready | /plan §5.3 |
@@ -293,7 +293,11 @@ The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent si
       State: ~/.local/state/decision-queue/ (mode 700): outbox/, refused/, unshown/ (words fetched, not yet printed), turns/
       Queue address: $DECISION_QUEUE_URL, else ~/.config/decision-queue/url
     answer-collector.py [--once]
-    card-hook.py             the event on stdin; any failure is silence and exit 0
+    card-hook.py             the event on stdin; any failure is silence and exit 0. It runs only where these lines were added, for each of
+                             SessionStart, UserPromptSubmit and Stop:
+      Claude, settings.json  {"type":"command","command":"f=~/Projects/ai-skills/scripts/card-hook.py; [ ! -f $f ] || python3 $f","timeout":10}
+      Codex, ~/.codex/hooks.json, then `/hooks` once to trust it
+                             {"hooks":[{"type":"command","command":"python3 ~/Projects/ai-skills/scripts/card-hook.py","timeout":10}]}
 
 Only Alex closes a one-way card. A two-way merge card also closes when GitHub says that its pull request is merged.
 Answers are read with `card.py read`, never taken from terminal text.

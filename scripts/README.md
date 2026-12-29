@@ -290,7 +290,8 @@ The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent si
     card.py said ID "HIS WORDS" · expire ID "WHY" · take-over REPO/N · phase-end REPO/N PHASE NEXT|none
     card.py list [REPO/N] · send [--wait SECONDS] · clear ID          (the head of card.py has the rest)
       exit: 0 done, or kept in the outbox and said so · 1 refused · 2 usage · 3 (raise) a ruling may fit: use it or --ask
-            `send`: 1 = writes still wait, 0 = none does; a refused one is printed and stays in `list`
+            `send`: 1 = writes of this terminal, its scopes or its lane's scope still wait, 0 = none of those does
+            (another terminal's may); a refused one is printed and stays in `list`
       State: ~/.local/state/decision-queue/ (mode 700): outbox/, refused/, unshown/ (words fetched, not yet printed), turns/,
              claims/ (a take-over not yet confirmed), asked/ (the turn an asker saw), lock
       Queue address: $DECISION_QUEUE_URL, else ~/.config/decision-queue/url

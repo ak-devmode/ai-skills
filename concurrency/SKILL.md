@@ -1,6 +1,6 @@
 ---
 name: concurrency
-version: 0.14.1
+version: 0.14.2
 description: |
   ONE responsibility: map what can run in parallel and what cannot, against a
   clear set of rules — re-derived from repo ground truth on every run, never
@@ -205,8 +205,8 @@ Per partition, in this order (syntax authority: `herdr --skill`):
    `<repo>.lanes/a1..a6`, trusted once by `pretrust.py` (Alex runs it per repo per machine), so
    no lane meets the folder-trust dialog; the claim refuses a slot still holding uncommitted or
    unpushed work. The pane's cwd is the slot folder (`pane run <pane> "cd <slot> && <launch>"`).
-   A seventh concurrent writer on the same repo, or a repo not yet pre-trusted, falls back to
-   `herdr worktree create --cwd <repo> --base origin/<trunk> --branch …` and its trust dialog. No
+   A seventh concurrent writer on the same repo, or a repo not yet pre-trusted, falls back to a
+   worktree of its own (`herdr` §3), claimed in step 1b like any slot, and its trust dialog. No
    `--env` for any seat (the glm override is inline in its launch command; `herdr` skill §6). Workspace label = run name only (`<scope> run`); seat identity
    goes on the PANE per the `herdr` skill §2 (naming).
 1b. **Layout + naming: `herdr` §5 and §2.** Agents go in a new `<scope> lanes` tab in the
@@ -215,8 +215,8 @@ Per partition, in this order (syntax authority: `herdr --skill`):
    which prints `<pane> <a1..a6> <tab>` and builds the tab when needed. What a printed pane
    guarantees is in `herdr` §5; a claim that fails (exit 1) hands out no pane, so launch nothing.
    Exit 4 = past the limit,
-   ask Alex, then `--over`. Never in Alex's main tab and never left
-   in the worktree's own workspace: move the created root pane into its slot. Pane identity in one call
+   ask Alex, then `--over`. Never in Alex's main tab, and never in
+   a pane that was not claimed. Pane identity in one call
    (rename + sidebar metadata, read back): `~/Projects/ai-skills/scripts/herdr-pane.sh name <pane> <task>`
    (`--machine <host>` for a box pane).
 2. Log it BEFORE the lane runs (Alex 97) — `~/Projects/ai-skills/scripts/dispatch-log.py --scope <scope>
@@ -513,8 +513,8 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   carried routes whose RPCs were not deployed.
 - A slot lane is **released, never removed**: `lane-slot.py release <repo> a<N>` detaches the
   slot at the base once Alex confirms the branch is landed or abandoned; the branch itself goes in
-  the wave teardown. A fallback `herdr worktree create` lane is removed with `herdr worktree remove`
-  (`herdr --machine <host> …` for a box lane) on the same condition — worktrees with unmerged
+  the wave teardown. A fallback worktree is removed with `git -C <repo> worktree remove <folder>`
+  (over `ssh <host>` for a box lane) on the same condition — worktrees with unmerged
   commits are never removed automatically.
 - Teardown boundary (who tidies): an atomic-unit agent leaves its OWN pane
   open when done, and NEVER removes its worktree — a worktree with unmerged commits

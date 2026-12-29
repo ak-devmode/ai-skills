@@ -566,6 +566,8 @@ Touches: ai-skills, dev-workbench · scripts/snapshot_lib.py, scripts/heavy.py, 
 - [ ] In a `heavy` job, `docker build` runs in Docker's own process group, outside the job's memory limit, and networks and volumes that the job creates are not removed.
 - [ ] `test_large_scope_stays_under_the_ceilings` (scripts/tests/test_verdict_gate_limits.py) fails in a full run on homelab2026 (155 MB, ceiling 150) and passes alone, 3 of 3. The gate is not the cause: on Linux `ru_maxrss` of a child starts from the memory of the process that launched it, here the whole test runner (`true` launched from a 200 MB runner reports 412 MB). Launch the gate from a small fresh process, or read its own peak. (Closeout, 2026-12-28.)
 - [ ] `test_slow_drip_server_cannot_hold_the_caller_past_the_deadline` (scripts/tests/test_packet.py, scope 10) failed once in a full run on homelab2026: no `Blocked` note in the output. Passes alone, 3 of 3; cause not found. (Closeout, 2026-12-28.)
+- [ ] Tell the team to `git pull` ai-skills: `/verify` now checks committed work only, so commit before running it. Owner: Alex. (Closeout, 2026-12-29.)
+- [ ] wellmed-backbone: `TestSetPatientPhotos_AuditsEveryWriteCall` can fail by chance. It orders audit rows by an ID that is random within a millisecond. Order by something stable, or compare without order. Owner: WellMed. (Seen in scope 12's trial runs; closeout, 2026-12-29.)
 
 ## ai-skills/12-heavy-work-queue
 

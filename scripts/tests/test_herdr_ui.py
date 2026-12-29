@@ -636,6 +636,22 @@ class Grid(Base):
         self.assertIn(theirs, self.tabs()["theirs"])
         self.assertEqual(self.now(theirs)["ran"], [])
 
+    def test_a_tab_somebody_moved_into_while_it_closed_is_not_called_closed(self):
+        env = self.cockpit()
+        self.ui(env, "close", self.lane(env, "l0"), "--force")
+        real, went = UI.App.do, []
+
+        def do(ui, what, *args):
+            if what == "pane.close" and not went:
+                went.append(subprocess.run([os.path.join(self.tmp, "herdr-app"), "do", "pane.split", "--pane", args[1], "--direction", "down"],
+                                           env=env, check=True, capture_output=True))
+            return real(ui, what, *args)
+        with unittest.mock.patch.object(UI.App, "do", do):
+            said = self.ui(env, "close-tabs", "--scope", "13")
+        (theirs,) = set(self.now()["t"]) - {"t1"}
+        self.assertEqual(self.tabs()["13 lanes"], [theirs])
+        self.assertRegex(said, f"^open\t13 lanes\t.*{theirs}")
+
     def test_the_mark_makes_a_grid_and_not_the_name(self):
         env = self.cockpit()
         self.tree("1", lambda t: t.update(name="13 lanes"))                 # a person's tab with that very name

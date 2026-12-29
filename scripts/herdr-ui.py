@@ -1045,24 +1045,32 @@ class App(Ui):
     def grids(self, ws, mine):
         """The Grids of this driver and scope, in space `ws` or (None) in any. `herdr-app ls` shows no sizes and no empty places."""
         rows = run_json(["hc", "ls", "--all", "--json", *(x for k, v in {LANE_LABEL: "1", **mine}.items() for x in ("--label", f"{k}={v}"))])
+        found = []
+        try:
+            lanes = {self.own(t["address"]) for t in rows["terminals"] if (t["address"].rpartition("/")[0] or None) == self.m}
+            for t, all_ in self.layout(ws):
+                panes = [(p, c.get("terminal")) for p, c in all_ if c.get("terminal") in lanes
+                         or not c.get("terminal") and (c.get("props") or {}).get("lanes") == mine]
+                if panes and len(panes) == len(all_):
+                    found.append(Grid(t["id"], t.get("name") or "", t["root"], panes))
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise Stop(f"the Herdr app did not list its lanes ({exc!r}): {str(rows)[:80]}")
+        return found
+
+    def layout(self, ws):
+        """[(tab, [(pane, content)])] of space `ws`, or (None) of all, whoever's they are."""
         ask = {"jsonrpc": "2.0", "id": 1, "method": "doc.get", "params": {"name": "herdr-app", **({"on": self.m} if self.m else {})}}
         rc, out, err = self.run(["hc", "connect"], text=json.dumps(ask) + "\n")
-        pre, found = self.m + "/" if self.m else "", []
+        pre = self.m + "/" if self.m else ""
 
         def blocks(node):
             return [node] if node["type"] == "block" else [b for c in node["children"] for b in blocks(c)]
         try:
-            lanes = {self.own(t["address"]) for t in rows["terminals"] if (t["address"].rpartition("/")[0] or None) == self.m}
             got = next(d for d in map(json.loads, out.splitlines()) if d.get("id") == 1)
-            for t in (t for s in got["result"]["value"]["spaces"] if ws is None or s["id"] == self.own(ws) for t in s["tabs"]):
-                all_ = [(b["id"], b.get("content") or {}) for b in blocks(t["root"])]
-                panes = [(pre + p, c.get("terminal")) for p, c in all_ if c.get("terminal") in lanes
-                         or not c.get("terminal") and (c.get("props") or {}).get("lanes") == mine]
-                if panes and len(panes) == len(all_):
-                    found.append(Grid(t["id"], t.get("name") or "", t["root"], panes))
+            return [(t, [(pre + b["id"], b.get("content") or {}) for b in blocks(t["root"])])
+                    for s in got["result"]["value"]["spaces"] if ws is None or s["id"] == self.own(ws) for t in s["tabs"]]
         except (ValueError, KeyError, TypeError, AttributeError, StopIteration) as exc:
             raise Stop(f"the Herdr app did not say how its tabs are divided ({exc!r}): {(err or out).strip()[:200]}")
-        return found
 
     def settled(self, ws, mine, tab, fits):
         """The tab's Grid, None when it is gone, once `fits` is true of it, else as it is after SHOW_WAIT."""
@@ -1178,9 +1186,9 @@ class App(Ui):
         return self.holds(ws, mine, tab)
 
     def holds(self, ws, mine, tab):
-        """Every lane and empty place of a tab, for a person to act on."""
+        """Every pane of a tab, whoever's it is, for a person to act on; "" once the tab is gone."""
         try:
-            return " ".join(f"{p} ({term or 'empty'})" for g in self.grids(ws, mine) if g.tab == self.own(tab) for p, term in g.panes)
+            return " ".join(f"{p} ({c.get('terminal') or 'empty'})" for t, panes in self.layout(ws) if t["id"] == self.own(tab) for p, c in panes)
         except Stop as exc:
             return f"what nobody can say now ({exc})"
 

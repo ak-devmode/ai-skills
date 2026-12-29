@@ -60,10 +60,10 @@ def unshown(machine):
     for path, i in card.files("unshown"):
         if time.time() - i["at"] < LOOK:
             continue                              # card.py is about to print them
-        status, view = card.call("GET", f"/api/cards/{i['card']}")
-        if status == 200 and view["state"] == "answered" and view["turn"] == i["body"]["turn"]:
+        view = card.get(f"/api/cards/{i['card']}")
+        if view and view["state"] == "answered" and view["turn"] == i["body"]["turn"]:
             out.append(view)
-        elif status == 200:
+        elif view:
             card.drop(path)                       # settled, or another driver's now
     return [v for v in out if (v["owner"] or "").startswith(machine + "/")]
 

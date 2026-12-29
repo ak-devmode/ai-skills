@@ -518,12 +518,30 @@ class Outbox(CardBase):
     def test_the_error_table(self):
         E = {"refused": [(400, "invalid"), (413, "too_large"), (415, "not_json"), (403, "not_a_press"), (404, "no_ruling"), (404, "not_found"), (409, "id_reused"),
                          (409, "not_owner"), (409, "wrong_state"), (409, "needs_alex")],
-             "card": [(404, "no_card")], "ok": [(200, None), (201, None)],
-             "scope": [(0, None), (408, None), (500, None), (503, "unavailable"), (404, None), (403, None), (302, None), (429, "slow")]}
+             "card": [(404, "no_card")],
+             "scope": [(0, None), (408, None), (500, None), (503, "unavailable"), (404, None), (403, None), (302, None), (429, "slow"),
+                       (403, "forbidden"), (400, "bad request"), (409, "conflict"), (200, None), (201, None)]}
         for want, rows in E.items():
             for status, error in rows:
                 with self.subTest(status=status, error=error):
-                    self.assertEqual(CARD.verdict(status, {"error": error}), want)
+                    self.assertEqual(CARD.verdict("/api/cards", status, {"error": error}), want)
+
+    def test_only_the_queues_own_reply_is_a_receipt(self):  # r1-01
+        self.owned()
+        cid = self.raised()
+        self.store.alex(cid, option="1")
+        real = self.store.handle
+        self.store.handle = lambda path, body: real(path, body) if body is None else (200, {})
+        self.assertIn("QUEUED", self.card("raise", self.file()))
+        self.card("send", rc=1)
+        self.assertEqual(len(self.box()), 1)
+        self.assertIn("no take-over", self.card("take-over", self.SCOPE, rc=1, at=LANE))
+        self.store.handle = lambda path, body: (200, {})                    # not a view either
+        for args in (("list", self.SCOPE), ("read", cid, "--scope", self.SCOPE), ("take-over", self.SCOPE)):
+            self.assertIn("does not answer", self.card(*args, rc=1))
+        del self.store.handle
+        self.card("send")
+        self.assertEqual((len(self.store.cards), self.box()), (2, []))
 
     def test_a_card_that_never_came_holds_up_only_itself(self):
         self.owned()

@@ -53,8 +53,13 @@ CARD = re.compile(r"cd-[0-9a-f]{12,40}")
 DAY = 86400
 TIMEOUT = 15
 WAITING = "open,carried,answered"
-# The contract's error table. What is not in it is not known to have been refused, so it is sent again.
-REFUSED = {400: None, 413: None, 415: None, 403: None, 409: None, 404: ("no_ruling", "not_found")}
+# The contract's tables: the fields of each route's success, and what a refusal is called. A reply that is in neither, as a
+# proxy's, does not say what became of the write, so it is sent again.
+DONE = {"cards": "id state phase owner turn", "said": "said", "delivery": "delivery", "read": "state answer read_before", "decide": "state",
+        "expire": "state", "owner": "owner turn cards", "phase-end": "expired carried answered"}
+REFUSED = {400: "invalid too_large not_json", 403: "not_a_press cross_site on_the_mac use_terminal", 404: "no_ruling not_found",
+           409: "id_reused already_answered said_changed not_owner owner_changed wrong_state needs_alex ruling_invalid"}
+REFUSED[413] = REFUSED[415] = REFUSED[400]
 
 
 class Refuse(Exception):
@@ -191,17 +196,17 @@ def call(method, path, body=None, timeout=TIMEOUT):
 def get(path, timeout=TIMEOUT, **query):
     """The reply, or None when the queue did not give one."""
     status, reply = call("GET", path + ("?" + urllib.parse.urlencode(query) if query else ""), timeout=timeout)
-    return reply if status == 200 else None
+    return reply if status == 200 and {"/api/cards": "cards", "/api/rulings": "rulings"}.get(path, "turn") in reply else None
 
 
-def verdict(status, reply):
-    """What a reply means for an outbox: ok, refused, card (hold this card's later writes) or scope (hold the scope's)."""
+def verdict(path, status, reply):
+    """What the reply to a POST means for an outbox: ok, refused, card (hold this card's later writes) or scope (hold the scope's)."""
     if status in (200, 201):
-        return "ok"
+        return "ok" if set(DONE[path.rsplit("/", 1)[1]].split()) <= set(reply) else "scope"
     error = reply.get("error")
     if status == 404 and error == "no_card":
         return "card"
-    if status in REFUSED and error and (REFUSED[status] is None or error in REFUSED[status]):
+    if error and error in REFUSED.get(status, "").split():
         return "refused"
     return "scope"
 
@@ -235,12 +240,12 @@ def deliver(own=None):
                 how, reply = "refused", {"error": "its card was refused"}
             else:
                 status, reply = call("POST", it["path"], it["body"])
-                how = verdict(status, reply)
+                how = verdict(it["path"], status, reply)
             if how == "refused" and reply.get("error") == "ruling_invalid" and it["body"].pop("ruling", None):
                 it["card"] = it["body"]["id"] = new_id("cd-")            # ask Alex after all, in the same place in the row
                 write(path, it)
                 status, reply = call("POST", it["path"], it["body"])
-                how = verdict(status, reply)
+                how = verdict(it["path"], status, reply)
             if how == "card" and time.time() - it["at"] > DAY:
                 how, reply = "refused", {"error": "no_card", "why": "its card did not arrive within 24 hours"}
             if how in ("scope", "card"):
@@ -294,14 +299,14 @@ def find(card, scope=None):
     if not CARD.fullmatch(card):
         raise Refuse(f"{card!r} is not a card's id")
     status, view = call("GET", f"/api/cards/{card}")
-    if status == 200:
+    if status == 200 and "turn" in view:
         return view, view["scope"]
     if scope:
         return None, check_scope(scope)
     mine = [i["scope"] for _, i in files("outbox") if i["card"] == card] or [h["scope"] for h in held()]
     if len(set(mine)) == 1:
         return None, mine[0]
-    raise Refuse(f"no such card: {card}" if verdict(status, view) == "card" else
+    raise Refuse(f"no such card: {card}" if view.get("error") == "no_card" else
                  "the queue does not answer, so whose card this is is unknown: add --scope, or try again later. Nothing was saved")
 
 
@@ -427,7 +432,7 @@ def cmd_read(a):
     kept = [p for p, i in files("unshown") if i["body"]["id"] == body["id"]]
     if how == "queued" and kept:                         # sent earlier, by the collector, or its words never printed: the same again
         status, reply = call("POST", path, body)
-        how = verdict(status, reply)
+        how = verdict(path, status, reply)
     if how == "refused":
         for p in kept:
             drop(p)
@@ -527,7 +532,7 @@ def cmd_take_over(a):
             break
     if reply.get("error") == "owner_changed":
         raise Refuse(f"no take-over: {reply.get('owner')} took {scope} over just now. Tell Alex; do not force it")
-    if verdict(status, reply) != "ok":
+    if verdict(f"/api/scopes/{scope}/owner", status, reply) != "ok":
         raise Refuse(f"no take-over: {explain(reply)}. Run it again")
     if reply["turn"] != body["id"]:
         raise Refuse(f"no take-over: {reply['owner']} has {scope} now. Tell Alex; do not force it")

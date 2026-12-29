@@ -651,9 +651,14 @@ class App(Ui):
     def runs(self, g):
         """What would be lost if this terminal were ended now, "" for nothing: as in the terminal version, only an agent known to be
         between turns, an idle shell and what has ended need no --force."""
-        if g["state"] != "live" or self.shell(g) or self.agent(g) and self.state(g) in ("idle", "done"):
+        f = g.get("foreground") or {}
+        # Started by a wrapper, an agent keeps its last status while the wrapper runs something else, so it must be in front itself.
+        front = [f.get("name") or "", *(os.path.basename(x) for x in (f.get("argv") or [])[:2])]
+        agent = (self.agent(g) or "").split("-")[0]
+        there = agent and any(re.fullmatch(re.escape(agent) + r"(-\w+)*(\.exe|\.js)?", x) for x in front)
+        if g["state"] != "live" or self.shell(g) or there and self.state(g) in ("idle", "done"):
             return ""
-        return f"{self.agent(g) or (g.get('foreground') or {}).get('name') or 'an unknown program'} ({self.state(g)})"
+        return f"{there and self.agent(g) or front[0] or 'an unknown program'} ({self.state(g)})"
 
     def busy(self, claimed):
         """How many lanes of this machine are at work, those just started (`claimed`) included, or raise when that cannot be said."""

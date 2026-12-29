@@ -583,6 +583,24 @@ class TakeOver(CardBase):
         self.assertEqual(self.store.scope(self.SCOPE)["owner"], AT[DRIVER])
         self.owned(at=LANE)                                       # asked for again, knowing that: a new claim
 
+    def test_stopped_half_way(self):  # r2-04
+        """Wherever a run is stopped, the next one sends the same claim, and so hears who came between."""
+        real = CARD.write
+
+        def stop(path, doc):
+            if "/turns/" in path:
+                raise KeyboardInterrupt
+            real(path, doc)
+        with mock.patch.object(CARD, "write", stop):
+            self.assertRaises(KeyboardInterrupt, self.owned)
+        self.owned(at=LANE)
+        self.assertIn(f"{AT[LANE]} has app/9 now", self.card("take-over", self.SCOPE, rc=1))
+        self.assertEqual(self.store.scope(self.SCOPE)["owner"], AT[LANE])
+        with mock.patch.object(CARD, "drop", side_effect=KeyboardInterrupt):
+            self.assertRaises(KeyboardInterrupt, self.owned)
+        self.assertIn("already drive", self.card("take-over", self.SCOPE))
+        self.assertEqual(self.box("claims"), [])
+
     def test_somebody_else_was_faster(self):
         """Also when the lost first try had worked: only a turn that is its own makes it the owner."""
         real = CARD.call

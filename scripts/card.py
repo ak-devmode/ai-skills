@@ -616,27 +616,29 @@ def cmd_take_over(a):
     if seen is None:
         raise Refuse("no take-over: the queue does not answer. Try again")
     register(scope)
+    claim, path = turn_file(scope, "claims"), f"/api/scopes/{scope}/owner"
     if seen["turn"] and seen["turn"] == turn_of(scope):
+        drop(claim)                                      # of a run that was stopped just before it did this itself
         print(f"You already drive {scope}")
         return 0
     # The same body again until it is known what became of it, by the next take-over too: a new one would push out whoever came between.
-    claim, path = turn_file(scope, "claims"), f"/api/scopes/{scope}/owner"
     body = next((c for p, c in files("claims") if p == claim), None) or {"id": new_id("ev-"), "by": address(), "from": seen["turn"]}
     write(claim, body)
     for _ in range(3):
         how, reply = send(path, body)
         if how in ("ok", "refused"):
-            drop(claim)
             break
     else:
         raise Refuse(f"not known whether you took {scope} over: {unsent(reply)}. Do not go on with it; run this again")
+    if how == "ok" and reply["turn"] == body["id"]:       # kept before the claim goes, so a run stopped in between loses neither
+        write(turn_file(scope), {"scope": scope, "terminal": terminal(), "session": session(), "turn": body["id"]})
+    drop(claim)
     if reply.get("error") == "owner_changed":
         raise Refuse(f"no take-over: {reply.get('owner')} took {scope} over just now. Tell Alex; do not force it")
     if how == "refused":
         raise Refuse(f"no take-over: {explain(reply)}")
     if reply["turn"] != body["id"]:
         raise Refuse(f"no take-over: {reply['owner']} has {scope} now. Tell Alex; do not force it")
-    write(turn_file(scope), {"scope": scope, "terminal": terminal(), "session": session(), "turn": body["id"]})
     print(f"You drive {scope}. {reply['cards']} of its cards are undecided" + (f": card.py list {scope}" if reply["cards"] else ""))
     return 0
 

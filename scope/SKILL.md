@@ -603,10 +603,10 @@ the `herdr` skill, model B). A docs-only or genuinely multi-repo scope writes
 
 **`Target end` names where the scope is finished:** `development`, `staging`, `production`, or `merged
 and installed` (a repo that deploys nothing). Take it from the task; ask in Round 2 only if neither it
-nor the repo settles it. Before registering (§5.8), run
-`~/Projects/ai-skills/scripts/scope-end.py <scope.md>`: exit 1 refuses a scope without one, so fix the
-line and run it again. A `production` end means the last phase hands Alex the production step as a
-`HUMAN` task, ready to run. Naming an end starts nothing: it is no yes to `/promote` (`/promote` §1).
+nor the repo settles it. §5.8's
+command refuses a scope without one. A `production` end gets a last phase of its own that holds only
+the production step, as a `HUMAN` task ready to run: the phases before it are merged and in the PR
+block by then. Naming an end starts nothing: it is no yes to `/promote` (`/promote` §1).
 
 **`Created by` is DERIVED, never hardcoded** — read the name off git config at run
 time (`git config user.name`, falling back to `--global`). If nothing is configured
@@ -647,6 +647,7 @@ Contract in `scripts/README.md`. After it, nothing for this task is orphaned at 
 ### 5.8 Register the scope — via the script, never by hand
 
 ```bash
+~/Projects/ai-skills/scripts/scope-end.py "$PLANS_DIR/{N}-{slug}/scope.md" && \
 ~/Projects/ai-skills/scripts/plans-index.py add "$PLANS_DIR/PLANS-INDEX.md" \
   --num "$N" --status "📝 Draft ($(date +%F))" --folder "\`{N}-{slug}/\`" \
   --desc "{3–4 sentences: what this is and what it changes}" \

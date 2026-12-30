@@ -165,7 +165,7 @@ class PhaseReport(unittest.TestCase):
                     p = run(*cmd, *phase, "--blocked", "review 9.1-r4 | no SHIP")
                     self.assertEqual(p.returncode, 0, p.stderr)
                     self.assertEqual([l for l in self.top(p.stdout).splitlines() if l.startswith("**Next:**")],
-                                     ["**Next:** 9.1 stays open: review 9.1-r4 \\| no SHIP. The run stops here."])
+                                     ["**Next:** 9.1 stays open: review 9.1-r4 \\| no SHIP. Its line of work stops here."])
         p = run(*cmd, "--blocked", " ")
         self.assertEqual((p.returncode, p.stdout), (2, ""))
 

@@ -188,7 +188,7 @@ by `test_entrypoint.py`'s compile check.
       exit: 0 ok · 1 a move refused (destination exists) or failed to land · 2 usage
     context-gather.sh [repo-dir]          always exit 0; `== section ==` blocks on stdout
     plan-ready.py <plan-file> [--check]     # 0 may run · 1 may not, reason on stdout · 2 usage
-    next-work.py --scope DIR [--outbox DIR]... [--json]     reads records only: plan index, `**Depends on:**` lines, times.jsonl, cards
+    next-work.py --scope DIR [--outbox DIR]... [--json]     reads records only: plan index, `**Depends on:**` lines, times.jsonl, packets (own outbox + each named)
       exit: 0 something to take · 1 nothing left without Alex, or only running/stuck work · 2 usage/unreadable · 3 every phase Done
     scope-end.py <scope.md>                 # 0 names its end · 1 REFUSED, reason on stdout · 2 usage/unreadable
     stamp-executed-by.sh <plan-file> [--repo DIR]

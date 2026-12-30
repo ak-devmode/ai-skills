@@ -365,7 +365,7 @@ almost never read the rows — a stamp that cost a turn per scope and per revisi
 5.8 **Branch checkout** — Once the branch name is known:
 - If the branch already exists locally: `git checkout <branch>`
 - If it doesn't exist locally: `git checkout -b <branch>`
-- **Never execute tasks on `main` or `master`** UNLESS the repo's recent commit history shows main is the active development branch (e.g., solo-dev repos where all features land directly on main). When uncertain, use a branch. Working on the user's current branch is preferred over creating new ones.
+- **Never execute tasks on `main` or `master`**, whatever the repo's history or the plan's `**Branch:**` field says. Where the scope's work collects on `scope/<N>-<slug>` (§6.10), start the unit's branch from that branch. Working on the user's current feature branch is preferred over creating new ones.
 - **Never work directly on a `main` that deploys to production**, whatever the history, the plan's `**Branch:**` field or the current checkout says: use a feature branch. Landing it is the user's (§6.9). The repo's deploy workflows and `CLAUDE.md` say whether it deploys; if they do not settle it, treat it as one that does.
 - Log the branch name in the progress file under Phase 0.
 
@@ -449,7 +449,7 @@ Loaded During Planning) with the files read in §5.9, and log the script's
 
 ## 6. Execution Rules
 
-6.1 On each invocation, read the plan file and the **resolved progress file** (per §2.3 — scope `progress.md` for child plans, `<plan-stem>-PROGRESS.md` for standalone). Find the first task that does NOT have a corresponding entry in the progress file (or has a ❌ FAILED entry that should be retried). If the plan's row is `⏸ Waiting … gate`, resume at §6.8 step 5, "When the go comes", instead.
+6.1 On each invocation, read the plan file and the **resolved progress file** (per §2.3 — scope `progress.md` for child plans, `<plan-stem>-PROGRESS.md` for standalone). Find the first task that does NOT have a corresponding entry in the progress file or whose latest entry leaves it open: ❌ FAILED, `⏸️ WAITING_HUMAN`, or a review that has not come (§6.4). Such a task stays open until its completion is recorded, is passed over only as §6.10 says, and keeps its phase from being Done. If the plan's row is `⏸ Waiting … gate`, resume at §6.8 step 5, "When the go comes", instead.
 
 For child plans, "the progress file" specifically means the `## Plan {N}.{P}: ...` subsection of the scope `progress.md`. Do not write progress entries to the legacy `<plan-stem>-PROGRESS.md` file even if it exists — migrate per §2.3.1 instead.
 
@@ -490,7 +490,8 @@ seconds, and every test that needs Postgres or RabbitMQ.
 - **Any other checkpoint is a save point**, added by hand in a long phase: refresh both
   Resume Contexts, publish, go on to the next task. It carries no Gate. If one does, the plan
   contradicts itself — the author wanted a stop where the phase does not end: treat it as a
-  `HUMAN` task when the Gate names something only the user can do, else as a save point, and log which.
+  `HUMAN` task when the Gate names something only the user can do. For any other Gate, what needs it
+  waits until it is met, and the rest goes on (§6.10). Log which.
 
 A wait on a person inside a phase is a `HUMAN` task (§6.2), and a one-way step is a phase
 boundary (`/scope` Phase Boundaries).
@@ -575,8 +576,8 @@ explicitly: on a direct-to-main repo a branch diff is empty by construction.
    - **A repo with no CI never auto-merges:** an empty check list is never green, by design; do not
      work around it. Its work collects on the scope's local branch instead, with one merge at
      the scope's end (§6.10).
-   - **`NOT MERGED`** prints why, and `next:` says who acts; it raises no card. On `alex`, say in the
-     terminal what he must do. Otherwise fix the condition and re-run — except the `driver` condition: a refused pane is a lane, which never merges; stop.
+   - **`NOT MERGED`** prints why, and `next:` says who acts; it raises no card. On `alex`, find the
+     cause and fix it if you can; only a step that is his goes to him, in the terminal. Otherwise fix the condition and re-run — except the `driver` condition: a refused pane is a lane, which never merges; stop.
    - **`MERGED-ELSEWHERE`** means the PR merged, but not at the head this run checked
      (the head moved, someone else merged): no `merged` event. Run `/review` on
      the commits that landed unchecked, and name them in the phase report.
@@ -721,7 +722,8 @@ the terminal.
 6.10 **The driver decides, and keeps going** (Alex, 2026-12-30: a question per merge and per finding
 "held you up at every single point"). The one statement of this rule; other skills point here.
 - **It decides, and reports the decision instead of asking:** what to do with a review finding (real and
-  small: fix it; the rest: `TO-DO.md`), whether another round is worth it, what happens at a round
+  small: fix it; the rest: `TO-DO.md`; a blocking one is never deferred, so it is fixed or rejected
+  with evidence, and until then its unit stays open), whether another round is worth it, what happens at a round
   limit, what to do about a failed task, drift or a file past its plan, where a lane runs, and how the
   work is collected. Look for precedent first; with none, a choice that can be undone is made and
   written in the Progress Log and the phase report.
@@ -737,20 +739,24 @@ the terminal.
   ```bash
   ~/Projects/ai-skills/scripts/next-work.py --scope <scope folder> [--outbox <a lane's outbox>]…
   ```
-  `RUN`: take it, in any phase (`/plan {N}.{P}`). `AHEAD`: §6.11 says whether. `UNKNOWN`: read that
-  plan, decide, and add the `**Depends on:**` line it lacks. In a repo where a one-way card is parked, the other
+  `RUN`: take it, in any phase (`/plan {N}.{P}`); if §5.3 refuses its plan, log that once and take the
+  next. `AHEAD`: only as §6.11 allows. `UNKNOWN`: read that plan, decide, and add the `**Depends on:**` line it lacks. In a repo where a one-way card is parked, the other
   work gets its own branch in its own worktree (`herdr` §3), so the parked checkout stays where it is.
-- **Stop only when nothing is left without Alex** (exit 1, `NOTHING LEFT`). Then show everything that
-  waits for him together: each open card, each step only he can do, and the merge if it is due.
+- **Stop only when nothing is left without Alex:** exit 1 with `NOTHING LEFT`, or only phases §5.3 or
+  §6.11 refuse. Then show everything that waits for him together: each open card
+  (the script's `CARD` lines, and `~/Projects/ai-skills/scripts/card.py list <repo>/<N>`),
+  each step only he can do, and the merge if it is due.
 
 6.11 **Building ahead of an answer** (Alex, 2026-12-29). The one statement; `/concurrency` reads it here.
 Build on the recommended answer when the work fits in one unmerged PR and there is a ruling or a clear
 favourite. Raise the card first; build on a branch of its own in its own worktree, and merge nothing
-until the answer: if it matches, go on; if not, drop the branch. Never stack a second guess on a first.
+until the answer. Such work ends at a hand-back that names the card: it is not collected, not marked
+Done, and nothing builds on it. If the answer matches, go on to review and merge; if not, drop the
+branch. Never stack a second guess on a first. A row that says Wait wins over every other row.
 
 | The open choice | Do |
 |---|---|
-| It matches something already approved, or can be undone and has no precedent | Decide, log it, no card (§6.10) |
+| It can be undone, and matches something already approved or has no precedent | Decide, log it, no card (§6.10) |
 | A ruling points one way, but does not close it; fits one PR | Build ahead |
 | No ruling, one clear favourite; fits one PR | Build ahead |
 | The options differ a lot (another data model, another flow) | Park |
@@ -1124,13 +1130,11 @@ scope" for a child), how many TODOs went to `TO-DO.md`, and the index status cha
 After reporting completion, check the plan's parent folder (scope folder or plans
 directory) for other plan files that haven't been executed yet:
 
-11.8.1 List `*-PLAN.md` files in the same directory as the completed plan.
+11.8.1 Run `next-work.py` on the scope folder (§6.10).
 
-11.8.2 Cross-reference each with `PLANS-INDEX.md` — exclude any marked `Done`.
-Also check the parent scope's `progress.md` Plans table if inside a scope
-folder (named `<N>-<slug>/`, or legacy `scope-<slug>/`).
+11.8.2 It lists every phase that is not Done, and which one can be taken next.
 
-11.8.3 If pending sibling plans exist, list them under the phase report — a list, not a
+11.8.3 If it lists any, print them under the phase report — a list, not a
 question:
 
 ```

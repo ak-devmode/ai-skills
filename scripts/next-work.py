@@ -3,14 +3,15 @@
 
 Approach: records only, never a guess. A phase's state is its index row; what it needs first is its
 plan's `**Depends on:**` line (`nothing`, or phase numbers of this scope, an optional ` — why` after
-them); what waits for Alex is a `⏸` row or an open wait in times.jsonl; open cards are read from the
-packet outboxes. A phase whose records do not say is UNKNOWN with the reason: read its plan and
-decide, never skip it. AHEAD means every unfinished phase it needs is parked: whether to build on the
-recommended answer is judgment, and /plan §6.11 has the rule.
+them); what waits for Alex is a `⏸` row or an open wait in times.jsonl. RUN means only that nothing
+before the phase is open: /plan §5.3 still says whether its plan may run. A phase whose records do not
+say is UNKNOWN with the reason: read its plan and decide, never skip it. AHEAD means every unfinished
+phase it needs is parked: it is not work to take unless /plan §6.11 lets the driver build ahead. Open
+packets are read from this checkout's outbox and each lane's; cards in the inbox are `card.py list`'s.
 
 Usage:  next-work.py --scope DIR [--outbox DIR]... [--json]
-          --outbox: a lane's outbox, repeatable (default: $PACKET_OUTBOX, else this checkout's)
-Exit:   0 something to take: RUN, AHEAD or UNKNOWN · 1 nothing left without Alex, or only phases
+          --outbox: a lane's outbox, repeatable, read beside the own one ($PACKET_OUTBOX, else this checkout's)
+Exit:   0 something to take: RUN or UNKNOWN · 1 nothing left without Alex, or only phases
         already running: the last line says which · 2 usage or an unreadable record · 3 every phase is Done
 """
 import argparse
@@ -28,10 +29,12 @@ import verify_lib as vl  # noqa: E402
 
 NEEDS = re.compile(r"^\*\*Depends on:\*\*[ \t]*(.*?)[ \t]*$", re.M)
 PLAN = re.compile(r"(\d+\.\d+)-.*PLAN\.md$")
-DONE, WAITS = re.compile(r"✅|^\W*done\b", re.I), re.compile(r"⏸|^\W*(waiting|parked)\b", re.I)
-RUNNING = re.compile(r"🔄|🚧|^\W*in progress\b", re.I)
+# The status is the start of the cell; what follows is a free-text reason, which may hold any mark.
+DONE = re.compile(r"^[\s*]*✅|^[\s*]*done\b", re.I)
+WAITS = re.compile(r"^[\s*]*⏸|^[\s*]*(waiting|parked)\b", re.I)
+RUNNING = re.compile(r"^[\s*]*[🔄🚧]|^[\s*]*in progress\b", re.I)
 READY = re.compile(r"^\W*(draft|stub|ready|scoped)\b", re.I)
-ENDED = re.compile(r"⛔|↪|^\W*(superseded|cancelled|dropped|carried)\b", re.I)
+ENDED = re.compile(r"^[\s*]*[⛔↪]|^\W*(superseded|cancelled|dropped|carried)\b", re.I)
 ORDER = ("RUN", "AHEAD", "UNKNOWN", "RUNNING", "BLOCKED", "WAITING")
 
 
@@ -111,8 +114,11 @@ def cards(number, boxes):
     for box in boxes:
         for path in sorted(glob.glob(os.path.join(box, "*.state.json"))):
             with open(path, encoding="utf-8") as fh:
-                if json.load(fh).get("status") != "open":
-                    continue
+                status = json.load(fh).get("status")
+            if status not in ("open", "closed", "stale"):
+                raise ValueError(f"{path} has status {status!r}")
+            if status != "open":
+                continue
             with open(path[:-len(".state.json")] + ".json", encoding="utf-8") as fh:
                 doc = json.load(fh)
             m = re.match(r"(\d+)(?=[.\-]|$)", str(doc.get("unit") or ""))
@@ -134,35 +140,37 @@ def default_boxes():
 
 def verdict(states):
     """(exit code, the last line)."""
-    if any(s in states for s in ("RUN", "AHEAD", "UNKNOWN")):
-        return 0, "NEXT: take a RUN phase; for AHEAD apply /plan §6.11; for UNKNOWN read its plan"
+    if "RUN" in states or "UNKNOWN" in states:
+        return 0, "NEXT: take a RUN phase; for UNKNOWN read its plan; AHEAD only as /plan §6.11 allows"
     if set(states) <= {"DONE", "ENDED"}:
         return 3, "ALL DONE: no phase is left in this scope"
     if "RUNNING" in states:
         return 1, "RUNNING ONLY: nothing new to take; carry on with what is running"
     if "WAITING" in states:
-        return 1, "NOTHING LEFT WITHOUT ALEX: show him everything that waits, together (/plan §6.10)"
+        return 1, "NOTHING LEFT WITHOUT ALEX: show him everything that waits, together (/plan §6.10)" + (
+            "; first see whether /plan §6.11 lets you build an AHEAD phase" if "AHEAD" in states else "")
     return 1, "STUCK: these phases wait for each other; their `**Depends on:**` lines are wrong"
 
 
 def main(argv):
     ap = argparse.ArgumentParser(prog="next-work.py")
     ap.add_argument("--scope", required=True)
-    ap.add_argument("--outbox", action="append")
+    ap.add_argument("--outbox", action="append", default=[])
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     scope = os.path.realpath(os.path.expanduser(a.scope))
     if not os.path.isdir(scope):
         print(f"next-work: no scope folder at {scope}", file=sys.stderr)
         return 2
-    missing = [b for b in a.outbox or [] if not os.path.isdir(b)]
+    missing = [b for b in a.outbox if not os.path.isdir(b)]
     if missing:
         print(f"next-work: no outbox at {', '.join(missing)}", file=sys.stderr)
         return 2
     try:
         found = phases(scope)
         number = re.match(r"\d+", os.path.basename(scope))
-        mine, other = cards(number[0] if number else "", a.outbox or default_boxes())
+        boxes = dict.fromkeys(os.path.realpath(b) for b in default_boxes() + a.outbox)
+        mine, other = cards(number[0] if number else "", boxes)
     except (OSError, ValueError, AttributeError, vl.ContractError) as e:
         print(f"next-work: a record could not be read: {e}", file=sys.stderr)
         return 2

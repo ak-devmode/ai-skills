@@ -57,8 +57,9 @@ class ScopeEnd(unittest.TestCase):
     def test_scope_runs_it_before_the_number_is_registered(self):
         with open(os.path.join(REPO, "scope", "SKILL.md"), encoding="utf-8") as fh:
             text = fh.read()
-        self.assertIn("scope-end.py", text)
-        self.assertLess(text.index("scope-end.py"), text.index("### 5.8 Register the scope"))
+        step = text[text.index("### 5.8 Register the scope"):]
+        command = step[step.index("```bash"):step.index("```\n")]
+        self.assertRegex(command, r'scope-end\.py "[^"]+" && \\\n.*plans-index\.py add')  # any nonzero exit stops it
 
 
 if __name__ == "__main__":

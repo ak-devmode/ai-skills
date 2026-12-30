@@ -52,7 +52,7 @@ Log Phase 0 in the progress file.
 ## 5. Execution Rules
 
 1. Read the plan and progress file at the start of each invocation.
-2. Find the first task without a completed progress entry, or a failed task that should be retried.
+2. Find the first task whose latest progress entry does not complete it: none, `FAILED`, `WAITING_HUMAN`, or a review that has not come.
 3. If the next task is `HUMAN`, do not execute it. Log `WAITING_HUMAN`, tell the user what to do, and go on with what does not need it (`SKILL.md` §6.10).
 4. If the next task is `AI`, execute it fully, log it, and continue.
 5. If the next task is `AI+HUMAN_REVIEW`, execute it, log it, and say what there is to review; only tasks that build on it wait.
@@ -104,4 +104,4 @@ When every task is `DONE` or `SKIPPED`:
 
 ## 10. Handoff
 
-End every turn with the three lines of `SKILL.md` §6.12 (state, what changed, what is waiting). When stopping, add the exact resume prompt, such as `continue plan 39.2`.
+End every turn with the three lines of `SKILL.md` §6.12 (state, what changed, what is waiting). When stopping, put the exact resume prompt above them, such as `continue plan 39.2`.

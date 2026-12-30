@@ -1,7 +1,7 @@
 """next-work.py, and the two ruled tables it leans on (scope 13.3 Tasks 3.2, 3.3, 3.7).
 
 Approach: a throwaway plans folder with real index rows (written by plans-index.py), plan stubs, a
-times.jsonl and an outbox; the script runs as a driver runs it. The build-ahead and stopped-promotion
+times.jsonl; the script runs as a driver runs it. The build-ahead and stopped-promotion
 tables are skill text, so their tests read the tables where they live and compare each example with the
 ruling, and check that every quoted STOP is one ship.py can really print.
 """
@@ -11,6 +11,7 @@ import os
 import re
 import tempfile
 import unittest
+from unittest import mock
 
 from _helpers import REPO, SCRIPTS, run
 
@@ -36,9 +37,13 @@ class Base(unittest.TestCase):
         self.root = os.path.realpath(self.tmp.name)
         self.plans = os.path.join(self.root, "plans")
         self.scope = os.path.join(self.plans, "7-demo")
-        self.box = os.path.join(self.root, "outbox")
-        os.makedirs(self.scope)
-        os.makedirs(self.box)
+        self.box, own = os.path.join(self.root, "outbox"), os.path.join(self.root, "own")
+        for d in (self.scope, self.box, own):
+            os.makedirs(d)
+        env = mock.patch.dict(os.environ, {"PACKET_OUTBOX": own})
+        env.start()
+        self.addCleanup(env.stop)
+        self.own = own
         self.put("README.md", "# Plans\n\n**Index render:** local\n", self.plans)
 
     def put(self, name, text, folder=None):
@@ -53,9 +58,10 @@ class Base(unittest.TestCase):
                     "--folder", "7-demo", "--desc", f"Phase {unit} — Demo: d", "--creator", "t")
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 
-    def card(self, pid, unit, status="open", door="one-way"):
-        self.put(f"{pid}.json", json.dumps({"id": pid, "unit": unit, "title": f"title {pid}", "door": door}), self.box)
-        self.put(f"{pid}.state.json", json.dumps({"status": status}), self.box)
+    def card(self, pid, unit, status="open", door="one-way", box=None):
+        box = box or self.box
+        self.put(f"{pid}.json", json.dumps({"id": pid, "unit": unit, "title": f"title {pid}", "door": door}), box)
+        self.put(f"{pid}.state.json", json.dumps({"status": status}), box)
 
     def go(self, code):
         p = run("next-work.py", "--scope", self.scope, "--outbox", self.box, "--json")
@@ -85,18 +91,40 @@ class KeepGoing(Base):
         self.assertEqual((got["7.1"]["state"], got["7.2"]["state"]), ("WAITING", "RUN"))
         self.assertIn("pk-aaaaaaaa", got["7.1"]["why"])
 
-    def test_nothing_left_shows_every_open_card_of_the_scope_together(self):
+    def test_nothing_left_without_alex_names_what_waits(self):
         self.phase("7.1", "✅ Done (2026-01-01)")
         self.phase("7.2", "⏸ Waiting (2026-01-02) — gate E: a choice")
-        self.card("pk-one00000", "7.2")
+        got = self.go(1)
+        self.assertIn("NOTHING LEFT WITHOUT ALEX", got["next"])
+        self.assertIn("gate E: a choice", got["phases"]["7.2"]["why"])
+
+    def test_open_packets_of_the_scope_come_from_the_own_box_and_the_lanes(self):
+        self.phase("7.2", "⏸ Waiting (2026-01-02) — gate E: a choice")
+        self.card("pk-own00000", "7.2", box=self.own)
         self.card("pk-two00000", "7.1-lane", door="two-way")
         self.card("pk-closed00", "7.2", status="closed")
         self.card("pk-other000", "70.2")
         self.card("pk-nounit00", "adhoc")
         got = self.go(1)
-        self.assertEqual([c["id"] for c in got["cards"]], ["pk-one00000", "pk-two00000"])
+        self.assertEqual([c["id"] for c in got["cards"]], ["pk-own00000", "pk-two00000"])
         self.assertEqual([c["id"] for c in got["unplaced_cards"]], ["pk-nounit00"])
+        self.card("pk-odd00000", "7.2", status="opne")
+        self.assertEqual(run("next-work.py", "--scope", self.scope, "--outbox", self.box).returncode, 2)
+        self.assertEqual(run("next-work.py", "--scope", self.scope, "--outbox", self.box + "x").returncode, 2)
+
+    def test_only_a_phase_behind_a_parked_one_is_nothing_to_take(self):
+        self.phase("7.1", "⏸ Waiting (2026-01-02) — gate E: production")
+        self.phase("7.2", "📝 Draft (2026-01-01)", "7.1")
+        got = self.go(1)
+        self.assertEqual(got["phases"]["7.2"]["state"], "AHEAD")
         self.assertIn("NOTHING LEFT WITHOUT ALEX", got["next"])
+        self.assertIn("§6.11", got["next"])
+
+    def test_a_mark_inside_the_reason_does_not_change_the_state(self):
+        self.phase("7.1", "⏸ Waiting (2026-01-02) — gate E: 7.0 is ✅, the go is not")
+        self.phase("7.2", "📝 Draft (2026-01-01)", "7.1")
+        self.phase("7.3", "🔄 In Progress (2026-01-02) — the ⏸ from yesterday is over, ⛔ none")
+        self.assertEqual(self.states(1), {"7.1": "WAITING", "7.2": "AHEAD", "7.3": "RUNNING"})
 
     def test_what_the_records_do_not_say_is_unknown_never_guessed(self):
         self.phase("7.1", "📝 Draft (2026-01-01)", None)                       # no line
@@ -126,9 +154,8 @@ class KeepGoing(Base):
 
     def test_a_damaged_record_and_a_missing_folder_are_errors(self):
         self.phase("7.1", "📝 Draft (2026-01-01)")
-        self.put("pk-bad00000.state.json", "{", self.box)
-        self.assertEqual(run("next-work.py", "--scope", self.scope, "--outbox", self.box).returncode, 2)
-        self.assertEqual(run("next-work.py", "--scope", self.scope, "--outbox", self.box + "x").returncode, 2)
+        self.put("times.jsonl", "{\n")
+        self.assertEqual(run("next-work.py", "--scope", self.scope).returncode, 2)
         self.assertEqual(run("next-work.py", "--scope", self.scope + "x").returncode, 2)
 
     def test_the_stub_template_carries_the_line_and_unfilled_it_is_unknown(self):

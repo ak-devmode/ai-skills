@@ -321,7 +321,7 @@ def next_line(scope, unit, plan=None, blocked=None, gate_open=False):
     unit stays open, so nothing comes next. `gate_open`: the gate has open problems, which the driver
     may go past (advisory), but the scope is not called ready to close (13.6-cards-r3-07)."""
     if blocked:
-        return f"**Next:** {unit} stays open: {cell(blocked)}. The run stops here."
+        return f"**Next:** {unit} stays open: {cell(blocked)}. Its line of work stops here."
     rows, own, plans = index_rows(scope), plan, []
     for name in os.listdir(scope):
         m = re.match(r"(\d+)\.(\d+)-.*PLAN\.md$", name)
@@ -397,7 +397,7 @@ def main(argv=None):
     ap.add_argument("--phase", type=int)
     ap.add_argument("--projects", default=vl.PROJECTS)
     ap.add_argument("--changed", action="append", default=[], metavar="screen|data|contract: WHAT")
-    ap.add_argument("--blocked", metavar="WHY", help="what keeps the unit open; the run stops here")
+    ap.add_argument("--blocked", metavar="WHY", help="what keeps the unit open; its line of work stops here")
     ap.add_argument("--no-write", action="store_true")
     a = ap.parse_args(argv)
     scope = os.path.abspath(os.path.expanduser(a.scope))

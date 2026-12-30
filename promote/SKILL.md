@@ -151,8 +151,8 @@ PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scri
   - `next: wait` → checks still running: re-run the call every 5 min; after 90 min it is `alex`.
   - `next: review` → the head has commits no review saw (a /ship fix is one). Run `/review` for
     the unit at the PR head, and `/verify` if the verdict gate then asks for it; retry the call.
-  - `next: alex` (or no `next:` line) → STOP: quote the `[FAIL]` lines and the `NOT MERGED` /
-    `PACKET` line to Alex.
+  - `next: alex` (or no `next:` line) → STOP, and take it as §4.1 says: find the cause first. Only what
+    is Alex's to do goes to him, with the `[FAIL]` lines and the `NOT MERGED` / `PACKET` line.
 - [ ] **Never work around driver-merge's rules** (the App approval, and the narrow `--admin`
       case where no App is installed). A refusal naming the App config is a setup step for
       Alex, never a reason to merge by hand with `--admin`.
@@ -178,7 +178,7 @@ only from a line a person types, so never send `/ship` into a pane yourself (`pa
 - [ ] **Wait** as a background command: `python3 ~/Projects/ai-skills/scripts/ship-handoff.py wait
       --pane <id> --worktree <dir> --pr <n> --scope <scope folder> --unit <unit>`. Its last line is
       `result: …`: `merge` → retry §3.2's call with `--repo <dir>`; `review` → as `next: review`,
-      then retry; `alex`, `gave-up` or `timeout` → STOP, quoting the line.
+      then retry; `alex`, `gave-up` or `timeout` → STOP, taken as §4.1 says.
 - [ ] **After the merge**, close the pane (`~/Projects/ai-skills/scripts/herdr-ui.py close <id>`), then remove `<tmp>` if you made
       it. `worktree remove` refuses only a dirty tree, not unpushed commits, so check both first:
       `git -C <tmp> status --porcelain` and `git -C <tmp> log --oneline origin/<headRefName>..HEAD` must
@@ -246,6 +246,8 @@ included). `--whole-tip` also holds the level below until its PR is open, and a 
 
 ## 4. Diagnose a STOP
 
+The driver's turn ends as `/plan` §6.12 says, `STOP` line included.
+
 ### 4.1 Who takes it
 
 **The driver that started the promotion takes its STOP** (Alex, 2026-12-29); for a run Alex typed, that
@@ -254,13 +256,15 @@ through the normal review and checks, and resume (§3.5 says who types it). It b
 (`/plan` §6.9) only when the driver cannot fix it, or when the fix is itself a one-way door. Never skip
 a failed check, widen the promotion, or give the production yes to get past one.
 
-**Production half-promoted** (a STOP after some of the run's main merges, or a main deploy that failed)
-is a card straight away, "Production is half-promoted" first in its title, posted at once and said in
-the terminal; the driver works on the fix meanwhile.
+**Production half-promoted** (some of the run's main merges are in and others are not, or a main deploy
+is not proven) is a card straight away, not at the end of the run, and is said in the terminal; the
+driver works on the fix meanwhile. Its first words give the reason: "Production is broken" when the live
+service fails, else "Promotion stopped half-way". A STOP in the heal after every main merge is proven
+is neither.
 
 | STOP | What it is | Goes to |
 |---|---|---|
-| `gating check(s) failed` | a broken test, or a flake | Fix on develop, reviewed, then re-plan |
+| `gating check(s) failed` | a broken test, or a flake | Fix: a flake is resumed; else a reviewed PR on develop, added to the scope's PR block (§2.2), then a new plan |
 | `does not merge even with`, `edit(s) lost under` | the heal meets a conflict or would drop a hotfix | Fix: land the hotfix down by a reviewed PR |
 | `still pending after` | CI, a deploy or GitHub is slow | Fix: find what is stuck, then resume |
 | `git fetch failed` | the network or a login agent | Fix, then resume |
@@ -281,11 +285,11 @@ the terminal; the driver works on the fix meanwhile.
 | `has no PR block` | §2.2, then re-plan |
 | `not merged into develop — merge it with driver-merge (promote SKILL §3) first` | Run §3.2's driver-merge loop from the driver pane, then resume |
 | driver-merge `the gate's checkout … is at …, not the PR head` | `--repo` was not at the PR head; re-pick it per §3.2 |
-| driver-merge `NOT MERGED` (§3.2) | Follow its `next:` line per §3.2: `ship` goes to §3.2.1, only `alex` (with its `PACKET`) goes to Alex |
-| `ship-handoff: refused` / `result: alex\|gave-up\|timeout` (§3.2.1) | /ship could not take or finish the PR; quote the line to Alex, then re-run §3.2 once he answers |
+| driver-merge `NOT MERGED` (§3.2) | Follow its `next:` line per §3.2 |
+| `ship-handoff: refused` / `result: alex\|gave-up\|timeout` (§3.2.1) | /ship could not take or finish the PR: fix the PR yourself (§4.1), then re-run §3.2 |
 | `no reviewer identity` / `not installed on <org>` / `must be mode 600` | §2.3 setup is incomplete — Alex's step; never work around it |
 | `[after.main] script … is missing or not executable` | Fix the path or its mode in the docs repo, then re-plan; nothing has moved |
-| `#N does not pick cleanly onto <level> (<files>)` | A named scope is a card (§4.1). Else resolve by hand: the driver runs the `git cherry-pick -x` it prints on a branch off that level and opens the PR with the `cherry picked from` line kept; merging it there is Alex's, so that is a card too. Then resume, or run it again if the plan itself stopped (no run id). Never pick the PR's own commits instead |
+| `#N does not pick cleanly onto <level> (<files>)` | A named scope is a card (§4.1). Else resolve by hand: the driver runs the `git cherry-pick -x` it prints on a branch off that level and opens the PR with the `cherry picked from` line kept. Reviewed and green, it is the driver's to merge into staging; into main it is a card. Then resume, or run it again if the plan itself stopped (no run id). Never pick the PR's own commits instead |
 | `main is done, but its after script … exited N` | Main is live; read the footprint-deploy run it names, fix that, then resume |
 | `needs Alex's yes on the engine's TTY` | Hand Alex the `--to main` line to run himself in a pane (§3.3) |
 | `prod merge declined` | Alex said no; nothing more to do unless Alex re-runs |
@@ -298,10 +302,9 @@ the terminal; the driver works on the fix meanwhile.
 | `CD workflow push trigger unreadable` / `cd_workflow … not readable` | Fix the workflow shape or `cd_workflow` in ship.toml |
 | `merge-tree … failed` | Install git >= 2.38 on this machine, then resume |
 | `Traceback` (no STOP line) | An engine bug: quote the last frames, fix it in ai-skills as its own reviewed change (its merge is Alex's, `/plan` §6.10); do not resume blind |
-| `partly on <level>` | A PR landed by hand in part; work out what is missing and open the PR for it. Merging it into that level is Alex's: a card |
+| `partly on <level>` | A PR landed by hand in part; work out what is missing and open the PR for it, merged as the row above for a pick says |
 | `… and its down-pick onto <level> …` / `even after down-pick #N` | The hotfix conflicts on the lower level: land it there by hand (a PR keeping the hotfix), then resume |
 | `down-pick PR #N was closed by hand` | Reopen it or land the hotfix by hand, then resume |
-| `gating check(s) failed` | Read the failed run's log; fix on develop, re-plan |
 | `lacks ruleset-required …` | Re-run `ship.py init`: it adds the checks GitHub already requires (§2.1) |
 | `waited N min for its turn: … locked by run …` | The holder is live but slow: see what it waits on, then resume this run (it queues again) |
 | `locked by run … expired` | The holder died or stalled: resume it on its host, or `ship.py unlock --config … --force <repo>/<level>` (`<repo>` for all its levels) — breaking it is Alex's call |

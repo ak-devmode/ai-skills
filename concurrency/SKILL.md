@@ -1,6 +1,6 @@
 ---
 name: concurrency
-version: 0.16.0
+version: 0.16.1
 description: |
   ONE responsibility: map what can run in parallel and what cannot, against a
   clear set of rules — re-derived from repo ground truth on every run, never
@@ -69,8 +69,10 @@ Input: a scope folder (plan stubs + PLANS-INDEX row) or an explicit task list
 **4.0 Evidence rules — never take the scope's word for it.** Every
 classification is re-derived from ground truth on every run: no cached DAG,
 no trust in a prior run, no trust in stub prose.
-- Claimed "done" / "already exists" ⇒ content-grep `origin/<trunk>` after a
-  fetch (done means written). Claimed "missing" ⇒ same grep (landed ≠ absent).
+- **The base** is `origin/<trunk>` after a fetch, or the scope's local branch where `/plan` §6.10
+  collects the work there. It is the base for every check here and every lane in §6; a lane that needs
+  a local-only base stays on this machine.
+- Claimed "done" / "already exists" ⇒ content-grep the base (done means written). Claimed "missing" ⇒ same grep (landed ≠ absent).
 - Claimed touch-set ⇒ derive the real one by grepping the code the task names
   (files, tables, protos, routing keys). The derived set wins on conflict.
 - Claimed blocker ⇒ verify it still blocks — a gate may have been passed
@@ -195,7 +197,7 @@ printed plan is what Alex can stop or change, at any time.
 
 Per partition, in this order:
 1. **Claim the lane's fixed slot** (Alex, 2026-11-16): `~/Projects/ai-skills/scripts/lane-slot.py
-   claim <repo> a<N> --branch concurrency/<scope>-<task> --base origin/<trunk>`, where `a<N>` is
+   claim <repo> a<N> --branch concurrency/<scope>-<task> --base <the base, §4.0>`, where `a<N>` is
    any slot of that repo not in use. Each repo keeps six reusable worktrees
    `<repo>.lanes/a1..a6`, trusted once by `pretrust.py` (Alex runs it per repo per machine), so
    no lane meets the folder-trust dialog; the claim refuses a slot still holding uncommitted or
@@ -333,7 +335,9 @@ A lane's question to Alex is a packet, not prose in a pane. `scripts/README.md` 
   --context … --option "label::why" … --recommended N --evidence … --blocks …` (a data-model packet adds `--type data-model --payload-file <F>`; F is JSON
   `{"tables":[{"name","change","columns":[{"name","before","after","changed"}]}]}`,
   see `scripts/tests/fixtures/packets/valid/data-model-one-way.json`). The lane prints `PARKED <id>` and stops that
-  line of work; the driver gives other work to other lanes (`/plan` §6.10). **While parked it makes no commits outside `plans/`** — `check-reply`
+  line of work. On that signal the driver starts the phase's wait (`phase-clock.py wait <plan> --card <id>`;
+  where the clock refuses, the index row goes to `⏸ Waiting`), so `next-work.py` sees the park until the
+  reply resumes it, and gives other work to other lanes (`/plan` §6.10). **While parked it makes no commits outside `plans/`** — `check-reply`
   refuses a reply to a one-way packet once code has moved past the packet's sha, and the
   only way out is `packet.py stale <id>` and a fresh packet.
 - **Write the card short** (packet.py enforces the caps; `scripts/README.md` has the
@@ -423,7 +427,7 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   run the new or changed test against the pre-fix commit, show it failing, then show it passing,
   and paste both tails into the hand-back. The driver checks the proof before the PR. A finding
   whose fix demand is a runtime check ("run it through the real resolver", "one staging check")
-  is open until that check is done, or the driver decides it is not worth doing and writes why in the hand-back and `TO-DO.md`.
+  is open until that check is done.
 - **The re-review is not optional.** When a fix changes query or logic shape (more than a comment,
   test or rename), a fresh pane re-reviews the fix commits before landing. Why: on WellMed 230.4
   the lane's hand-back said the `emr_YYYY` resolver path was unverified, and review r1-03 asked
@@ -432,8 +436,8 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   finding as fixed by its id and merged on green. The result was a pharmacy frontline 500
   (42P01) on dev, which blocked the team for 2 days.
 - **"Unverified" in a hand-back is an open item, not prose.** Each one goes on the merge gate
-  (§8). It is closed by evidence, or by the driver's decision (`/plan` §6.10), which the phase report
-  names. A risk that cannot be undone is Alex's (`/plan` §6.9).
+  (§8). It is closed by evidence. Only one that blocks nothing may go to `TO-DO.md` instead, by the
+  driver's decision (`/plan` §6.10), which the phase report names.
 - **Fix-until-SHIP lanes — the loop runs in the lane, not through the driver** (Alex, 2026-11-20).
   Relaying every review to a new fix writer by hand made the driver the bottleneck: WellMed 231's
   fix round 2 ran 14 fix and review cycles, each waiting on the driver to read, brief and relaunch.
@@ -458,13 +462,13 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
 
 ## 8. Collection & teardown
 
-- **Promotion after the merges: ask Alex** "Should I run /promote to staging?" and wait for his yes
-  (`/promote` §1). `/promote <scope> --to staging` (scope 11) picks exactly the scope's PRs per repo in tier order, waits for CI, merges
+- **Promotion after the merges**, only for a scope whose `Target end` is staging or production (or that
+  names none): ask Alex "Should I run /promote to staging?" and wait for his yes (`/promote` §1). `/promote <scope> --to staging` (scope 11) picks exactly the scope's PRs per repo in tier order, waits for CI, merges
   with the review App, proves each deploy on the serving colour (chatwoot excepted: its adapter
   promotes the whole tip and prod deploys on cron, D27) and heals the ladder, then prints
   `DONE` or one `STOP` line to diagnose. The main leg is Alex's to type. A footprint that follows
   staging on a schedule (Padma) is held by a `freeze` entry in its release-control file, which Alex merges.
-- Report per partition: branch, commit shas, `PARTITION-DONE` seen or not, any
+- The driver's own turn ends as `/plan` §6.12 says. Report per partition: branch, commit shas, `PARTITION-DONE` seen or not, any
   packet still open (`PARKED <id>` with no `CLOSED`), test evidence from the pane tail. Split fixed vs NOT-fixed explicitly.
 - **A box lane comes home by fetch, never by push:** `~/Projects/ai-skills/scripts/
   placement.py fetch-back --repo <local repo> --machine <host> --branch <b>` copies the
@@ -519,7 +523,7 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
 1. Evaluate first — bail to `/plan` if parallelism isn't worth it; else print the plan and dispatch. No question, no flag.
 2. Refuse-to-parallelize default; uncertainty serializes.
 3. Panes: 3x2 per lanes tab, and **4-6 working agents** on the MacBook Air across all
-   workspaces (Alex, 2026-12-24). 7-8 is a stopgap that warns; past 8, use homelab2026 or queue. More
+   workspaces (Alex, 2026-12-24). 7-8 is a stopgap that warns; past 8, use the other machine or queue. More
    partitions queue for the next frontier. Two independent limits bind (WellMed
    149.2, 13 Opus lanes at once, 2026-09-29): **CPU**, where Go lint/test baselines
    drove load to ~100 on 10 cores (renice worker trees `+10`, `herdr` §7), and the

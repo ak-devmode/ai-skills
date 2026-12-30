@@ -40,11 +40,8 @@ Design record: `plans/archive/3-concurrency/scope.md` (ai-skills, archived).
 
 ## 2. Preconditions — check ALL before anything else
 
-- [ ] Load the `herdr` skill (workflow layer: naming, worktree lifecycle, worker
-      launch/trust, layout, routing) AND run `herdr --skill` (raw CLI mechanics).
-      This skill = WHAT to dispatch; the `herdr` skill = the workflow; `herdr
-      --skill` = the raw CLI. The `herdr` skill's §1 preconditions (server up, in a pane)
-      must pass.
+- [ ] Load the `herdr` skill: how to drive either Herdr (naming, worktree lifecycle, launch and
+      trust, layout, routing). This skill = WHAT to dispatch. Its §1 preconditions must pass.
 - [ ] Target repo identified, trunk known (`develop` for wellmed/pmg, `main`
       otherwise), `git fetch` run. Never dispatch from a dirty primary tree
       without surfacing it first.
@@ -152,8 +149,8 @@ recommendation that rides the §5.2 confirmation, never a silent choice.
    do not ask when he has said nothing); spread a train across accounts rather than
    draining one. Ties go to the account's home machine (the script already orders them).
 3. **Box gates — check before recommending the box:** its ai-skills clone must have every commit
-   of origin/main, or its lanes run old rules. `placement.py recommend` and `herdr-slot.py claim
-   --machine` ask origin and refuse a clone that is behind or cannot be checked, printing the
+   of origin/main, or its lanes run old rules. `placement.py recommend` and `herdr-ui.py --machine
+   … start` ask origin and refuse a clone that is behind or cannot be checked, printing the
    command that fixes it. Give Alex that command, or place the lane here; never pull that clone
    yourself, a session there may be using it. Then the repo: the box builds from its own clone,
    so the commit the lane's brief builds on must be on origin. That base is
@@ -198,43 +195,32 @@ opt-in. On anything but an explicit `y`, stop without dispatching.
 
 ## 6. Dispatch — on `y` from §5.2 (3x2 panes per lanes tab, 4-6 working agents — §9.3)
 
-Per partition, in this order (syntax authority: `herdr --skill`):
+Per partition, in this order:
 1. **Claim the lane's fixed slot** (Alex, 2026-11-16): `~/Projects/ai-skills/scripts/lane-slot.py
    claim <repo> a<N> --branch concurrency/<scope>-<task> --base origin/<trunk>`, where `a<N>` is
-   the grid slot the lane gets in step 1b. Each repo keeps six reusable worktrees
+   any slot of that repo not in use. Each repo keeps six reusable worktrees
    `<repo>.lanes/a1..a6`, trusted once by `pretrust.py` (Alex runs it per repo per machine), so
    no lane meets the folder-trust dialog; the claim refuses a slot still holding uncommitted or
-   unpushed work. The pane's cwd is the slot folder (`pane run <pane> "cd <slot> && <launch>"`).
-   A seventh concurrent writer on the same repo, or a repo not yet pre-trusted, falls back to a
-   worktree of its own (`herdr` §3), claimed in step 1b like any slot, and its trust dialog. No
-   `--env` for any seat (the glm override is inline in its launch command; `herdr` skill §6). Workspace label = run name only (`<scope> run`); seat identity
-   goes on the PANE per the `herdr` skill §2 (naming).
-1b. **Layout + naming: `herdr` §5 and §2.** Agents go in a new `<scope> lanes` tab in the
-   driver's workspace (3x2 max). Get each lane's pane from `~/Projects/ai-skills/scripts/herdr-slot.py
-   claim --scope <scope> --name <task> --cwd <slot folder> [--machine homelab2026 --workspace ID]`,
-   which prints `<pane> <a1..a6> <tab>` and builds the tab when needed. What a printed pane
-   guarantees is in `herdr` §5; a claim that fails (exit 1) hands out no pane, so launch nothing.
-   Exit 4 = past the limit,
-   ask Alex, then `--over`. Never in Alex's main tab, and never in
-   a pane that was not claimed. Pane identity in one call
-   (rename + sidebar metadata, read back): `~/Projects/ai-skills/scripts/herdr-pane.sh name <pane> <task>`
-   (`--machine <host>` for a box pane).
-2. Log it BEFORE the lane runs (Alex 97) — `~/Projects/ai-skills/scripts/dispatch-log.py --scope <scope>
-   --task <task> --seat <seat> --branch <b> --worktree <w> --pane <id> --machine <host> --account <key>
-   --status dispatched` (appends to `~/.config/herdr/concurrency-log.jsonl` and reads the line back).
-   `--pane` is required. The claim already made the pane a lane's, helper, review and fix panes
-   included; this record adds seat, branch and account. A lane that follows `/plan` Phase 0 tries to
-   register as the driver, and `dispatch-log.py` refuses it (exit 3) until `herdr-slot.py free`
-   releases the pane: a `done` or `failed` record does not. Who may pass `--driver` is `/plan` §5.8.2.
-   A record for a pane id closes any earlier driver registration of that id.
-2b. **Deliver the brief before the launch, and gate the launch on it:** `~/Projects/ai-skills/scripts/lane-brief.py
+   unpushed work. A seventh concurrent writer on the same repo, or a repo not yet pre-trusted, falls
+   back to a worktree of its own (`herdr` §3) and its trust dialog. No `--env` for any seat (the
+   glm override is inline in its launch command; `herdr` §6).
+2. **Deliver the brief, and gate the launch on it:** `~/Projects/ai-skills/scripts/lane-brief.py
    put [--machine <host>] --dir <briefs dir> <files…>` copies and reads every file back by sha256; launch only
    on exit 0. A plain `scp` whose exit is ignored started a WellMed 231 lane on a brief that was not there.
-3. Launch the seat's command (§3) in the created pane via `pane run` — under the placed
-   account: `claude-<account>` / `codex-<account>` (`herdr` skill §6), on either machine.
-   claude/glm workers append `--dangerously-skip-permissions` (`herdr` skill §4: clears the
+3. **Launch the seat's command (§3)** under the placed account, `claude-<account>` / `codex-<account>`:
+   `~/Projects/ai-skills/scripts/herdr-ui.py [--machine homelab2026] start "<task>" --scope <scope>
+   --cwd <slot folder> [--workspace <id there>] -- <command>` (`--workspace`: `herdr` §5). It opens, names and claims the lane's place in the `<scope> lanes`
+   tab, then runs the command, and prints the lane's address; `herdr` §5 has the layout, what a
+   start guarantees and its exits (4 = past the limit: ask Alex, then `--over`).
+   claude/glm workers append `--dangerously-skip-permissions` (`herdr` §4: clears the
    fresh-worktree trust dialog + tool prompts; safe via worktree +
    no-push isolation). Never on the driver.
+3b. **Add seat, branch and account to the log** (Alex 97) — `~/Projects/ai-skills/scripts/dispatch-log.py --scope <scope>
+   --task <task> --seat <seat> --branch <b> --worktree <w> --pane <id> --machine <host> --account <key>
+   --status dispatched` (in the app `--terminal <id>` for `--pane <id>`). The start already made the terminal a
+   lane's, helper, review and fix ones included: a lane that follows `/plan` Phase 0 and tries to
+   register as the driver is refused (exit 3) until `herdr-ui.py close` releases it. A `done` or
+   `failed` record does not. Who may pass `--driver` is `/plan` §5.8.2.
 4. First instruction in every dispatched prompt: the task brief, then: commit locally when done; NEVER push,
    NEVER open a PR, NEVER merge; end by running
    `~/Projects/ai-skills/scripts/lane-signal.py done <run> <task> <one-line result>` as a tool
@@ -244,9 +230,9 @@ Per partition, in this order (syntax authority: `herdr --skill`):
    the file.
    Every seat additionally gets the §7.2 in-pane reporting instruction
    (`GATE-PASSED` / `GATE-BLOCKED` / `FIX-DONE` printed in its own pane, **never
-   SendMessage**), and every brief includes: "If you need a helper terminal or sub-agent pane,
-   run `~/Projects/ai-skills/scripts/herdr-pane.sh helper` (prints the
-   id of the next free pane in the lanes grid) — never `herdr pane split`, a new tab or a new
+   SendMessage**), and every brief includes: "If you need a helper terminal or a review, run
+   `~/Projects/ai-skills/scripts/herdr-ui.py start "<name>" --over --cwd <folder> -- <command>`
+   (prints its address) — never `herdr pane split`, a new tab or a new
    workspace, and never close a pane."
    Every brief also carries the decision-packet rule (§7.2.1): "At a choice that neither
    this brief nor the scope answers (`/plan` §6.9 says what counts; a changed screen, table or
@@ -268,40 +254,34 @@ Per partition, in this order (syntax authority: `herdr --skill`):
 
 **Placed on the box** (`machine=homelab2026`), steps 1–4 change only in where they
 point — `herdr` skill §6.1 has the mechanics:
-- every herdr command carries `herdr --machine <host>`, and every pane/workspace id comes
-  from that server's JSON (ids are per server: the box has its own `w1:p1`);
-- `--cwd ~/<repo path under $HOME>` (remote worktree paths must start with `~/`) and
+- every `herdr-ui.py` command carries `--machine <host>`, and every address comes from its output
+  (ids are per server: the box has its own `w1:p1`);
+- `--cwd` = the checkout's whole path on the box (`~` would be this machine's home) and
   `--base` = the origin ref §5.1 step 3 checked, not always `origin/<trunk>`;
-- log every record of a box lane on the box too (`ssh <host>
-  ~/Projects/ai-skills/scripts/dispatch-log.py …`, same flags): a box lane's record
-  closes any stale driver registration of that pane id there. No box pane is a driver
-  unless a driver registered it on the box;
+- step 3b's record goes to the box's own log (`ssh <host>
+  ~/Projects/ai-skills/scripts/dispatch-log.py …`, same flags), where the start claimed the lane;
 - the box runs its own clones at the same `$HOME`-relative paths, ai-skills included
-  (`~/Projects/ai-skills`, which the brief's `herdr-pane.sh helper` line calls). No
-  slot is claimed there while that clone is behind origin/main (§5.1 step 3).
+  (`~/Projects/ai-skills`, which the brief's helper line calls). No
+  lane starts there while that clone is behind origin/main (§5.1 step 3).
 
 ## 7. Supervision & coordination
 
-**7.1 herdr state layer (all seats)**
+**7.1 State layer (all seats)**
 - PRIMARY wait for every seat is the lane's **signal file**, not printed text (2026-11-16):
-  `lane-signal.py wait <run> --lane <task>=<pane> … [--machine homelab2026]` as a background
+  `lane-signal.py wait <run> --lane <task>=<address> … [--machine homelab2026]` as a background
   job. It returns one line per event — `DONE`, `BLOCKED`, `IDLE-NO-SIGNAL` (idle past
   `--idle-min` with no file: read the pane, the lane may have finished and paraphrased its
   ending, or be waiting on something), `TIMEOUT` — and the driver re-arms it for the rest.
   Regex waits on printed markers missed paraphrased endings (a fix writer sat finished for 3 h,
   go-live retro 2026-11-03) and fired on markers quoted in the prompt; keep
-  `herdr pane wait-output … --regex "PARKED |GATE-BLOCKED"` only for the content markers below,
+  `herdr-ui.py wait <lane> --regex "PARKED |GATE-BLOCKED"` only for the content markers below,
   never as the completion signal. A parked lane never prints `PARTITION-DONE` until it
-  resumes and finishes, so a wait on that marker alone sleeps through its question. State waits are secondary. Codex and
-  Claude both report a finished turn as `done`, and herdr turns it into `idle` once someone has
-  looked at the pane, so a wait for only one of the two can hang after the work is finished (codex
-  0.180.0, 2026-12-28: `--until idle` timed out on a pane that stayed `done`). Leave `--until` out,
-  which takes `idle`, `done` or `blocked`. Use `agent wait --until blocked` for
-  needs-attention alerts.
-- On `blocked`: `herdr notification show` naming pane label + last visible
-  lines; do not answer another agent's permission prompts on its behalf.
-- Read output with `pane read --source detection` (or `visible`) — never
-  `recent` (`herdr` §7).
+  resumes and finishes, so a wait on that marker alone sleeps through its question. State waits are
+  secondary: a finished turn reads `done`, and `idle` once someone has looked at the pane.
+  `herdr-ui.py wait <lane>` returns on `idle`, `done` or `blocked`.
+- On `blocked`: tell Alex the lane's name and its last visible lines; do not answer another
+  agent's permission prompts on its behalf.
+- Read output with `herdr-ui.py read <lane>`.
 - Record every terminal state with `dispatch-log.py … --pane <id> --status done|blocked|failed
   --tail "<lines that prove it>"`. That is the task's outcome; the pane stays a lane's until freed.
 
@@ -325,8 +305,8 @@ panes. Workers never `SendMessage` the supervisor.
   `PARKED <id>` and prints `PARTITION-DONE` once it resumes and finishes). For fix rounds, also one line per
   finding: `<id> fixed <sha>` / `<id> todo <one line>` so the driver can
   disposition without reading prose.
-- **Supervisor loop:** a background watcher polls `herdr agent get` and wakes the
-  driver only when an idle agent's `--source detection` tail shows an actionable
+- **Supervisor loop:** a background watcher polls `herdr-ui.py list` and wakes the
+  driver only when `herdr-ui.py read` of an idle agent shows an actionable
   marker — `PARKED`, `PACKET` and `GATE-BLOCKED` included — (or `API Error` / `Usage limit`).
   On every wake the driver first runs `packet.py flush --driver --outbox <each lane's
   outbox>` (§7.2.1). Waking on bare `idle` is noise: a
@@ -335,10 +315,10 @@ panes. Workers never `SendMessage` the supervisor.
 - A `GATE-PASSED` is a SIGNAL, never proof: the supervisor re-verifies from
   the branch (lint, build, tests) BEFORE launching the review or releasing
   downstream partitions.
-- **Driver → worker is fine:** `herdr agent prompt <name> "<text>"` delivers with
-  no approval. It can **paste without submitting** (the text sits in the input
-  box, the agent stays `idle`): after every prompt wait a few seconds and send
-  `enter` if still idle. A prompt to a working agent queues and runs next turn.
+- **Driver → worker is fine:** `herdr-ui.py send <lane> "<text>"` delivers with
+  no approval. In the terminal version it can **paste without submitting** (the text sits in the input
+  box, the agent stays `idle`): wait a few seconds, and if still idle `herdr agent send-keys <pane>
+  enter`. Text sent to a working agent queues and runs next turn.
   `"<text>"` here is text the driver wrote; text it did not write (a pasted reply)
   goes through the file + argv relay of §7.2.1, never into the command line.
 - **Ghost text in the input box is Claude Code's autocomplete suggestion**, not
@@ -401,9 +381,10 @@ A lane's question to Alex is a packet, not prose in a pane. `scripts/README.md` 
      what is being checked. A refusal goes back to Alex verbatim; nothing is relayed.
      An empty or unreadable `<file>` is a refusal too (no lane tag) — fail closed.
   3. On `OK`, relay with the text as an argv element no shell parses:
-     `python3 -c 'import subprocess,sys; subprocess.run(["herdr","agent","prompt",sys.argv[1],open(sys.argv[2]).read()],check=True)' <lane> <file>`
-     (+ `enter`, §7.2). `herdr agent prompt` takes the text only as an argument, so this
-     is the form; `herdr agent prompt <lane> "<reply>"` is not.
+     `python3 -c 'import os,subprocess,sys; subprocess.run([os.path.expanduser("~/Projects/ai-skills/scripts/herdr-ui.py"),"reply",sys.argv[1],open(sys.argv[2]).read()],check=True)' <lane> <file>`
+     (a box pane: `"--machine","<host>",` before `"reply"`). It refuses when the tag names another
+     terminal or the agent is not at its input line. `reply <lane> "<reply>"` is not the form.
+     In the terminal version then check that it was submitted, as in §7.2 (+ `enter` if it still sits in the input box).
 
   The lane runs `check-reply` itself the same way (`/plan` §6.9 step 5), acts on the
   answer, runs `packet.py close <id>`, and resumes.
@@ -458,7 +439,7 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   fix round 2 ran 14 fix and review cycles, each waiting on the driver to read, brief and relaunch.
   So a fix round dispatches ONE lane per repo that loops by itself:
   1. fix the findings named in its brief (red-then-green each, as above), commit;
-  2. spawn the review in the next grid slot (`herdr-pane.sh helper --name "<task> review"`, running `claude`
+  2. spawn the review in the next grid slot (`herdr-ui.py start "<task> review" --over --cwd . -- <seat command>`
      with `/review --scope … --unit <U> --range <its first fix>^..HEAD`, `<U>` being the unit in the
      findings' IDs: `246.4-lab-r1-01` → `246.4-lab`, `246.4-r1-01` → `246.4`. The verdict gate counts a
      `<phase>-<lane>` log as the phase's own, but takes a fix's re-review only from the log that holds its
@@ -521,8 +502,7 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
 - **Teardown is triggered by moving on, not by a separate ask** (`herdr` §3, Alex
   2026-10-05). Lane, review and fix panes stay open after their markers. When Alex accepts
   the phase's verification or review, approves the merge, or closes the wave or scope, the
-  driver frees those panes from its own pane (`herdr-slot.py free <pane>`, never `herdr pane
-  close`: a closed pane breaks the grid; close the tab when all six are free) and runs (or, if auto mode refuses, hands
+  driver closes those lanes from its own pane (`herdr-ui.py close <lane>`, after the last one `close-tabs`: `herdr` §5) and runs (or, if auto mode refuses, hands
   over in that same reply) the teardown script below. Live and unmerged lanes stay.
 - **Wave teardown = one script for Alex**, from `templates/teardown.sh.template` (`/closeout`
   §13.6a): slot releases and fallback worktrees, merged lane branches (local + origin), lane
@@ -567,7 +547,7 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   boundary, and it doesn't govern `Bash` edits anyway. Cross-partition
   isolation is disjoint touch-sets (§4.2) + a worktree per writer (above).
 - `agent wait` on a pane whose process died may hang: guard waits with a
-  timeout and re-check `herdr agent list`.
+  timeout and re-check `herdr-ui.py list`.
 - codex model cache staleness: a 400 "requires a newer version of Codex"
   means upgrade the CLI (`npm install -g @openai/codex@latest`), not that the
   model id is wrong.
@@ -584,8 +564,8 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
 
 ## 11. Overnight tier (`--overnight`)
 
-One overnight task per night. Same dispatch mechanics as §6 with these
-deltas:
+One overnight task per night, in the terminal version (its alarms are `herdr` commands). Same dispatch
+mechanics as §6 with these deltas:
 
 - Own worktree ALWAYS; workspace labeled `overnight <scope>.<task>`; the
   agent runs in auto mode. The server is a brew service, so the run survives

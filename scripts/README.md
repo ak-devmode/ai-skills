@@ -29,8 +29,8 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `repo-graph-check.py` | a four-way SHA/branch classification written as steps | /plan §5.6.1 |
 | `ledger-init.sh` | "copy the template, append a phase header" prose; `--repo` records the unit's base SHA for the gate | /plan §5.13 |
 | `dispatch-log.py` | hand-written JSONL lines | /concurrency §6, §7.1 |
-| `herdr-ui.py` | the only script that runs Herdr, in the app or the terminal version, picked from the environment. `reply` is refused unless that agent is at its input line; `close` and `name` need the terminal's own id. Known gap: in the app a text can reach a shell when the agent ends just before the typing; that is always reported | `port-driver.py`, `herdr-pane.sh`, `herdr-slot.py`, `lane-signal.py`, `placement.py`, `ship-handoff.py` |
-| `herdr-slot.py` | the 3x2 lanes grid: `claim` the next free pane (refills holes, opens the next tab of six, warns past 6 working agents, asks past 8), `free` one without closing it, `status` | herdr §5, /concurrency §6 |
+| `herdr-ui.py` | the only script that runs Herdr, in the app or the terminal version, picked from the environment. `reply` is refused unless that agent is at its input line; `close` and `name` need the terminal's own id. In the app it keeps the lanes grid itself: empty places are notices, and `close-tabs` closes the tabs without a lane. Known gap: in the app a text can reach a shell when the agent ends just before the typing; that is always reported | `port-driver.py`, `herdr-pane.sh`, `herdr-slot.py`, `lane-signal.py`, `placement.py`, `ship-handoff.py` |
+| `herdr-slot.py` | the terminal version's 3x2 lanes grid, behind `herdr-ui.py start` and `close`; and the limit on working agents for both Herdrs | herdr §5, /concurrency §6 |
 | `port-driver.py` | move a Claude driver, its lanes and their unsaved work to another machine and back: `plan`, `stop-lanes`, `go`; both Herdrs; never copies project memory or secret-looking files | /port-to-homelab |
 | `heavy.py` | big tests and builds piling up on the laptop, and lanes starting their own Postgres — runs a command on another machine with the folder's exact files: one queue per machine, a memory limit per job, own database and broker, reattach; exit 75 with a last line "THE QUEUE FAILED" = no test result. Private config in dev-workbench, none = run here | /plan §6.3.1, /concurrency, /review, herdr |
 | `heavy_vm.py` (`heavy.py vm …`) | a full or unreachable queue — one AWS machine on demand (stack `heavy-vm.yaml`, tools `heavy-vm-setup.sh`): needs a person's yes, a monthly cap, and its end arranged in AWS before it starts; ends when idle, results stay in the bucket 7 days | /plan §6.3.1 |
@@ -108,7 +108,8 @@ by `test_entrypoint.py`'s compile check.
       ship.toml, starts Claude (auto mode) in a helper pane and prints `PANE <id>` + `TYPE /ship <n>`; it
       never types /ship. At most 2 handoffs per PR, counted in `<git common dir>/ship-handoff.json`.
       wait polls driver-merge check and prints `result: merge|review|alex|gave-up|timeout — <why>`
-      exit: 0 ready / retry · 1 for Alex · 2 usage or unknown repo · 3 refused, nothing opened
+      exit: 0 ready / retry · 1 for Alex · 2 usage or unknown repo · 3 refused: nothing opened, or the
+      line names the terminal that is open (Claude asks something first)
 
     driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P [--driver --method squash|merge|rebase]
       stdout: one `[ok]`/`[FAIL]` line per condition, `verdict: ELIGIBLE|REFUSED …`, and who acts next:
@@ -226,8 +227,8 @@ by `test_entrypoint.py`'s compile check.
       --pane is required; machine defaults to this host. Who is a driver, and when a pane stops being a lane's,
       is /plan §5.8.2. `--status driver` refuses (exit 3) a pane a lane has, no session id, and an
       unreadable log. The driver writes a lane's record BEFORE launching it.
-    herdr-ui.py [--ui app|tui] [--machine HOST] start NAME [--cwd --pane --scope --workspace] -- CMD  |  name | read | send | reply | wait | list | close  |  terminal ARGS  |  selftest
-        exit 3: the environment names neither Herdr, or both
+    herdr-ui.py [--ui app|tui] [--machine HOST] start NAME [--cwd --scope --workspace --over] -- CMD  |  name | read | send | reply | wait [--output TEXT | --regex PATTERN] | list | close [--force]  |  close-tabs [--scope --workspace]  |  terminal ARGS  |  selftest
+        exit 3: the environment names neither Herdr, or both · 4 start: past 8 working agents on the MBA (--over)
     herdr-slot.py claim [--scope --name --cwd --workspace --machine --over]  |  helper  |  free <pane> [--force]  |  status
     heavy.py [--db VERSION] [--mq] [--bring PATH]... [--history] [--timeout MIN] [--here] -- COMMAND  |  status  |  result <id> [--json]  |  cancel <id>
       exit: the command's own · 75 with a last line "THE QUEUE FAILED": no test result. A command may exit 75 itself, so programs

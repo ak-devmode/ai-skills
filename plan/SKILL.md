@@ -370,8 +370,8 @@ almost never read the rows — a stamp that cost a turn per scope and per revisi
 - **Never work directly on a `main` that deploys to production**, whatever the history, the plan's `**Branch:**` field or the current checkout says: use a feature branch. Landing it is the user's (§6.9). The repo's deploy workflows and `CLAUDE.md` say whether it deploys; if they do not settle it, treat it as one that does.
 - Log the branch name in the progress file under Phase 0.
 
-5.8.1 **herdr worktree (when running inside a herdr pane)** — if
-`$HERDR_PANE_ID` is set (this `/plan` runs in a herdr pane) AND the parent
+5.8.1 **herdr worktree (terminal version only)** — if
+`$HERDR_PANE_ID` is set AND the parent
 scope's **Primary repo (worktree)** field is not "none":
 - Create the scope's isolated worktree-workspace per the **`herdr` skill** (model
   B, §3): `herdr worktree create --cwd <primary-repo> --base origin/<trunk>
@@ -379,10 +379,10 @@ scope's **Primary repo (worktree)** field is not "none":
   happens in the checkout under `~/.herdr/worktrees/`, and branch/commit status
   renders in the sidebar. **Required** when `/concurrency` will run this scope;
   **optional** for a solo driver (honor a scope note, else ask once).
-- Outside a herdr pane, or Primary repo "none": skip this — the plain branch
+- In the Herdr app, outside Herdr, or Primary repo "none": skip this — the plain branch
   checkout (§5.8) stands.
 
-5.8.2 **Driver registration (every `/plan` inside a herdr pane)** — if `$HERDR_PANE_ID`
+5.8.2 **Driver registration (every `/plan` inside a pane of the terminal version)** — if `$HERDR_PANE_ID`
 is set, whatever the scope's Primary repo (Alex 97, 10.3-r6-04): run
 `~/Projects/ai-skills/scripts/dispatch-log.py --scope <scope> --status driver --pane "$HERDR_PANE_ID"`.
 Who may pass `--driver` to `packet.py` and `driver-merge.py` (the one statement of this rule):
@@ -392,12 +392,11 @@ Who may pass `--driver` to `packet.py` and `driver-merge.py` (the one statement 
 - **Herdr app:** no registration is needed. A terminal a person opened in the window may; one that
   another terminal started, or that was made as a lane, may not.
 - **Either:** never a pane or terminal a lane has. It has it from its claim until
-  `herdr-slot.py free` or `herdr-ui.py close`, whatever its task's status is by then. An unreadable
+  `herdr-ui.py close`, whatever its task's status is by then. An unreadable
   log, or an app that does not answer, refuses.
 
 What the registration itself answers:
-- **Exit 0** — this session is the driver. Name the pane as a label: `herdr agent rename
-  "$HERDR_PANE_ID" driver`.
+- **Exit 0** — this session is the driver. Name the pane as a label (`herdr` §2).
 - **Exit 3, the pane is a lane** — `/concurrency` logged this pane as a lane before
   launching it. Carry on with the plan as a lane: never pass `--driver`, never merge or
   post; report by printing in the pane.
@@ -1137,7 +1136,7 @@ and hand off to `/scope` Step 8 (post-flight cleanup):
 > All plans in this scope are complete. Run scope post-flight cleanup?
 > (archive scope, update index, update CLAUDE.md, clear context)
 
-### 11.9 Close the driver registration (inside herdr)
+### 11.9 Close the driver registration (terminal version)
 
 When this session stops driving — the scope is complete (§11.8.5) or the user stops at
 §11.8.3 — and §5.8.2 registered this pane, close the registration:

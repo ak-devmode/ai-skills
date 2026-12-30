@@ -107,8 +107,8 @@ by run …` is not a STOP: another run is writing that level, and this one will 
 does for each unit (D43, Alex 67/68). The engine never merges a source PR: it STOPs on a
 PR-block row whose PR is still OPEN.
 
-- [ ] **Be the driver.** If this session is not yet the registered driver, register it per
-      `/plan` §5.8.2 (`dispatch-log.py --scope <scope> --status driver --pane "$HERDR_PANE_ID"`).
+- [ ] **Be the driver** (`/plan` §5.8.2). In the terminal version, register if this session is not yet
+      (`dispatch-log.py --scope <scope> --status driver --pane "$HERDR_PANE_ID"`).
       Exit 3 is a STOP: tell Alex what it said; a lane, helper or review pane never merges.
 - [ ] **One call per OPEN source PR.** The open ones are the `plan develop <repo> #<pr> needs
       its develop merge` lines from §3.1; the unit is that row's in `ship.py prblock show
@@ -168,41 +168,42 @@ only from a line a person types, so never send `/ship` into a pane yourself (`pa
       <headRefName>` (never `-B`, which would drop unpushed work). Its HEAD must be `<headRefOid>`;
       if not, or if git refuses, STOP.
 - [ ] **Open the pane:** `python3 ~/Projects/ai-skills/scripts/ship-handoff.py open --config
-      <config> --repo <repo> --pr <n> --worktree <dir>`. It writes the repo's checks, trunks and
+      <config> --repo <repo> --pr <n> --worktree <dir> --scope <scope folder>`. It writes the repo's checks, trunks and
       limits from ship.toml to the checkout's `.claude/skills/steward/SKILL.md` (which /ship reads)
       and starts Claude there in auto mode. Exit 3 is a STOP, including a third handoff of one PR.
+      When its line says Claude `is open in <id> but not ready`, quote it to Alex and go on with the wait
+      on that `<id>`; do not run `open` again.
 - [ ] **Give Alex the lines in one block**, one per PR: `<repo> #<n>: pane <id>, type /ship <n>`.
 - [ ] **Wait** as a background command: `python3 ~/Projects/ai-skills/scripts/ship-handoff.py wait
       --pane <id> --worktree <dir> --pr <n> --scope <scope folder> --unit <unit>`. Its last line is
       `result: …`: `merge` → retry §3.2's call with `--repo <dir>`; `review` → as `next: review`,
       then retry; `alex`, `gave-up` or `timeout` → STOP, quoting the line.
-- [ ] **After the merge**, free the pane (`~/Projects/ai-skills/scripts/herdr-slot.py free <id>`), then remove `<tmp>` if you made
+- [ ] **After the merge**, close the pane (`~/Projects/ai-skills/scripts/herdr-ui.py close <id>`), then remove `<tmp>` if you made
       it. `worktree remove` refuses only a dirty tree, not unpushed commits, so check both first:
       `git -C <tmp> status --porcelain` and `git -C <tmp> log --oneline origin/<headRefName>..HEAD` must
       print nothing; anything they print is work /ship did not push, so tell Alex and keep `<tmp>`.
       Then `git -C <primary> worktree remove <tmp>`. A merge ends the watch.
 
 3.3 Launch the run in a visible pane. **`--to staging`** runs as below. **`--to main`** is one run
-for the whole ladder, and it is Alex's to start (Alex 72): once §3.2 is clear, open the helper
-pane and print the one line for him to type there himself. It asks for the `yes` at once, then
+for the whole ladder, and it is Alex's to start (Alex 72): once §3.2 is clear, open a pane
+(`~/Projects/ai-skills/scripts/herdr-ui.py start "<scope> main" --scope <scope number> -- zsh`) and print the one line for him to type there himself. It asks for the `yes` at once, then
 does staging, main and the after script with nobody present —
 
 ```
 python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to main <scope>...
 ```
 
-— never through `herdr pane run`, `send-keys` or this skill's Bash tool. Its TTY intent-hash
+— never through `herdr-ui.py start` or `send`, `send-keys` or this skill's Bash tool. Its TTY intent-hash
 `yes` is the prod gate. Reading that pane to relay events (§3.4) is fine; writing to it is not.
-Watch it with the `wait-output` line below and report its `DONE` or `STOP`. A staging-only run:
+Watch it with the `wait` line below and report its `DONE` or `STOP`. A staging-only run:
 
 ```
-PANE=$(~/Projects/ai-skills/scripts/herdr-pane.sh helper)
-herdr pane run "$PANE" "python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to staging <scope>..."
-herdr pane wait-output "$PANE" --regex '^(DONE|STOP)[ :]|^Traceback' --timeout 7200000
-herdr pane read "$PANE" --lines 60
+~/Projects/ai-skills/scripts/herdr-ui.py start "<scope> promote" --scope <scope number> -- python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to staging <scope>...
+~/Projects/ai-skills/scripts/herdr-ui.py wait <id> --regex '^(DONE|STOP)[ :]|^Traceback' --timeout 7200
+~/Projects/ai-skills/scripts/herdr-ui.py read <id> --lines 60
 ```
 
-If `wait-output` times out while the pane's last line is a `wait` (§3.4), run it again: the queue
+If `wait` times out (exit 1) while the pane's last line is a `wait` (§3.4), run it again: the queue
 may last longer than one call.
 
 Flags: `--fast` drops the per-tier deploy waits; `--whole-tip` promotes the lower branch's
@@ -215,7 +216,8 @@ backmerge, downpick, script, after). `downpick` = a hotfix the heal would drop, 
 One line has no PR: `<env> <repo> wait <run>` = that run holds the level, printed once when the wait starts. Do not summarise them into prose. The prod prompt is the
 first thing a `--to main` run prints; if Alex has not answered it, say so, then wait again.
 
-3.5 Resume is the same command shape: `ship.py resume <run>` in the same pane. The engine
+3.5 Resume is the same command shape: `ship.py resume <run>` in the same pane; a run the app opened (§3.2) has ended with its terminal, so
+start the resume in a new lane and keep the old one to read. The engine
 re-observes the world, so a resume after a crash or a STOP never repeats a done action. A `--to main` run whose every main merge is proven and whose STOP is in the heal (staging or
 develop) is yours to resume: fix it per §4 and run the `resume` in the run's pane (Alex,
 2026-12-29). A main CD failure, a STOP before a main merge, or an `[after.main]` failure is

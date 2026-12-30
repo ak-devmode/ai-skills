@@ -579,6 +579,16 @@ Touches: ai-skills, dev-workbench · scripts/snapshot_lib.py, scripts/heavy.py, 
 - [ ] Tell the team to `git pull` ai-skills: `/verify` now checks committed work only, so commit before running it. Owner: Alex. (Closeout, 2026-12-29.)
 - [ ] wellmed-backbone: `TestSetPatientPhotos_AuditsEveryWriteCall` can fail by chance. It orders audit rows by an ID that is random within a millisecond. Order by something stable, or compare without order. Owner: WellMed. (Seen in scope 12's trial runs; closeout, 2026-12-29.)
 
+## Lanes in the Herdr app (Plan 13.1)
+Source: dev-workbench plans/13-herdr-cockpit/artifacts/review-13.1-app-lanes-r4.md
+Touches: scripts/herdr-ui.py · scripts/tests/test_herdr_ui.py
+Alex, 2026-12-30: accepted, does not happen in normal use. Take one up only when it is seen.
+
+- [ ] [review 13.1-app-lanes-r4-01] `close` without `--force` ends `node /x/claude.js`, a script that only has Claude's name, in a terminal where Claude ran before and left the status "done". Fix: ask for `--force` when the program in front cannot be tied to the agent that gave the status.
+- [ ] [review 13.1-app-lanes-r4-02] The limit on working lanes is looked up by the app's name for a machine. A machine the app knows by another name than its own has no limit. Fix: look up the limit and the claims by the machine's own name.
+- [ ] [review 13.1-app-lanes-r4-08] `close` says nothing when it cannot put a notice in the closed lane's place. The hole stays until the next start repairs the tab. Fix: name the lane and the reason.
+- [ ] [review 13.1-app-lanes-r4-09] When `slots.json` cannot be written (disk full), a new lane's terminal waits at its gate, runs nothing and is not named. Fix: write the claim inside the part of `gated` that cleans up.
+
 ## ai-skills/12-heavy-work-queue
 
 - [ ] verify failed: p2-scope-deliverables (12.2) — one missing warning; the `left_behind()` item under "Heavy work queue (Plan 12.2)" is the fix

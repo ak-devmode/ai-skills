@@ -21,6 +21,7 @@ class Server:
         self.ids = itertools.count(1)
         self.tabs, self.panes, self.ran, self.moved, self.gone, self.screen = [], {}, [], {}, set(), ""
         self.machines, self.sshed, self.during = [{"id": "m1", "label": "homelab2026", "target": "homelab2026"}], [], {}
+        self.app = 0, '{"terminals": []}', ""                   # what hc answers
         self.tab("w1", "main")
 
     def tab(self, ws, label):
@@ -68,6 +69,8 @@ class Server:
             for p in self.panes.values():
                 p.update(busy=False, agent=None)
             return 0, "", ""
+        if cmd[0] == "hc":
+            return self.app
         if cmd[0] != "herdr":
             return 1, "", "unexpected " + cmd[0]
         a = cmd[3:] if cmd[1] == "--machine" else cmd[1:]
@@ -187,6 +190,14 @@ class TestSlot(unittest.TestCase):
         self.assertEqual(self.claim(status="working")[0], 4)
         self.assertEqual(self.go("helper")[0], 0)
         self.assertEqual(self.claim("--over", status="working")[0], 0)
+
+    def test_status_says_the_count_or_that_it_is_not_known(self):
+        for got, rc, says in (((3, ""), 0, "3 working on "), ((3, "hc: timed out"), 1, "is not known (hc: timed out)")):
+            with mock.patch.object(self.m, "working", lambda *a: got):
+                code, out, err = self.go("status")
+            self.assertEqual(code, rc, out + err)
+            self.assertIn(says, "\n" + out + err)
+            self.assertEqual("\n3 working on" in "\n" + out, not rc, out)
 
     def test_idle_agents_do_not_count(self):
         self.assertTrue(all(self.claim()[0] == 0 for _ in range(12)))

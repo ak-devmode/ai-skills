@@ -683,7 +683,6 @@ def cmd_go(a):
         at.close_space(old["ws"], old.get("lanes", ()))
         st["opened"] = None
         save(st)
-    d.pop("grids", None)
     d.pop("ws", None)
     try:
         panes[d["pane"]] = ui.open_driver(d, d["to"])

@@ -20,9 +20,9 @@ machine it is on, so what runs there can never register as a driver; `free` alon
 pane it holds that pane's own lock (PaneLock), so neither can undo the other's half. A slot on another machine is refused
 while that machine's ai-skills clone is behind origin/main (placement.clone_refusal).
 
-LIMITS (Alex, 2026-12-24) counts agents that are working or blocked in every lanes tab of the
-machine: 4-6 is normal, 7-8 warns, past that `claim` exits 4 until the driver has asked Alex and
-passes --over. `helper` only ever warns, so a lane is never stuck. Other machines have no limit.
+LIMITS (Alex, 2026-12-24) counts lanes whose agent is working or blocked, in every lanes tab of the
+machine and in the Herdr app there (a program that does not answer has none): 4-6 is normal, 7-8 warns,
+past that `claim` exits 4 until the driver has asked Alex and passes --over. `helper` only ever warns, so a lane is never stuck. Other machines have no limit.
 
 Usage:
   herdr-slot.py claim  [--name TASK] [--scope S] [--workspace ID] [--cwd DIR] [--machine HOST]
@@ -279,6 +279,45 @@ def busy_count(h, tabs, panes, claims):
         or (not p.get("agent") and taken(h, p["pane_id"], claims))))
 
 
+def working(host, machine, claims):
+    """(lanes at work on a machine, of both programs; why that is not all of them, "" when it is). A program that is not on the
+    machine, or whose server does not run, has none."""
+    ui, n, unknown = herdr_ui(), 0, []
+
+    def tui():
+        h = Herdr(machine)
+        tabs, panes = h.tabs(), h.panes()
+        if not isinstance(tabs, list) or not isinstance(panes, list):
+            raise TypeError("tabs or panes is no list")
+        return busy_count(h, tabs, panes, claims)
+    for one, count in ((ui.Tui, tui), (ui.App, lambda: ui.App(machine, run=sh).busy({k.partition(":")[2] for k in claims if k.startswith(host + ":")}))):
+        try:
+            n += count()
+        except (Refused, ui.Stop, KeyError, TypeError) as exc:
+            if not ui.missing(one.PROGRAM, str(exc)) and '"server_not_running"' not in str(exc):
+                unknown.append(f"{one.PROGRAM}: {exc}")
+    return n, "; ".join(unknown)
+
+
+def room(host, machine, claims, over=False, ask=True):
+    """Whether one more lane may start there. Says on stderr what is unusual about it."""
+    normal, most = LIMITS.get(host, (None, None))
+    n, unknown = working(host, machine, claims) if most else (0, "")
+    n += 1
+    if unknown:
+        print(f"herdr-slot: how many agents work on {host} is not known ({unknown})", file=sys.stderr)
+        if ask and not over:
+            print("herdr-slot: ask Alex, then rerun with --over (or place it on homelab2026)", file=sys.stderr)
+            return False
+    if most and n > most and ask and not over:
+        print(f"herdr-slot: this would be agent {n} working on {host}; past {most} ask Alex, "
+              "then rerun with --over (or place it on homelab2026)", file=sys.stderr)
+        return False
+    if normal and n > normal:
+        print(f"herdr-slot: warning — agent {n} working on {host} (normal is up to {normal})", file=sys.stderr)
+    return True
+
+
 def resolve(h, a, tabs, panes):
     """(workspace id, `<scope> lanes`) this caller's panes belong to."""
     clash = herdr_ui().clash()
@@ -350,14 +389,8 @@ def hand_out(a, h, tui, stop, cwd, held, helper):
         claims = read_claims()
         tabs, panes = h.tabs(), h.panes()
         ws, base = resolve(h, a, tabs, panes)
-        normal, most = LIMITS.get(h.host, (None, None))
-        n = busy_count(h, tabs, panes, claims) + 1
-        if most and n > most and not helper and not a.over:
-            print(f"herdr-slot: this would be agent {n} working on {h.host}; past {most} ask Alex, "
-                  "then rerun with --over (or place it on homelab2026)", file=sys.stderr)
+        if not room(h.host, a.machine, claims, a.over, ask=not helper):
             return 4
-        if normal and n > normal:
-            print(f"herdr-slot: warning — agent {n} working on {h.host} (normal is up to {normal})", file=sys.stderr)
         try:      # after the lock: a claim that ended before it is in the log, one still under way holds its PaneLock
             lanes = tui.open_lanes()
         except stop as exc:
@@ -449,7 +482,9 @@ def cmd_status(a):
             p = inside[r["pane_id"]]
             state = "free" if is_free(h, p, claims, lanes) else (p["agent_status"] if p.get("agent") else "in use")
             print(f"  a{i}  {p['pane_id']:<9} {state:<8} {p.get('label') or ''}")
-    n, most = busy_count(h, tabs, panes, claims), LIMITS.get(h.host)
+    (n, unknown), most = working(h.host, a.machine, claims), LIMITS.get(h.host)
+    if unknown:
+        raise Refused(f"how many agents work on {h.host} is not known ({unknown})")
     print(f"{n} working on {h.host}" + (f" (normal to {most[0]}, ask past {most[1]})" if most else ""))
     return 0
 

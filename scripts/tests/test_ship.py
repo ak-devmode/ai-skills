@@ -3363,6 +3363,33 @@ class NothingLeftToWrite(LockFixture):
         self.assertEqual(self.run_to("staging", "s1"), 1)
         self.assertIn(f"svc staging CD failed for {self.tip[:8]}", self.stop())
 
+    def cancelled_then(self, later):
+        """The tip's CD run was cancelled by a later push onto staging, whose run ends `later`."""
+        old, bare = self.tip, self.gh.remotes["org/svc"]
+        new = git(bare, "commit-tree", f"{old}^{{tree}}", "-p", old, "-m", "release")
+        git(bare, "update-ref", "refs/heads/staging", new)
+        self.gh.cd_run = lambda slug, branch, sha, wf: "cancelled" if sha == old else later
+        eng = ship.Engine(ship.load_config(self.cfg), {"run": "r", "owner": "a", "scopes": ["s1"]}, self.gh,
+                          self.host, out=self.out.append, sleep=lambda s: None)
+        eng.git("svc").fetch()
+        eng.claim("svc", "staging")
+        return eng, old
+
+    def test_a_cancelled_cd_is_proven_by_the_later_run_that_carried_it(self):
+        eng, old = self.cancelled_then("success")
+        self.assertEqual(eng.prove("staging", "svc", 7, old), "done")
+        eng.release()
+        self.assertIn("staging svc #7 cd ok", self.steps())
+        self.assertIn("staging svc #7 deploy ok", self.steps())
+
+    def test_a_cancelled_cd_with_no_later_success_stops(self):
+        eng, old = self.cancelled_then("failure")
+        with self.assertRaises(ship.Stop) as e:
+            eng.prove("staging", "svc", 7, old)
+        eng.release()
+        self.assertIn(f"CD failed for {old[:8]}: cancelled", str(e.exception))
+        self.assertIn("staging svc #7 cd fail", self.steps())
+
     def test_a_level_serving_something_else_is_not_done(self):
         self.host.obs = lambda env, rc: {"flock": True, "complete": rec("sha-0000000"), "upstreams": [
             {"name": "blue", "file_mtime": 1, "worker_start": 2, "image": "r/x:sha-0000000", "healthy": True}]}

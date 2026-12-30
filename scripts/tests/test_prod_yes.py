@@ -305,13 +305,44 @@ class Replaced(World):
                 self.assertEqual((self.posts("/expire"), self.box("refused")), ([], []))
             os.unlink(f"{self.tmp}/ship/runs/r1/journal.jsonl")       # so that r1 asks once more
 
-    def test_the_first_wait_replaces_the_earlier_card(self):  # 13.3-ship-r2-06, r2-07
+    def test_the_first_wait_replaces_the_earlier_card(self):  # 13.3-ship-r2-07
         """Whatever the run hears first, and however soon it is answered, no earlier card is left."""
         for act in (self.typing("no\n", self.shown), self.pressing("not_now")):
             with mock.patch.object(py, "EVERY", 60):
                 old = self.crash(self.shown)
                 self.assertEqual(self.asks(act), "prod merge declined")
             self.assertEqual(self.stands(old), "expired")
+
+    def test_nothing_comes_between_the_typed_line_and_the_last_word(self):  # 13.3-ship-r2-06
+        """Whatever the run asks or writes about an earlier card hangs: the typed line does not wait for it, so no press gets in meanwhile."""
+        old, go, at = self.crash(self.shown), threading.Event(), {}
+        real, tool = self.store.handle, self.card_tool()
+
+        def handle(path, body):
+            if path.endswith("/wait") and body["waits"] is False:
+                at.setdefault("last", time.monotonic())
+            return real(path, body)
+
+        def hangs(real, earlier):
+            def call(*a, **k):
+                if earlier(*a):
+                    at["hangs"] = True
+                    go.wait(3)
+                return real(*a, **k)
+            return call
+
+        def act():
+            new = self.shown()
+            until(lambda: "hangs" in at or self.stands(old) == "expired")
+            time.sleep(0.3)                                           # what there is to do about the earlier card has begun
+            at["typed"] = time.monotonic()
+            self.tty.type("no\n")
+        self.store.handle = handle
+        self.addCleanup(go.set)
+        with mock.patch.object(py, "LAST", 4), self.loaded(deliver=hangs(tool.deliver, lambda own=None: own and old in own["path"]),
+                                                                  get=hangs(tool.get, lambda path, *a: path == "/api/cards")):
+            self.assertEqual(self.asks(act), "prod merge declined")
+        self.assertLess(at["last"] - at["typed"], 1)
 
     def test_a_press_that_did_nothing_is_told(self):  # 13-whole-r3-01
         """Also when the reply that told it first was lost, and in the last one."""

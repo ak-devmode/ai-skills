@@ -50,6 +50,24 @@ class Turn(Hook):
         self.assertNotIn("Alex answered", text)
         self.assertIn("the ship.py run takes it", self.card("list", self.SCOPE))
 
+    def test_a_production_card_no_run_waits_at(self):  # 13.3-ship-r1-21, r1-20, r1-23
+        self.owned()
+        open_, pressed = self.promotion(), self.promotion(at=LANE)
+        self.store.press(pressed, "promote")
+        self.assertNotIn("No ship.py run waits", self.hook())
+        self.card("expire", open_, "gone", rc=1)                      # its run is there: nobody else ends it
+        for cid, at in ((open_, DRIVER), (pressed, LANE)):
+            with self.as_(at):
+                CARD.call("POST", f"/api/cards/{cid}/wait", {"by": AT[at], "promotion": self.store.cards[cid]["content"]["promotion"], "waits": False})
+        text = self.hook()
+        self.assertRegex(text, rf"(?s)No ship.py run waits at these.*({open_}.*{pressed}|{pressed}.*{open_})")
+        self.assertNotIn("Alex pressed", text)
+        self.assertNotIn("wait for Alex", text)
+        self.assertEqual(self.card("list", self.SCOPE).count("no run waits at it any more"), 2)
+        for cid in (open_, pressed):
+            self.card("expire", cid, "its run is gone")
+        self.assertEqual(self.hook(), "")
+
     def test_no_longer_the_owner(self):
         self.owned()
         self.raised()

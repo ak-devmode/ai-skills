@@ -62,6 +62,7 @@ WAITING = "open,carried,answered"
 # proxy's, does not say what became of the write, so it is sent again.
 DONE = {"cards": "id state phase owner turn", "said": "said", "delivery": "delivery", "read": "state answer read_before", "decide": "state",
         "expire": "state", "owner": "owner turn cards", "phase-end": "expired carried answered"}
+ENDS = {"decide": "decided", "expire": "expired"}        # any other state is no receipt for it
 REFUSED = {400: "invalid too_large not_json", 403: "not_a_press cross_site", 404: "no_ruling not_found",
            409: "id_reused already_answered said_changed not_owner owner_changed wrong_state needs_alex ruling_invalid"}
 REFUSED[413] = REFUSED[415] = REFUSED[400]
@@ -265,7 +266,8 @@ def get(path, timeout=TIMEOUT, **query):
 def verdict(path, status, reply):
     """What the reply to a POST means for an outbox: ok, refused, card (hold this card's later writes) or scope (hold the scope's)."""
     if status in (200, 201):
-        return "ok" if set(DONE[path.rsplit("/", 1)[1]].split()) <= set(reply) else "scope"
+        act = path.rsplit("/", 1)[1]
+        return "ok" if set(DONE[act].split()) <= set(reply) and reply.get("state") == ENDS.get(act, reply.get("state")) else "scope"
     error = reply.get("error")
     if status == 404 and error == "no_card":
         return "card"
@@ -295,6 +297,21 @@ def item(path, body, scope, card, by):
     return {"at": time.time(), "path": path, "body": body, "scope": scope, "card": card, "by": by}
 
 
+def keep(it):
+    """Put a write in the outbox without waiting for its lock: from here on it goes out, whoever sends it. Once, however often it is said."""
+    first = it["body"]["id"]
+    if not any(i["body"]["id"] == first for _, i in files("outbox")):
+        write(os.path.join(folder("outbox"), f"{time.time_ns():020d}-{first}.json"), it)
+
+
+def kept(first):
+    """Send the outbox: what became of the write `keep` put there, (ok|refused|queued, reply), also when another process sent it."""
+    got = deliver().get(first)
+    for name, how in (("outbox", "queued"), ("refused", "refused")):
+        got = got or next(((how, {"why": i.get("why", "it waits behind another")}) for _, i in files(name) if i["body"]["id"] == first), None)
+    return got or ("ok", {})
+
+
 def deliver(own=None):
     """Send the outbox, oldest first, `own` (just written) included: {id: (ok|refused|queued, reply)}. What is missing there was
     not tried: it waits behind another.
@@ -302,7 +319,6 @@ def deliver(own=None):
     A raise whose ruling no longer counts goes again without it, as a new card: `own` finds its id in the reply, for any other
     the old one is in refused/ and names it."""
     out, scopes, cards = {}, set(), set()
-    box = folder("outbox")
 
     def refuse(path, it, reply):
         write(os.path.join(folder("refused"), os.path.basename(path)), {**it, "why": explain(reply)})
@@ -311,7 +327,7 @@ def deliver(own=None):
             dead[it["card"]] = explain(reply)
     with locked():
         if own:
-            write(os.path.join(box, f"{time.time_ns():020d}-{own['body']['id']}.json"), own)
+            keep(own)
         dead = {i["card"]: i["why"] for _, i in files("refused") if i["path"] == "/api/cards"}
         for path, it in files("outbox"):
             first = it["body"]["id"]
@@ -369,7 +385,7 @@ def unsent(reply):
 
 def post(name, path, scope, card, **body):
     """Check a body, send it by way of the outbox: (ok|refused|queued, reply)."""
-    me = address()
+    me = body.get("by") or address()
     body = {"id": new_id("ev-"), "by": me, **body}
     errs = card_lint.valid_body(name, body)
     if errs:
@@ -695,7 +711,7 @@ def cmd_phase_end(a):
         raise Refuse(f"{a.phase} is not a phase of {scope}")
     how, reply = post("phase_end", f"/api/scopes/{scope}/phase-end", scope, None, turn=turn, phase=a.phase, next_phase=None if a.next == "none" else a.next)
     told((how, reply), f"PHASE {a.phase} ended")
-    for what, say in (("expired", "no longer asked"), ("carried", "still waiting for Alex"), ("answered", "answered: read and decide them")):
+    for what, say in (("expired", "no longer asked"), ("carried", "still waiting for Alex"), ("answered", "answered (a production card is for its ship.py run, see card.py list); the others: read and decide them")):
         if reply.get(what):
             print(f"  {say}: {' '.join(reply[what])}")
     save_waits(scope)
@@ -757,7 +773,8 @@ def cmd_list(a):
         for v in got["cards"] if got else []:
             stuck = (v["delivery"] or {}).get("why")
             print(f"  {v['state']:<8}  {v['id']}  [{v['phase'] or number(scope)}] {v['summary']['question']}" + (f"  (agent not told: {stuck})" if stuck else "")
-                  + ("  (pressed: the ship.py run takes it, not you)" if v["kind"] == "promotion" and v["state"] == "answered" else ""))
+                  + ("" if v["kind"] != "promotion" else "  (no run waits at it any more)" if not v.get("waited") else
+                     "  (pressed: the ship.py run takes it, not you)" if v["state"] == "answered" else ""))
     if not scopes:
         print("This terminal drives no scope; name one")
     for name, head in (("outbox", "Not sent yet"), ("refused", "Refused; deal with it, then card.py clear ID")):

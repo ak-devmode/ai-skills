@@ -292,7 +292,8 @@ class FakeStore(Queue):
             self.move(c, "expired", body["why"])
             return {"state": "expired"}
         self.own(c, body, asker=alarm)
-        self.closes(c, c["state"] == "open")
+        if not (c["content"]["kind"] == "promotion" and c["state"] in (*WAITS, "answered") and not self.waited(c)):   # its run is gone
+            self.closes(c, c["state"] == "open")
         self.move(c, "expired", body["why"])
         return {"state": "expired"}
 

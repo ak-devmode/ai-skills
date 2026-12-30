@@ -43,16 +43,20 @@ def scope_lines(card, h, sessions):
             card.drop(card.turn_file(scope))      # nothing left to remind of
         return []
     say = lambda v: f"  {v['id']}  {v['summary']['question']}"
-    pressed = [v for v in cards if v["state"] == "answered" and v["kind"] == "promotion"]     # the run that waits takes it, nobody else
-    answered = [v for v in cards if v["state"] == "answered" and v not in pressed]
-    waiting = [v for v in cards if v["state"] != "answered"]
+    gone = [v for v in cards if v["kind"] == "promotion" and not v.get("waited")]
+    pressed = [v for v in cards if v["state"] == "answered" and v["kind"] == "promotion" and v not in gone]
+    answered = [v for v in cards if v["state"] == "answered" and v["kind"] != "promotion"]
+    waiting = [v for v in cards if v["state"] != "answered" and v not in gone]
     out = []
     if answered:
         out += [f"Alex answered these cards of {scope}, and they are not decided yet. For each: {TOOL} read ID, act on his words, then "
                 f"{TOOL} decide ID \"...\""] + [say(v) for v in answered]
     if pressed:
-        out += [f"Alex pressed on these production cards of {scope}. Wait: the ship.py run that asked takes the press and closes the card. If that run "
-                f"is over, look in its journal: only when nothing was approved, {TOOL} expire ID \"...\" and tell Alex:"] + [say(v) for v in pressed]
+        out += [f"Alex pressed on these production cards of {scope}. Wait: the ship.py run that asked takes the press and closes the card:"]
+        out += [say(v) for v in pressed]
+    if gone:
+        out += [f"No ship.py run waits at these production cards of {scope}, so a press there does nothing. Look in the journal of the run that asked: "
+                f"only when nothing was approved, {TOOL} expire ID \"...\" and tell Alex:"] + [say(v) for v in gone]
     if waiting:
         out += [f"Cards of {scope} that wait for Alex (go on with other work):"] + [say(v) for v in waiting]
     return out

@@ -43,8 +43,10 @@ moved, re-waits the required checks and merges without `--admin`. Only an owner 
 Prod is gated in the engine, not here: a `--to main` run asks for `yes` on its own TTY ONCE,
 straight after it prints the plan and before any other read, bound to the plan's intent hash
 (scopes, PRs, repos, migrations, the after script), and re-checks that hash before every main merge.
-Where a decision queue is set up, the same question is also a card: Alex presses there or types here,
-and the first counts. A whole-tip repo or one with its own `script` gets no card: he types. The run still needs its terminal, and only the run takes a press: never read,
+Where a decision queue is set up, the same question is also a card: Alex presses there or types here.
+A typed line counts only after the run told the queue that it stops waiting: a press the queue took before that
+counts instead, and only a queue that gives no whole answer leaves it to the typed line. A list the card cannot show whole
+(`--whole-tip`, a repo with its own `script` or without a production level) gets no card: he types. The run still needs its terminal, and only the run takes a press: never read,
 decide or type for him. The `yes` is
 kept in the run's journal, so a resume of the same intent never asks again; a changed intent
 does (Alex, 2026-12-29). Never write a `prod-confirm` journal line yourself. Everything after the `yes` — staging, main, the deploy proofs,

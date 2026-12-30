@@ -45,7 +45,7 @@ scripts/phase-report.py         — the report a phase ends with (`--phase N`: a
 scripts/plan-ready.py           — /plan §5.3 may this plan run? the author's push is the go signal
 scripts/repo-graph-check.py     — /plan §5.6.1 Repo Graph freshness gate (exit-coded)
 scripts/ledger-init.sh          — /plan §5.13 closeout-prep.md bootstrap / phase header
-scripts/prod_yes.py            — ship.py's production question as a card: a press or a typed line, the first counts
+scripts/prod_yes.py            — ship.py's production question as a card: a press, or a typed line once the queue says that no press came before it
 scripts/card.py                — decision cards for Alex: raise, read, decide, take over a scope, end a phase; the outbox
 scripts/answer-collector.py    — login item (scripts/login/): tells this machine's agents that Alex answered
 scripts/card-hook.py           — reminds an agent of its cards at its start and every turn (Claude and Codex)

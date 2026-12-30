@@ -31,6 +31,7 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `repo-graph-check.py` | a four-way SHA/branch classification written as steps | /plan §5.6.1 |
 | `ledger-init.sh` | "copy the template, append a phase header" prose; `--repo` records the unit's base SHA for the gate | /plan §5.13 |
 | `dispatch-log.py` | hand-written JSONL lines | /concurrency §6, §7.1 |
+| `plan_map.py` | opening the plan map by hand for every driver: its tab in the Herdr app, made once | `dispatch-log.py --status driver` |
 | `herdr-ui.py` | the only script that runs Herdr, in the app or the terminal version, picked from the environment. `reply` is refused unless that agent is at its input line; `close` and `name` need the terminal's own id. In the app it keeps the lanes grid itself: empty places are notices, and `close-tabs` closes the tabs without a lane. Known gap: in the app a text can reach a shell when the agent ends just before the typing; that is always reported | `port-driver.py`, `herdr-pane.sh`, `herdr-slot.py`, `lane-signal.py`, `placement.py`, `ship-handoff.py` |
 | `herdr-slot.py` | the terminal version's 3x2 lanes grid, behind `herdr-ui.py start` and `close`; and the limit on working agents for both Herdrs | herdr §5, /concurrency §6 |
 | `port-driver.py` | move a Claude driver, its lanes and their unsaved work to another machine and back: `plan`, `stop-lanes`, `go`; both Herdrs; never copies project memory or secret-looking files | /port-to-homelab |
@@ -227,7 +228,10 @@ by `test_entrypoint.py`'s compile check.
       a missing record says so, never zero. exit: 0 printed · 2 usage (no scope folder, or no such plan or earlier phase) · 3 not saved.
       Reads merges-<unit>.jsonl beside the verify report, which driver-merge.py appends on a merge (never another repo's merge in a public folder).
     dispatch-log.py --scope --task --status {dispatched,done,blocked,failed} (--pane | --terminal, a terminal in the app) [--machine --seat --branch --worktree --tail --log]
-    dispatch-log.py --scope --status driver --pane "$HERDR_PANE_ID"   (/plan §5.8.2: the driver registers itself)
+    dispatch-log.py --scope --status driver --pane "$HERDR_PANE_ID"   (/plan §5.8.2: the driver registers itself; in the app without --pane,
+      and it runs plan_map.py: its failure is one line on stderr and never changes the exit code)
+    plan_map.py --scope S    in a driver's own terminal of the Herdr app: the label `planmap` and one map tab beside it.
+      S: a number, a name, `<repo>/<number>` or a path. exit: 0 there · 1 not, or not in its place (one line on stderr)
     dispatch-log.py --scope --task driver --status done --pane "$HERDR_PANE_ID"   (/plan §11.9: closes it)
       exit: 0 written + read back · 1 did not land · 2 usage · 3 driver registration refused.
       --pane is required; machine defaults to this host. Who is a driver, and when a pane stops being a lane's,
@@ -289,8 +293,9 @@ The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent si
             (another terminal's may); a refused one is printed and stays in `list`
       State: ~/.local/state/decision-queue/ (mode 700): outbox/, refused/, unshown/ (words fetched, not yet printed), turns/,
              claims/ (a take-over not yet confirmed), asked/ (the turn an asker saw), lock
-      Queue address: $DECISION_QUEUE_URL, else ~/.config/decision-queue/url. The one word `none` in that file says this machine has no
-      queue: `herdr-ui.py close` then asks for no cards. Without it, no address means that open cards are unknown, and it refuses
+      Queue address: $DECISION_QUEUE_URL, else ~/.config/decision-queue/url. With neither (or the one word `none` in
+      that file) this machine has no queue, so `herdr-ui.py close` asks for no cards. A queue that is older than the cards has none:
+      one line. An address that is wrong or does not answer, or none here after a take-over was granted here: it refuses
     answer-collector.py [--once]
     card-hook.py             the event on stdin; any failure is silence and exit 0. It runs only where these lines were added, for each of
                              SessionStart, UserPromptSubmit and Stop:

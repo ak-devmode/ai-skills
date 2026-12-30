@@ -806,7 +806,7 @@ command of the turn:
 
 `<file>` holds the scope's end report, in the scope's own folder; with no report of its own, the archived `progress.md`. In the
 terminal version closing the lanes and this command need the pane's driver registration, so leave out `/plan` §11.9 in the
-archive step: `close-self` ends the registration itself. If it was ended all the same, leave the terminals open and say so: a new
+archive step, as it says itself: `close-self` ends the registration. If it was ended all the same, leave the terminals open and say so: a new
 registration is later than the report, which is then refused. The command refuses, with each
 reason, while the report is not saved and committed, the terminal's folder holds uncommitted work, a lane of the scope is
 open, or a card or an answer waits, and when any of that cannot be read. Do what it names and run it again; if that is not

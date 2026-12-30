@@ -30,12 +30,12 @@ the registration; the driver closes its own with --status done at scope end (/pl
 
 --pane, or --terminal in the Herdr app, is required (and non-blank) for every status. A --terminal
 record has `terminal_id` and no `pane_id`. A driver in the app may leave both out: its own
-$HC_TERMINAL_ID is used. Why it is required: a `driver` record registers the driver,
+$HC_TERMINAL_ID is used, and it gets its plan map (plan_map.py; a failure is one line on stderr). Why it is required: a `driver` record registers the driver,
 and any later record for the pane id — a lane dispatched into it, the driver's `done` — closes
 it; a record with no pane could do neither, so it is a usage error, not a write.
 
 Usage:
-  dispatch-log.py --scope S --status driver --pane "$HERDR_PANE_ID"   (the driver, /plan Phase 0)
+  dispatch-log.py --scope S --status driver --pane "$HERDR_PANE_ID"   (the driver, /plan Phase 0; in the app without --pane)
   dispatch-log.py --scope S --task T --status {dispatched,done,blocked,failed} (--pane P | --terminal T)
                   [--seat X] [--branch B] [--worktree W] [--tail TEXT]
                   [--machine HOST] [--account KEY]   (default this host; a box lane names the box:
@@ -52,6 +52,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -191,6 +192,17 @@ def refuse_registration(pane, log, app):
     return f"{why}. A lane never registers, merges or posts: stop." if why else ""
 
 
+def plan_map(scope):
+    """The driver's plan map beside its terminal in the Herdr app (plan_map.py): "" or, in one line, why there is none. Whatever
+    happens to it, the driver is registered and goes on."""
+    try:
+        p = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "plan_map.py"), "--scope", scope],
+                           capture_output=True, text=True, timeout=60, errors="replace")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"no plan map: {'no answer in 60 s' if isinstance(exc, subprocess.TimeoutExpired) else ' '.join(str(exc).split())}"
+    return (p.stderr.strip().splitlines() or ["no plan map: it did not say why" if p.returncode else ""])[-1]
+
+
 def main(argv):
     served = serve(argv, globals())
     if served is not None:
@@ -250,7 +262,13 @@ def main(argv):
     if not landed:
         print(f"dispatch-log: record did not land in {a.log}", file=sys.stderr)
         return 1
-    print(line)
+    print(line, flush=True)
+    own = os.environ.get("HC_TERMINAL_ID", "").strip()
+    # A log of its own is a trial, and no trial changes the window. In the terminal version there is no map.
+    if a.status == "driver" and own and own in (a.terminal, a.pane.strip()) and os.path.abspath(a.log) == os.path.expanduser(LOG):
+        why = plan_map(a.scope)
+        if why:
+            print(why, file=sys.stderr)
     return 0
 
 

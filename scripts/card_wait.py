@@ -34,9 +34,8 @@ def epoch(at):
     return int(t.timestamp())
 
 
-def plan_of(scope, phase):
-    """The plan file of `<plans repo>/<number>`'s phase in this machine's main checkout, or None."""
-    repo = scope.rsplit("/", 1)[0]
+def plans_of(repo):
+    """The plans folders of a repo's main checkouts on this machine."""
     found = [r for pat in ("", "*/") for r in glob.glob(os.path.join(glob.escape(vl.PROJECTS), pat + glob.escape(repo)))
              if os.path.isdir(os.path.join(r, ".git"))]
     for r in sorted(found, key=lambda r: (len(r), r)):
@@ -45,9 +44,15 @@ def plan_of(scope, phase):
             home = os.path.dirname(os.path.dirname(index))
             if home != r and os.path.exists(os.path.join(home, ".git")):
                 continue                     # a checkout of another repo that lies inside this one
-            plan = pc.plan_files(os.path.dirname(index)).get(phase)
-            if plan:
-                return os.path.realpath(plan)
+            yield os.path.dirname(index)
+
+
+def plan_of(scope, phase):
+    """The plan file of `<plans repo>/<number>`'s phase in this machine's main checkout, or None."""
+    for plans in plans_of(scope.rsplit("/", 1)[0]):
+        plan = pc.plan_files(plans).get(phase)
+        if plan:
+            return os.path.realpath(plan)
     return None
 
 

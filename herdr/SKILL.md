@@ -1,6 +1,6 @@
 ---
 name: herdr
-version: 0.8.0
+version: 0.9.0
 description: |
   Alex's herdr WORKFLOW layer — the single source of truth for how we drive
   herdr (terminal workspace manager for AI agents) for agent work: naming, the
@@ -95,13 +95,13 @@ isolation) and opt-in for a solo `/plan`. herdr manages the checkout path under
 - The created root pane's cwd is the worktree checkout (not the umbrella) — that
   isolation is the point. Branch + commit status then render in the sidebar
   (repo-bound spaces only; a plain space on a non-repo umbrella dir stays blank).
-- **When teardown happens (Alex, 2026-10-05).** Panes stay open after `PARTITION-DONE`,
-  a review, or a fix round, so Alex can read them. When Alex and the driver **move on
-  together** (he accepts a phase's verification or review, approves a merge, or closes a
-  scope or wave), take that as the signal and tear that work down without pinging him
-  again: he has looked at what he wanted to. Free the finished lane and review panes from
-  the driver's pane (`herdr-ui.py close <lane>`, §5; never from inside the pane or a script),
-  and run the scope's teardown script for merged worktrees and branches (`/concurrency`
+- **When teardown happens (Alex, 2026-10-05; scope 13).** A finished lane does not wait for Alex. Once the
+  driver has read a lane's hand-back and taken its work over, it closes that lane and its review and helper
+  terminals from its own terminal (`herdr-ui.py close <lane>`, §5; never from inside the lane or a script).
+  The command refuses while anything would be lost, so a refusal is work to finish, not a question for Alex.
+  Worktrees and branches go later, when Alex and the driver **move on together** (he accepts a phase's
+  verification or review, approves a merge, or closes a scope or wave): then, without pinging him again,
+  run the scope's teardown script for merged worktrees and branches (`/concurrency`
   §8). If auto mode refuses a step, hand him the single `bash ~/cc/<scope>-teardown.sh`
   line in the same reply, not as a new question. Live or unmerged lanes are never
   torn down.
@@ -183,8 +183,15 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
   here: that lane has no place in the grid and nests under its driver in the sidebar.
 - **Finished: `herdr-ui.py close <lane>`, never `herdr pane close`** or closing it by hand. It ends the
   idle agent, releases the terminal (only this does; a `done` record leaves it a lane's) and keeps
-  the place, so its neighbours do not grow into the hole. Without `--force` it refuses anything but an idle
-  agent, an idle shell or a program that has ended. The app drops a lanes tab with its
+  the place, so its neighbours do not grow into the hole. Only the lane's own driver may, and only when the lane has
+  finished: nothing uncommitted in its folders, no open card or packet, no undelivered answer, its hand-back
+  written (elsewhere than `~/.cache/lane-briefs/<scope>/handback-<task>.md`: `--handback FILE`), `lane-signal.py done`
+  run, and an idle agent. What cannot be read counts as a no. `herdr-ui.py finished <lane>` gives the reasons and closes
+  nothing. `--force` is for a helper, a review terminal or an abandoned lane: it does without the hand-back and the signal,
+  and ends a program that still runs. Nothing passes over uncommitted work, a card or an answer: commit it, or have
+  the lane settle it. A lane closes nothing, its own helper included: the driver does.
+- **The driver closes itself last,** when the scope's report is saved (`/closeout` §14.4).
+- **Empty lanes tabs.** The app drops a lanes tab with its
   last terminal when no empty place is left beside it (five ended by themselves, say, and you close the
   sixth); every other one stays: at the end of the run
   `herdr-ui.py close-tabs --scope <scope>` closes the app's lanes tabs without a lane; in the terminal

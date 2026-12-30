@@ -461,7 +461,7 @@ frontends and all skills are potentially applicable.
 | Not a bug fix or debugging task | `/investigate` → N/A |
 | No developer-facing output (API, CLI, SDK, docs) | `/plan-devex-review`, `/devex-review` → N/A |
 | No design exploration needed (known pattern) | `/design-shotgun` → N/A |
-| No deployable PR in this scope (docs, plans, a repo with no envs) | `/promote` → N/A (see below) |
+| No deployable PR in this scope (docs, plans, a repo with no envs), or a `Target end` of development | `/promote` → N/A (see below) |
 | No user-visible change | `/document-release` → mark OPTIONAL |
 | Small single-session task | `/retro` → mark OPTIONAL |
 
@@ -472,7 +472,7 @@ frontends and all skills are potentially applicable.
   reframes that save entire phases of wasted work. Run it first, before eng review.
 
 **`/promote` is YES (the agent asks Alex when its time comes, and never starts it: `/promote` §1)
-whenever the scope merges a deployable PR into a repo with a branch ladder**
+whenever the scope's `Target end` is staging or production and it merges a deployable PR into a repo with a branch ladder**
 (develop → staging → main, or develop → main; Alex, 2026-12-26, scope 11): it takes exactly the
 scope's PRs up the ladder, heals it and proves each deploy. A repo that deploys straight from `main`
 has no ladder for it: mark the row N/A, and add the merge to `main` to the Human Steps table, because
@@ -606,7 +606,7 @@ and installed` (a repo that deploys nothing). Take it from the task; ask in Roun
 nor the repo settles it. §5.8's
 command refuses a scope without one. A `production` end gets a last phase of its own that holds only
 the production step, as a `HUMAN` task ready to run: the phases before it are merged and in the PR
-block by then. The scope is finished only once its end is reached (`/plan` §11.8.5). Naming an end starts nothing: it is no yes to `/promote` (`/promote` §1).
+block by then. The scope is finished only once its end is reached (`/plan` §11.6.1). Naming an end starts nothing: it is no yes to `/promote` (`/promote` §1).
 
 **`Created by` is DERIVED, never hardcoded** — read the name off git config at run
 time (`git config user.name`, falling back to `--global`). If nothing is configured
@@ -860,7 +860,8 @@ point it at the new path. The brief stays the members registry across the lifecy
 
 ## Step 8 — Post-flight Cleanup (runs after archive)
 
-After archiving (Step 7), run the full post-flight checklist. These steps are NOT
+`/plan` §11.6.1 has the order a scope ends in; a `/closeout` that ran there has done 8.2 already. After archiving
+(Step 7), run the full post-flight checklist. These steps are NOT
 optional — they are part of scope completion. Do not declare the scope done until
 all post-flight items are addressed.
 

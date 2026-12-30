@@ -323,16 +323,13 @@ def next_line(scope, unit, plan=None, blocked=None, gate_open=False):
     may go past (advisory), but the scope is not called ready to close (13.6-cards-r3-07)."""
     if blocked:
         return f"**Next:** {unit} stays open: {cell(blocked)}. Its line of work stops here."
-    rows, own = index_rows(scope), plan
-    for name in os.listdir(scope):
-        if re.match(re.escape(unit) + r"-.*PLAN\.md$", name):
-            own = own or os.path.join(scope, name)
+    own = plan or next((os.path.join(scope, n) for n in sorted(os.listdir(scope)) if re.match(re.escape(unit) + r"-.*PLAN\.md$", n)), None)
     spec = importlib.util.spec_from_file_location("next_work", os.path.join(HERE, "next-work.py"))
     nw = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(nw)
     after = ""
     try:  # next-work.py's answer, with this unit counted as done
-        found = nw.phases(scope)
+        rows, found = index_rows(scope), nw.phases(scope)
         left = {u: p["state"] for u, p in found.items() if u != unit and p["state"] not in ("DONE", "ENDED")}
         can = [u for u, s in left.items() if s in ("RUN", "BLOCKED", "AHEAD")
                and all(n == unit or found[n]["state"] == "DONE" for n in found[u]["needs"])]
@@ -345,10 +342,13 @@ def next_line(scope, unit, plan=None, blocked=None, gate_open=False):
         after = f"not known, a record could not be read ({cell(str(e) or type(e).__name__)})"
     gate = ""
     if own:
-        with open(own, encoding="utf-8") as fh:
-            gate = stop_gate(fh.read())
+        try:
+            with open(own, encoding="utf-8") as fh:
+                gate = stop_gate(fh.read())
+        except (OSError, ValueError) as e:
+            gate = f". Whether this phase ends at a gate is not known: its plan could not be read ({cell(str(e))})"
     last = ("no phase after this one" if gate else "no plan left in this scope, but the problems above are open"
-            if gate_open else "nothing left in this scope; it can be closed out")
+            if gate_open else "no phase left in this scope")
     return "**Next:** " + (after or last) + gate + "."
 
 

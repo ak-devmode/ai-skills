@@ -187,11 +187,11 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
   written (elsewhere than `~/.cache/lane-briefs/<scope>/handback-<task>.md`: `--handback FILE`), `lane-signal.py done`
   run, and an idle agent. What cannot be read counts as a no. `herdr-ui.py finished <lane>` gives the reasons and closes
   nothing. A lane that another driver made, whose terminal is still there, stays that driver's, unless you took over exactly
-  that scope in this conversation. A machine with no queue address has no cards, so nothing needs setting up there, and a queue
+  that scope in this conversation. A lane you made is no longer yours once another driver has taken its scope over. A machine with no queue address has no cards, so nothing needs setting up there, and a queue
   that is older than the cards has none either (one line says so); an address that is wrong or does not answer refuses. `--force` is for a helper, a review terminal or an abandoned lane: it does without the hand-back and the signal,
   and ends a program that still runs. Nothing passes over uncommitted work, a card or an answer: commit it, or have
   the lane settle it. A lane closes nothing, its own helper included: the driver does.
-- **The driver closes itself last,** when the scope's report is saved (`/closeout` §14.4).
+- **The driver closes itself last,** after the lanes and then the empty tabs (`/closeout` §14.4).
 - **Empty lanes tabs.** The app drops a lanes tab with its
   last terminal when no empty place is left beside it (five ended by themselves, say, and you close the
   sixth); every other one stays: at the end of the run

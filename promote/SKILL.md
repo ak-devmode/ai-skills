@@ -205,6 +205,9 @@ Watch it with the `wait` line below and report its `DONE` or `STOP`. A staging-o
 ~/Projects/ai-skills/scripts/herdr-ui.py read <id> --lines 60
 ```
 
+Without Herdr (`start` exits 3): after the same yes, run that `python3 -u …` line itself as a background command and read its
+output. Staging only.
+
 If `wait` times out (exit 1) while the pane's last line is a `wait` (§3.4), run it again: the queue
 may last longer than one call.
 

@@ -639,3 +639,9 @@ Touches: `scripts/dispatch-log.py`, `scripts/packet.py`, `scripts/herdr-ui.py`, 
       cards of that phase have expired although it is still open. Fix: Done first, and the clock takes later waits.
 - [ ] `test_verdict_gate_limits` reads a child's peak memory, which on Linux counts its parent's: it can fail under a large parent.
 - [ ] The card contract §7.7 still says the driver hands Alex's words on to a lane; the lane gets a task instead (13.2-switch round 2).
+- [ ] [review 13-skills-r1-03] A lane started under a scope's bare number (`13`) is not seen as the lane of a driver who took it over as
+      `<repo>/13` where two repositories have a 13. It refuses, so the lane stays open. The dispatch record above settles it.
+- [ ] [review 13-skills-r1-05] A lane whose record holds two queue addresses can never be closed by the driver, only by hand. It refuses.
+- [ ] [review 13-skills-r1-08] `close --force` looks at the helper's folder first and ends its program after. What the program writes in
+      between is in the folder, uncommitted and unsaid. End the program first, then look, then close.
+- [ ] [review 13-skills-r1-18] Replacing the map of a driver that ended leaves two maps when the old terminal does not close.

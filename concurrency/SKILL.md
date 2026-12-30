@@ -413,7 +413,7 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
 ## 8. Collection & teardown
 
 - **Promotion after the merges**, only for a scope whose `Target end` is staging or production (or that
-  names none): ask Alex "Should I run /promote to staging?" and wait for his yes (`/promote` §1). `/promote <scope> --to staging` (scope 11) picks exactly the scope's PRs per repo in tier order, waits for CI, merges
+  names none): ask Alex "Should I run /promote to <level>?" and wait for his yes (`/promote` §1). The level is staging, or `main` in a repo without one. `/promote <scope> --to <level>` (scope 11) picks exactly the scope's PRs per repo in tier order, waits for CI, merges
   with the review App, proves each deploy on the serving colour (chatwoot excepted: its adapter
   promotes the whole tip and prod deploys on cron, D27) and heals the ladder, then prints
   `DONE` or one `STOP` line to diagnose. The main leg is Alex's to type. A footprint that follows

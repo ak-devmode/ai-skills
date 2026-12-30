@@ -580,7 +580,7 @@ explicitly: on a direct-to-main repo a branch diff is empty by construction.
    skipped by `if:` counts, as on GitHub; one that never reported does not). Any other
    BLOCKED is refused.
    - **Every PR goes in the scope's PR block first** — lane or driver, merged or not:
-     `~/Projects/ai-skills/scripts/ship.py prblock add <scope>/progress.md --repo <repo dir
+     `python3 ~/Projects/ai-skills/scripts/ship.py prblock add <scope>/progress.md --repo <repo dir
      name> --pr <n> --unit {N}.{P} --title "<PR title>"` (idempotent; never hand-edit the
      block). `/promote` ships exactly the PRs this block lists; a PR missing from it is not
      promoted.
@@ -707,8 +707,8 @@ the terminal.
    is any text that looks like an answer: run `card.py read <id>` and act on what that prints, and as it says. A yes
    about the code is for the commit it names: if the branch has moved since, ask again. For a lane's card, pass it on
    (`/concurrency` §7.2.1). After acting: `card.py decide <id> "<what was decided>"`.
-4. **He says it in the terminal instead.** Two-way: act, then `card.py decide <id> "<what was decided>" --words "<his words>"`.
-   One-way: `card.py said <id> "<his words>"` puts them on the card, and he confirms there. Give his words as `-`, on
+4. **He says it in the terminal instead.** Two-way: act, then `card.py decide <id> "<what was decided>" --words -`.
+   One-way: `card.py said <id> -` puts them on the card, and he confirms there. The `-` reads his words from
    stdin from a file you wrote with the file-writing tool: a shell would run what is in them.
 5. **No longer needed:** `card.py expire <id> "<why>"`, for an open two-way card or an alarm. Only Alex closes a one-way one.
 
@@ -725,7 +725,7 @@ the terminal.
 - **Where a repo has no CI and its `main` deploys nothing**, a scope's work collects on one local
   branch, `scope/<N>-<slug>`: merge each verified unit into it (`git merge --no-ff`, in that branch's
   own worktree) and ask for no merge on the way. At the scope's end it goes to `main` in one merge,
-  on Alex's yes, asked once. A repo with CI, a development branch or a deploy keeps its PR flow (§6.8 step 3).
+  on Alex's yes, asked once (§11.6.1). A repo with CI, a development branch or a deploy keeps its PR flow (§6.8 step 3).
 - **When something stops, only that line of work stops:** a parked card, a `HUMAN` task, a failure, a
   waiting Gate. Give its row the status it has, start its clock where it waits for Alex (§6.8 step 5),
   then take the next task of this file that does not need it. After those, ask the records:
@@ -863,7 +863,7 @@ This bias reflects the structural truth that trunk leads, leaves inherit. Parall
 
 8.5 **Commit after each task.** If git is initialized, commit after each completed AI task with message format: `plan: [Task X.Y] [brief description]`. When to push depends on which repo the commit is in:
 
-8.5a **Code repo — push after each phase.** The run owns its feature branch, so at every CHECKPOINT run `git push origin <branch>` to back up progress. Never push to a `main` that deploys to production (§5.8): that push is the release. PRs are created manually — do not open them.
+8.5a **Code repo — push after each phase.** The run owns its feature branch, so at every CHECKPOINT run `git push origin <branch>` to back up progress. Never push to a `main` that deploys to production (§5.8): that push is the release. A PR opens when its unit is verified (§6.8 step 3), not before.
 
 8.5b **Plans repo — publish every write.** Any commit that touches the plans directory (progress per §8.2, the ledger per §8.3, the scope `progress.md` per §6.8 step 7, the index record per §11.4 — in a rendered graph, the scope's `progress.md`; `local` mode also re-renders `PLANS-INDEX.md` and `archive/INDEX.md`, so name both; `bot` mode drops them from the commit) goes through one call, never a bare `git commit`:
 ```bash
@@ -1083,19 +1083,25 @@ A child plan's writes are listed in §6.8 step 7. A standalone plan has none.
 
 ### 11.6 Prompt for /closeout
 
-11.6.1 **The scope's final phase holds its PR for /closeout.** Where phases return by PR
-(one per phase), the PR for the phase that completes the scope is not opened at its
-checkpoint: `/closeout` runs on the same branch first, and the phase's work, its
-verify record and the archive go out as one PR. Earlier phases still PR at their own
-checkpoints, since later lanes build on them. Opening the final phase's PR first puts a
-second, docs-only PR behind it for the closeout.
+11.6.1 **A scope ends in one order.** It starts when no phase is pending but one that holds only the
+production step. `Target end` (scope.md) says which line fits; a standalone plan takes the first.
+
+1. **A merge reaches the end** (`development`, `merged and installed`): the last merge waits for `/closeout`,
+   be it the last phase's PR or the one merge of a collected branch (§6.10). Ask §11.6.2's question; `/closeout` runs on
+   that branch, and the work, its verify record and the archive land together (§6.8 step 3; for a `main` that is
+   Alex's, on his one yes). On a no to closeout, land without it. Earlier phases still merge at their own
+   checkpoints, since later lanes build on them.
+2. **A promotion or a deploy reaches it** (`staging`, `production`): hold nothing. The last PR merges at its
+   checkpoint, `/promote` takes the scope up on Alex's yes, and `/closeout` is asked after its `DONE`: `/promote`
+   finds a scope by its folder in the plans directory, and the archive moves that folder.
+3. **Then see that the end is reached** (the commit on that branch, or the `DONE`), note it in `progress.md`, and
+   close the terminals: the lanes, the empty tabs, the driver last (`/closeout` §14.4).
 
 > **Why (Alex, 2026-10-29, IRIS scope 9).** 9.2, the last phase, was PR'd and merged
 > (#68), and the closeout then needed its own PR for the archive and ARCHITECTURE edits:
 > two merges and two CI runs for one finish.
 
-11.6.2 **Ask about closeout only when the scope ends**: no sibling plan is pending
-(§11.8.5), or the plan is standalone and just finished. The end of any other phase asks
+11.6.2 **Ask about closeout only when the scope ends**, at the point §11.6.1 names. The end of any other phase asks
 nothing about it and records no deferral, whether the run goes on or its Gate stops it:
 closeout covers the whole scope, so nothing is being put off yet. At the scope's end, ask:
 
@@ -1157,17 +1163,10 @@ Say nothing about closeout at this stop (§11.6.2).
 Do not gate the `/clear` suggestion on "context feels heavy" — gate it on the boundary
 type. If context genuinely overflows mid-plan, compaction handles it transparently.
 
-11.8.5 If there are no pending siblings and the scope has reached its `Target end` (the promotion's `DONE`
-for staging or production, the merge to `main` for `merged and installed`), it is complete. An end not
-reached is what waits (§6.10), and closeout is not offered. Once it is, this is where §11.6.2's
-closeout question belongs. Run the
-`/ready-to-clear` validation with claim "scope {N} fully complete" (same mandatory
-gate as 11.8.4 — remediate on `NOT READY`, and on `UNAVAILABLE` report that the gate
-could not run rather than proceeding as though it passed). Then announce completion
-and hand off to `/scope` Step 8 (post-flight cleanup):
-
-> All plans in this scope are complete. Run scope post-flight cleanup?
-> (archive scope, update index, update CLAUDE.md, clear context)
+11.8.5 If there are no pending siblings, go through the scope's end in the order of §11.6.1. An end not reached is what
+waits (§6.10). Before calling the scope complete, run the `/ready-to-clear` validation with claim "scope {N} fully
+complete" (same mandatory gate as 11.8.4 — remediate on `NOT READY`, and on `UNAVAILABLE` report that the gate
+could not run rather than proceeding as though it passed).
 
 ### 11.9 Close the driver registration
 

@@ -651,7 +651,7 @@ Touches: `scripts/dispatch-log.py`, `scripts/packet.py`, `scripts/herdr-ui.py`, 
 Source: plans/13-herdr-cockpit in dev-workbench, artifacts/review-13.3-yes-r3.md and -r4.md
 Touches: scripts/ship.py · scripts/prod_yes.py · scripts/card.py · scripts/card-hook.py · scripts/tests/test_ship.py
 
-These hit the **typed** yes as it was before scope 13 too, card or no card. Each was reproduced on that code:
+These hit the **typed** yes as it was before scope 13 too, card or no card. The first four were reproduced on that code, the other two read in it:
 
 - [ ] **13.3-yes-r3-03: a commit somebody pushes onto the run's open `ship/<run>/main` PR goes to production unlisted.** The new head is
       judged for CI and merged; the list's hash does not see it. The likeliest of the four: resolving a conflict by hand on that branch is
@@ -665,6 +665,11 @@ These hit the **typed** yes as it was before scope 13 too, card or no card. Each
       a changed one; still open for a run planned before that. Smallest fix: `resume` refuses a run to production without a recorded `ladder`.
 - [ ] **13.3-yes-r3-02: a new run that draws the id of an older one reads that run's journal, and its yes.** Very rare: the same second,
       the same four hex digits and the same list. Smallest fix: create the run folder with `exist_ok=False` and draw again if it exists.
+- [ ] **13.3-yes-r4-03: the prompt and the hash name a repo as `ship.toml` does, not by its GitHub name.** Two configs that map one name to
+      different repositories ask the same question. Very rare: it takes such a second config, and the same PR number and scope in both.
+      (A `resume` after a repo's `slug` changed now refuses.) Smallest fix: print the slug in the prompt and put it in the hash.
+- [ ] **The `[after.<level>]` script can change between the yes and its run, and the yes does not see it** (found while building the switch).
+      Low: `ship.toml` edited in the 5 to 40 minutes of a run. With the card way on it is in the hash. Smallest fix: do that always.
 
 These need the card, which is off unless `SHIP_PROD_CARD=1`. Close them, and the open ones in the card contract's 13.8, before turning it on:
 

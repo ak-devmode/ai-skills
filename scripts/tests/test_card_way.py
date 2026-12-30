@@ -115,7 +115,6 @@ class WholeWay(Collect):
     def test_his_terminal_words_for_production(self):
         self.owned()
         cid = self.raised(door="one-way", environment="production")
-        self.assertEqual(self.answer(cid, words=WORDS)[1]["error"], "use_terminal")
         self.card("said", cid, "go ahead")
         old = self.store.cards[cid]["said"]["id"]
         self.card("said", cid, WORDS)

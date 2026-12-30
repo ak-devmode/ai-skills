@@ -62,7 +62,7 @@ WAITING = "open,carried,answered"
 # proxy's, does not say what became of the write, so it is sent again.
 DONE = {"cards": "id state phase owner turn", "said": "said", "delivery": "delivery", "read": "state answer read_before", "decide": "state",
         "expire": "state", "owner": "owner turn cards", "phase-end": "expired carried answered"}
-REFUSED = {400: "invalid too_large not_json", 403: "not_a_press cross_site on_the_mac use_terminal", 404: "no_ruling not_found",
+REFUSED = {400: "invalid too_large not_json", 403: "not_a_press cross_site", 404: "no_ruling not_found",
            409: "id_reused already_answered said_changed not_owner owner_changed wrong_state needs_alex ruling_invalid"}
 REFUSED[413] = REFUSED[415] = REFUSED[400]
 
@@ -756,7 +756,8 @@ def cmd_list(a):
         print(f"{scope}: " + ("the queue does not answer, so its cards are not known" if got is None else f"{len(got['cards'])} undecided"))
         for v in got["cards"] if got else []:
             stuck = (v["delivery"] or {}).get("why")
-            print(f"  {v['state']:<8}  {v['id']}  [{v['phase'] or number(scope)}] {v['summary']['question']}" + (f"  (agent not told: {stuck})" if stuck else ""))
+            print(f"  {v['state']:<8}  {v['id']}  [{v['phase'] or number(scope)}] {v['summary']['question']}" + (f"  (agent not told: {stuck})" if stuck else "")
+                  + ("  (pressed: the ship.py run takes it, not you)" if v["kind"] == "promotion" and v["state"] == "answered" else ""))
     if not scopes:
         print("This terminal drives no scope; name one")
     for name, head in (("outbox", "Not sent yet"), ("refused", "Refused; deal with it, then card.py clear ID")):

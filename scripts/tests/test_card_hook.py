@@ -41,6 +41,15 @@ class Turn(Hook):
         self.card("decide", cid, "Done")
         self.assertNotIn(cid, self.hook())
 
+    def test_a_pressed_promotion_is_the_runs_not_the_drivers(self):
+        self.owned()
+        cid = self.promotion()
+        self.store.press(cid, "promote")
+        text = self.hook()
+        self.assertRegex(text, rf"(?s)Alex pressed.*Wait: the ship.py run.*{cid}")
+        self.assertNotIn("Alex answered", text)
+        self.assertIn("the ship.py run takes it", self.card("list", self.SCOPE))
+
     def test_no_longer_the_owner(self):
         self.owned()
         self.raised()

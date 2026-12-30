@@ -3,7 +3,7 @@
 
 Approach: no pip deps (scope 10 §4.1), so implement only the keywords the packet
 schema needs: type (str or list), required, properties, additionalProperties
-(false), enum, const, pattern, minLength, minItems, minimum, items, contains with
+(false), enum, const, pattern, minLength, minItems, minimum, maximum, items, contains with
 minContains/maxContains, allOf, if/then, and local $ref ("#/..."). Fail closed:
 an unknown keyword in a schema raises SchemaError instead of being ignored, so a
 schema edit can never silently weaken validation. `$comment`, `$schema`, `$id`,
@@ -18,7 +18,7 @@ from pathlib import Path
 SCHEMA_PATH = Path(__file__).resolve().parent.parent / "schemas" / "packet.schema.json"
 ANNOTATIONS = {"$comment", "$schema", "$id", "title", "$defs"}
 KEYWORDS = {"type", "required", "properties", "additionalProperties", "enum", "const",
-            "pattern", "minLength", "minItems", "minimum", "items", "contains",
+            "pattern", "minLength", "minItems", "minimum", "maximum", "items", "contains",
             "minContains", "maxContains", "allOf", "if", "then", "$ref"}
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
 
@@ -98,6 +98,8 @@ def _errors(value, schema, root, path):
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         if "minimum" in schema and value < schema["minimum"]:
             errs.append(f"{here}: below minimum {schema['minimum']}")
+        if "maximum" in schema and value > schema["maximum"]:
+            errs.append(f"{here}: above maximum {schema['maximum']}")
     if isinstance(value, dict):
         for key in schema.get("required", []):
             if key not in value:

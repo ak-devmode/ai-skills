@@ -439,10 +439,13 @@ def lock_release(g, lv, oid):
 
 
 def intent_hash(intent):
-    """sha256 over the canonical intent: scopes, PRs per repo, repos, migrations — not tips."""
+    """sha256 over the canonical intent: scopes, PRs per repo, repos, migrations, and the scripts that run
+    after production, when there are any (so a list without one keeps its hash) — not tips."""
     canon = {"scopes": sorted(intent["scopes"]), "repos": sorted(intent["prs"]),
              "prs": {r: sorted(p) for r, p in sorted(intent["prs"].items())},
              "migrations": sorted(intent["migrations"])}
+    if intent.get("after"):
+        canon["after"] = sorted(intent["after"])
     return hashlib.sha256(json.dumps(canon, sort_keys=True).encode()).hexdigest()
 
 

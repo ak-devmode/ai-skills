@@ -127,6 +127,9 @@ class RealStore(Queue):
         got = self.pressed(f"/api/cards/{cid}/answer", **body, **({"keep": True} if keep else {}))
         return "ru-" + got["answer"]["id"][3:] if keep else None
 
+    def press(self, cid, option, promotion=None, place="inbox"):
+        return self.pressed(f"/api/cards/{cid}/answer", frm=place, **{option: promotion or self.cards[cid]["promotion"]})["answer"]
+
     def undo(self, rid):
         self.pressed(f"/api/rulings/{rid}/undo")
 

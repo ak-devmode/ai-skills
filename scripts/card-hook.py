@@ -43,12 +43,16 @@ def scope_lines(card, h, sessions):
             card.drop(card.turn_file(scope))      # nothing left to remind of
         return []
     say = lambda v: f"  {v['id']}  {v['summary']['question']}"
-    answered = [v for v in cards if v["state"] == "answered"]
+    pressed = [v for v in cards if v["state"] == "answered" and v["kind"] == "promotion"]     # the run that waits takes it, nobody else
+    answered = [v for v in cards if v["state"] == "answered" and v not in pressed]
     waiting = [v for v in cards if v["state"] != "answered"]
     out = []
     if answered:
         out += [f"Alex answered these cards of {scope}, and they are not decided yet. For each: {TOOL} read ID, act on his words, then "
                 f"{TOOL} decide ID \"...\""] + [say(v) for v in answered]
+    if pressed:
+        out += [f"Alex pressed on these production cards of {scope}. Wait: the ship.py run that asked takes the press and closes the card. If that run "
+                f"is over, look in its journal: only when nothing was approved, {TOOL} expire ID \"...\" and tell Alex:"] + [say(v) for v in pressed]
     if waiting:
         out += [f"Cards of {scope} that wait for Alex (go on with other work):"] + [say(v) for v in waiting]
     return out

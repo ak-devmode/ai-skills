@@ -15,7 +15,7 @@ It cannot judge whether a sentence is clear; it catches what is never clear. The
 ~/.config/decision-queue/words, or --words FILE. A missing file means no extra names.
 
 `valid(card)` and `valid_body(name, body)` run schemas/card.schema.json and the rules it cannot hold
-(option ids, the phase's scope, times that exist, real PNGs); the queue makes the same checks.
+(option ids, the phase's scope, times that exist, real PNGs, a release that is the one its hash names); the queue makes the same checks.
 `check(card)` is `valid`, then the lint.
 
 Usage:  card_lint.py [--words FILE] CARD.json...      prints file names and reasons; a reason quotes the refused words only
@@ -31,6 +31,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import schema_check  # noqa: E402
+import ship_lib  # noqa: E402
 
 SCHEMA = schema_check.SCHEMA_PATH.with_name("card.schema.json")
 WORDS = "~/.config/decision-queue/words"
@@ -140,6 +141,13 @@ def valid(card):
         errs.append("/created_at: no such time")
     if not all(is_png(i["png"]) for i in card["detail"].get("images", [])):
         errs.append("/detail/images: not a PNG")
+    if "release" in card:
+        r = card["release"]
+        lists = [r["scopes"], r["migrations"], r["after"], [x["repo"] for x in r["repos"]], *(x["prs"] for x in r["repos"])]
+        if any(len(set(one)) != len(one) for one in lists):
+            errs.append("/release: something is listed twice")
+        elif ship_lib.intent_hash({**r, "prs": {x["repo"]: x["prs"] for x in r["repos"]}}) != card["promotion"]:
+            errs.append("/promotion: is not the hash of release")
     return errs
 
 

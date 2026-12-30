@@ -797,15 +797,16 @@ with the same content.
 14.4 **The driver then closes its own terminal** (inside Herdr, not under `--dry-run`, and only when 14.0 passed). A `/closeout`
 run by a lane, for one plan of a running scope, or inside another workflow (`/closeout-extended`) skips this: the workflow that
 started it does it as its own last step. In this order: have the edits of this run committed (§17.2: by the user, or by the
-caller that has their word); make the scope's last merge if it waited for this closeout, and see that the end is reached (`/plan`
-§11.6.1); close the lanes (`herdr` §5); in the app, close the tabs that leaves empty (`~/Projects/ai-skills/scripts/herdr-ui.py
-close-tabs --scope <N>`); print the whole summary. Then, as the last command of the turn:
+caller that has their word); follow `/plan` §11.6.1 to its end: the last merge if it waited for this closeout, the end
+reached, `/ready-to-clear` passed (without its `READY` close nothing); close the lanes (`herdr` §5); in the app, close the tabs that leaves empty (`~/Projects/ai-skills/scripts/herdr-ui.py
+close-tabs --scope <scope>`, once for each way the lanes were started with it: `9`, `docs/9`); print the whole summary. Then, as the last command of the turn:
 
 ```bash
 ~/Projects/ai-skills/scripts/herdr-ui.py close-self --scope <N> --report <file>
 ```
 
-`<file>` is the scope's archived `progress.md`, committed. In the
+`<file>` is the scope's archived `progress.md`, committed. A standalone plan in a folder without a number has none that
+the command takes: leave the terminal open and say so. In the
 terminal version closing the lanes and this command need the pane's driver registration, so leave out `/plan` §11.9 in the
 archive step, as it says itself: `close-self` ends the registration. If it was ended all the same, leave the terminals open and say so: a new
 registration is later than the report, which is then refused. The command refuses, with each

@@ -860,7 +860,8 @@ point it at the new path. The brief stays the members registry across the lifecy
 
 ## Step 8 — Post-flight Cleanup (runs after archive)
 
-`/plan` §11.6.1 has the order a scope ends in; a `/closeout` that ran there has done 8.2 already. After archiving
+`/plan` §11.6.1 has the order a scope ends in; a `/closeout-extended` that ran there has done 8.2 already, a
+`/closeout` has not. After archiving
 (Step 7), run the full post-flight checklist. These steps are NOT
 optional — they are part of scope completion. Do not declare the scope done until
 all post-flight items are addressed.

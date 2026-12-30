@@ -87,7 +87,7 @@ If git is initialized:
 
 1. Commit after each completed AI task with message format `plan: Task X.Y brief description`.
 2. Push after each phase or checkpoint to back up progress.
-3. Do not open PRs unless the user asks.
+3. Open a PR when its unit is verified, as `SKILL.md` §6.8 step 3 says, not before.
 
 If the worktree is dirty before you start, preserve unrelated user changes and mention any risk before committing.
 

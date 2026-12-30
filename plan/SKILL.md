@@ -1088,14 +1088,20 @@ production step. `Target end` (scope.md) says which line fits; a standalone plan
 
 1. **A merge reaches the end** (`development`, `merged and installed`): the last merge waits for `/closeout`,
    be it the last phase's PR or the one merge of a collected branch (§6.10). Ask §11.6.2's question; `/closeout` runs on
-   that branch, and the work, its verify record and the archive land together (§6.8 step 3; for a `main` that is
-   Alex's, on his one yes). On a no to closeout, land without it. Earlier phases still merge at their own
-   checkpoints, since later lanes build on them.
+   that branch. If it changed anything but plan files, §6.8 steps 1 and 2 run again on the new head. Then the work, its
+   verify record and the archive land together (§6.8 step 3; for a `main` that is Alex's, on his one yes). On a no to
+   closeout, land without it. Earlier phases still merge at their own checkpoints, since later lanes build on them.
+   **Never hold a merge that its own Gate waits for** (D, or A about the merged work): it lands at its checkpoint,
+   and the closeout gets a merge of its own.
 2. **A promotion or a deploy reaches it** (`staging`, `production`): hold nothing. The last PR merges at its
-   checkpoint, `/promote` takes the scope up on Alex's yes, and `/closeout` is asked after its `DONE`: `/promote`
-   finds a scope by its folder in the plans directory, and the archive moves that folder.
-3. **Then see that the end is reached** (the commit on that branch, or the `DONE`), note it in `progress.md`, and
-   close the terminals: the lanes, the empty tabs, the driver last (`/closeout` §14.4).
+   checkpoint, `/promote` takes the scope up on Alex's yes, and `/closeout` is asked once the end is reached:
+   `/promote` finds a scope by its folder in the plans directory, and the archive moves that folder. A repo that deploys
+   straight from `main` has no `/promote`: Alex makes that merge.
+3. **See that the end is reached:** the commit on that branch; for a deploy, the `DONE`, or for a repo without `/promote` the
+   deploy of that merge seen to serve it. A repo whose deploy runs later on a timer is not there at `DONE`: look at the
+   version it serves. Note it in `progress.md`.
+4. **Then `/ready-to-clear`** (§11.8.5), and after its `READY` the terminals: the lanes, the empty tabs, the
+   driver last (`/closeout` §14.4).
 
 > **Why (Alex, 2026-10-29, IRIS scope 9).** 9.2, the last phase, was PR'd and merged
 > (#68), and the closeout then needed its own PR for the archive and ARCHITECTURE edits:
@@ -1164,7 +1170,7 @@ Do not gate the `/clear` suggestion on "context feels heavy" — gate it on the 
 type. If context genuinely overflows mid-plan, compaction handles it transparently.
 
 11.8.5 If there are no pending siblings, go through the scope's end in the order of §11.6.1. An end not reached is what
-waits (§6.10). Before calling the scope complete, run the `/ready-to-clear` validation with claim "scope {N} fully
+waits (§6.10). Before calling the scope complete or closing a terminal, run the `/ready-to-clear` validation with claim "scope {N} fully
 complete" (same mandatory gate as 11.8.4 — remediate on `NOT READY`, and on `UNAVAILABLE` report that the gate
 could not run rather than proceeding as though it passed).
 

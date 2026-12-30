@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.8.0
+version: 0.9.0
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -61,12 +61,13 @@ python3 ~/Projects/ai-skills/scripts/ship.py init --docs <docs-repo> --project <
 ```
 
 `init` reports each drift as a `drift …` line and never removes a gating check or a tier.
-`--check` reports without writing. Show Alex the drift lines; a new gating list or tier is his
-to approve before the first run.
+`--check` reports without writing. Show the drift lines. A gating list that only grew is taken as it is and
+reported; a new project's first list and tiers are Alex's to approve before its first run.
 
 2.2 Each scope's `progress.md` needs its PR block (written by `/plan` through
 `ship.py prblock add`). A scope without one STOPs with candidate `prblock add` commands —
-show them, let Alex confirm which PRs belong, then run the confirmed ones.
+run those for the PRs the scope's own records name (progress log, review log, branches), and list
+them in the first reply (§3.0). One that no record settles is left out and named there.
 
 2.3 The reviewer identity is the `promote` GitHub App, installed on each org. Its metadata is
 `~/.config/promote/app.json` (`app_id`, `slug`, `owner`); its private key is in the macOS
@@ -145,7 +146,7 @@ PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scri
   - `MERGED-ELSEWHERE` (first, whatever its `next:` says) → the PR is merged, so never retry the call:
     `/review` what landed, and `/verify` if the verdict gate asks for it. Go on to "All merged" below
     only when both pass: the review ends SHIP with every finding dispositioned, and the verify it
-    asked for passes. Otherwise STOP: launch no run, and tell Alex what blocks it.
+    asked for passes. Otherwise fix what they found first (`/plan` §6.10), and launch no run until then.
   - `next: ship` → §3.2.1.
   - `next: wait` → checks still running: re-run the call every 5 min; after 90 min it is `alex`.
   - `next: review` → the head has commits no review saw (a /ship fix is one). Run `/review` for
@@ -220,8 +221,8 @@ first thing a `--to main` run prints; if Alex has not answered it, say so, then 
 start the resume in a new lane and keep the old one to read. The engine
 re-observes the world, so a resume after a crash or a STOP never repeats a done action. A `--to main` run whose every main merge is proven and whose STOP is in the heal (staging or
 develop) is yours to resume: fix it per §4 and run the `resume` in the run's pane (Alex,
-2026-12-29). A main CD failure, a STOP before a main merge, or an `[after.main]` failure is
-his: hand him the `resume` line. Watch every run from the `yes` on (a background wait on
+2026-12-29). After a main CD failure, a STOP before a main merge, or an `[after.main]` failure
+the cause is still yours to find and fix (§4.1), but the `resume` line is his to type: hand it to him once it will work. Watch every run from the `yes` on (a background wait on
 `DONE|STOP`), and relay a STOP the moment it lands; the engine also raises a macOS notification.
 
 3.5.1 **After main.** `[after.main] script` in ship.toml runs once every main deploy is proven, given
@@ -245,20 +246,46 @@ included). `--whole-tip` also holds the level below until its PR is open, and a 
 
 ## 4. Diagnose a STOP
 
-Quote the STOP line, name the cause in one sentence, and give the one fix. The usual ones:
+### 4.1 Who takes it
+
+**The driver that started the promotion takes its STOP** (Alex, 2026-12-29); for a run Alex typed, that
+is the driver that handed him the line. Quote the STOP line, name the cause in one sentence, fix it
+through the normal review and checks, and resume (§3.5 says who types it). It becomes a card
+(`/plan` §6.9) only when the driver cannot fix it, or when the fix is itself a one-way door. Never skip
+a failed check, widen the promotion, or give the production yes to get past one.
+
+**Production half-promoted** (a STOP after some of the run's main merges, or a main deploy that failed)
+is a card straight away, "Production is half-promoted" first in its title, posted at once and said in
+the terminal; the driver works on the fix meanwhile.
+
+| STOP | What it is | Goes to |
+|---|---|---|
+| `gating check(s) failed` | a broken test, or a flake | Fix on develop, reviewed, then re-plan |
+| `does not merge even with`, `edit(s) lost under` | the heal meets a conflict or would drop a hotfix | Fix: land the hotfix down by a reviewed PR |
+| `still pending after` | CI, a deploy or GitHub is slow | Fix: find what is stuck, then resume |
+| `git fetch failed` | the network or a login agent | Fix, then resume |
+| `deploy proof unconfigured` | a missing setting | Fix it in ship.toml, reviewed |
+| `CD failed for`, on staging | the deploy broke | Fix it, then resume |
+| `not in this run` | a PR needs one from another scope | Card: adding a scope widens the promotion |
+| `was closed by hand` | a person closed the run's PR | Card, unless the PR says why |
+| `is locked by run`, expired | another run's lock | Card: breaking it is Alex's call |
+| `CD failed for`, on production | production is half-promoted | Card at once, and fix |
+| `prod merge declined` | Alex said no | Nothing |
+
+### 4.2 The usual causes
 
 | STOP says | Fix |
 |---|---|
-| `it needs #N … add scope S` / `requires <module> <ver>, not on …` (go.mod) | Add the named scope to the run, or ship it first |
+| `it needs #N … add scope S` / `requires <module> <ver>, not on …` (go.mod) | Ship the named scope first if Alex already asked for it; adding it to this run is a card (§4.1) |
 | `tiers in ship.toml disagree with go.mod` | Fix `tiers` in ship.toml, then re-plan |
-| `has no PR block` | Run the printed `ship.py prblock add` lines (Alex confirms the PRs), then re-plan |
+| `has no PR block` | §2.2, then re-plan |
 | `not merged into develop — merge it with driver-merge (promote SKILL §3) first` | Run §3.2's driver-merge loop from the driver pane, then resume |
 | driver-merge `the gate's checkout … is at …, not the PR head` | `--repo` was not at the PR head; re-pick it per §3.2 |
 | driver-merge `NOT MERGED` (§3.2) | Follow its `next:` line per §3.2: `ship` goes to §3.2.1, only `alex` (with its `PACKET`) goes to Alex |
 | `ship-handoff: refused` / `result: alex\|gave-up\|timeout` (§3.2.1) | /ship could not take or finish the PR; quote the line to Alex, then re-run §3.2 once he answers |
 | `no reviewer identity` / `not installed on <org>` / `must be mode 600` | §2.3 setup is incomplete — Alex's step; never work around it |
 | `[after.main] script … is missing or not executable` | Fix the path or its mode in the docs repo, then re-plan; nothing has moved |
-| `#N does not pick cleanly onto <level> (<files>)` | Add the scope it names, or resolve by hand: Alex runs the `git cherry-pick -x` it prints on a branch off that level and merges it by PR with the `cherry picked from` line kept; then resume, or run it again if the plan itself stopped (no run id). Never pick the PR's own commits instead |
+| `#N does not pick cleanly onto <level> (<files>)` | A named scope is a card (§4.1). Else resolve by hand: the driver runs the `git cherry-pick -x` it prints on a branch off that level and opens the PR with the `cherry picked from` line kept; merging it there is Alex's, so that is a card too. Then resume, or run it again if the plan itself stopped (no run id). Never pick the PR's own commits instead |
 | `main is done, but its after script … exited N` | Main is live; read the footprint-deploy run it names, fix that, then resume |
 | `needs Alex's yes on the engine's TTY` | Hand Alex the `--to main` line to run himself in a pane (§3.3) |
 | `prod merge declined` | Alex said no; nothing more to do unless Alex re-runs |
@@ -270,12 +297,12 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 | `another ship.py process is driving this run` | Let the other process finish, or stop it first |
 | `CD workflow push trigger unreadable` / `cd_workflow … not readable` | Fix the workflow shape or `cd_workflow` in ship.toml |
 | `merge-tree … failed` | Install git >= 2.38 on this machine, then resume |
-| `Traceback` (no STOP line) | An engine bug: quote the last frames to Alex; do not resume blind |
-| `partly on <level>` | A PR landed by hand in part; Alex resolves the diff, then resume |
+| `Traceback` (no STOP line) | An engine bug: quote the last frames, fix it in ai-skills as its own reviewed change (its merge is Alex's, `/plan` §6.10); do not resume blind |
+| `partly on <level>` | A PR landed by hand in part; work out what is missing and open the PR for it. Merging it into that level is Alex's: a card |
 | `… and its down-pick onto <level> …` / `even after down-pick #N` | The hotfix conflicts on the lower level: land it there by hand (a PR keeping the hotfix), then resume |
 | `down-pick PR #N was closed by hand` | Reopen it or land the hotfix by hand, then resume |
 | `gating check(s) failed` | Read the failed run's log; fix on develop, re-plan |
-| `lacks ruleset-required …` | Re-run `ship.py init` and approve the grown gating list |
+| `lacks ruleset-required …` | Re-run `ship.py init`: it adds the checks GitHub already requires (§2.1) |
 | `waited N min for its turn: … locked by run …` | The holder is live but slow: see what it waits on, then resume this run (it queues again) |
 | `locked by run … expired` | The holder died or stalled: resume it on its host, or `ship.py unlock --config … --force <repo>/<level>` (`<repo>` for all its levels) — breaking it is Alex's call |
 | `lock on <repo>/<level> is no longer this run's` | Someone broke or took it mid-run; find out who before resuming |
@@ -284,5 +311,5 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 | `deploy not proven: … rollback` | The host did not take the merge; check CD and the host before resuming |
 | `intent … changed` | The scopes' PRs, repos or migrations changed after this run was launched, so `resume` STOPs again every time. Plan again (§3.1), relay what changed, then start the new `run` line the STOP prints, launched as §3.3 says (`--to main` is Alex's to type). It skips PRs already on the level; the old run's open `ship/<old run>/…` PR, if any, is superseded: name it to Alex |
 
-Never break a lock, edit a branch, or re-run with different flags to get past a STOP without
-Alex saying so.
+Never break a lock, edit a ladder branch by hand, or re-run with different flags to get past a STOP
+without Alex saying so.

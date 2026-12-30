@@ -96,10 +96,8 @@ isolation) and opt-in for a solo `/plan`. herdr manages the checkout path under
   isolation is the point. Branch + commit status then render in the sidebar
   (repo-bound spaces only; a plain space on a non-repo umbrella dir stays blank).
 - **When teardown happens (Alex, 2026-10-05).** Panes stay open after `PARTITION-DONE`,
-  a review, or a fix round, so Alex can read them. When Alex and the driver **move on
-  together** (he accepts a phase's verification or review, approves a merge, or closes a
-  scope or wave), take that as the signal and tear that work down without pinging him
-  again: he has looked at what he wanted to. Free the finished lane and review panes from
+  a review, or a fix round, so Alex can read them. When the driver **moves on** (`/concurrency` §8), it tears that work
+  down without asking. Free the finished lane and review panes from
   the driver's pane (`herdr-ui.py close <lane>`, §5; never from inside the pane or a script),
   and run the scope's teardown script for merged worktrees and branches (`/concurrency`
   §8). If auto mode refuses a step, hand him the single `bash ~/cc/<scope>-teardown.sh`

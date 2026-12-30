@@ -954,7 +954,7 @@ class Grid(Base):
         app = {f"t{50 + i}": {**busy, "labels": {"lane": "1"}} for i in range(5)}
         tui = {f"w1:p{i}": dict(busy) for i in range(3)}
         self.put(t={**st["t"], **app, "t70": {**busy, "labels": {}}, **tui})
-        self.assertIn("past 8 ask Alex", self.ui(env, "start", "a", "--scope", "13", "--cwd", self.tmp, "--", "sleep", "9", rc=4))
+        self.assertIn("past 8 place it on the other machine or queue it", self.ui(env, "start", "a", "--scope", "13", "--cwd", self.tmp, "--", "sleep", "9", rc=4))
         self.assertEqual(list(self.tabs()), ["1"])
         first = self.lane(env, "a", "--over")
         self.assertIn("agent 10 working", self.ui(env, "start", "b", "--scope", "13", "--cwd", self.tmp, "--", "sleep", "9", rc=4), "one just started counts")

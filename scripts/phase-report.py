@@ -28,6 +28,7 @@ back, or its evidence home is refused.
 import argparse
 import collections
 import datetime
+import importlib.util
 import json
 import os
 import re
@@ -316,7 +317,7 @@ def earlier_phase(plan, n):
 
 
 def next_line(scope, unit, plan=None, blocked=None, gate_open=False):
-    """The next plan of this scope not marked Done, and the gate this phase ends at if it waits
+    """The plan of this scope to take next, and the gate this phase ends at if it waits
     for a person, a deploy or a one-way step (/plan §6.8 step 5). `blocked`: the driver's reason the
     unit stays open, so nothing comes next. `gate_open`: the gate has open problems, which the driver
     may go past (advisory), but the scope is not called ready to close (13.6-cards-r3-07)."""
@@ -330,6 +331,18 @@ def next_line(scope, unit, plan=None, blocked=None, gate_open=False):
             own = own or (os.path.join(scope, name) if plans[-1][1] == unit else None)
     pending = [u for _, u, _ in sorted(plans)
                if u != unit and not re.search(r"✅|\bdone\b", rows.get(u, ("",))[0], re.I)]
+    # next-work.py's answer, with this unit counted as done; the first one left when no record says.
+    found = {}
+    if pending:
+        spec = importlib.util.spec_from_file_location("next_work", os.path.join(HERE, "next-work.py"))
+        nw = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(nw)
+        try:
+            found = nw.phases(scope)
+        except (OSError, ValueError) as e:
+            print(f"phase-report: which phase can run is not known ({e}); naming the first one left", file=sys.stderr)
+    pending.sort(key=lambda u: not (u in found and found[u]["state"] in ("RUN", "BLOCKED", "AHEAD") and
+                                    all(n == unit or found[n]["state"] == "DONE" for n in found[u]["needs"])))
     gate = ""
     if own:
         with open(own, encoding="utf-8") as fh:

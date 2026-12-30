@@ -39,7 +39,7 @@ Usage: herdr-ui.py [--ui app|tui] [--machine HOST] COMMAND
   selftest [--machines local,HOST]                    one throwaway lane per machine under a throwaway driver (in the
                          app unless --ui tui); closes only what it started
 Exit: 0 ok · 1 refused or failed, or wait timed out · 2 usage · 3 the environment does not say which Herdr ·
-      4 start: too many agents work there (herdr-slot.py LIMITS); ask Alex, then --over
+      4 start: too many agents work there (herdr-slot.py LIMITS); place it elsewhere or queue it
 """
 
 import argparse

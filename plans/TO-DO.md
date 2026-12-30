@@ -589,3 +589,11 @@ Touches: ai-skills, dev-workbench · scripts/snapshot_lib.py, scripts/heavy.py, 
 - [ ] verify failed: slots-measured (12.2) — evidence only, as heavy-week-1
 - [ ] verify failed: p3-scope-deliverables (12.3) — accepted by Alex 2026-12-28: a machine frozen within seconds of a job ending loses that result; reopen only if it happens
 
+
+## Card rule — four review findings accepted for now (Alex, 2026-12-30)
+Source: scope 13.6, review 13.6-cards-r3
+Touches: scripts/verify_lib.py · scripts/verdict-gate.py · scripts/driver-merge.py · verify/SKILL.md · review/SKILL.md
+- [ ] **13.6-cards-r3-01: a session can type the user's yes.** `user_accepted` trusts the name given to `review.py accept --by`, so an agent that writes `user: …` or `Alex` waives a re-review or a verdict that is not SHIP, and the log cannot show who typed it. Smallest fix: `accept` only records outcomes; the waiver needs a recorded reply from the user.
+- [ ] **13.6-cards-r3-02: a hold for the user is lost in the next round.** When a reframe was held because it overturns a recorded decision, and the same reframe comes back in the next review round, a verdict there without `overturns` makes it the judge's to take. Smallest fix: in `_reframe_call`, carry an earlier hold forward with the comparison `repeated_reframe` already uses for rejections.
+- [ ] **13.6-cards-r3-03: a verify retry can check the revision before the fix.** A failed row's printed retry holds the old `--range`; run after the fix was reviewed, it checks the old commit, and the gate can accept that result. Smallest fix: `verify/SKILL.md` §3.9 says to rebuild the range from the newly reviewed head and to compare the pin the runner reports with it.
+- [ ] **13.6-cards-r3-06: an unattended review pane may ask where nobody looks.** `review/SKILL.md` §5.2 says to ask inline when `DECISION_QUEUE_URL` is unset, but lane panes leave it unset on purpose because the driver posts their cards, so the question can appear twice, once in a pane nobody attends. Smallest fix: choose by who is in the session: `--inline` with the user present, otherwise only the packet.

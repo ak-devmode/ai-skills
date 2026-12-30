@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.9.0
+version: 0.9.1
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -19,6 +19,8 @@ allowed-tools:
 ---
 
 # /promote — scope promotion through the ship engine
+
+Every turn ends as `/plan` §6.12 says, after the `DONE` or `STOP` line.
 
 ## 1. What the engine owns
 
@@ -246,8 +248,6 @@ included). `--whole-tip` also holds the level below until its PR is open, and a 
 
 ## 4. Diagnose a STOP
 
-The driver's turn ends as `/plan` §6.12 says, `STOP` line included.
-
 ### 4.1 Who takes it
 
 **The driver that started the promotion takes its STOP** (Alex, 2026-12-29); for a run Alex typed, that
@@ -258,13 +258,14 @@ a failed check, widen the promotion, or give the production yes to get past one.
 
 **Production half-promoted** (some of the run's main merges are in and others are not, or a main deploy
 is not proven) is a card straight away, not at the end of the run, and is said in the terminal; the
-driver works on the fix meanwhile. Its first words give the reason: "Production is broken" when the live
-service fails, else "Promotion stopped half-way". A STOP in the heal after every main merge is proven
+driver works on the fix meanwhile. Raise it as an `alarm` with `card.py raise <card>`: `alert` is `production_broken`
+when the live service fails, else `promotion_half_way`, and the title opens with the same words. Read what
+`raise` prints: a card left in the outbox has reached nobody, so say that in the terminal. A STOP in the heal after every main merge is proven
 is neither.
 
 | STOP | What it is | Goes to |
 |---|---|---|
-| `gating check(s) failed` | a broken test, or a flake | Fix: a flake is resumed; else a reviewed PR on develop, added to the scope's PR block (§2.2), then a new plan |
+| `gating check(s) failed` | a broken test, or a flake | Fix: a flake whose reruns are used up needs a green rerun of the check first, then resume; else a reviewed PR on develop, added to the scope's PR block (§2.2), then a new plan |
 | `does not merge even with`, `edit(s) lost under` | the heal meets a conflict or would drop a hotfix | Fix: land the hotfix down by a reviewed PR |
 | `still pending after` | CI, a deploy or GitHub is slow | Fix: find what is stuck, then resume |
 | `git fetch failed` | the network or a login agent | Fix, then resume |
@@ -289,7 +290,7 @@ is neither.
 | `ship-handoff: refused` / `result: alex\|gave-up\|timeout` (§3.2.1) | /ship could not take or finish the PR: fix the PR yourself (§4.1), then re-run §3.2 |
 | `no reviewer identity` / `not installed on <org>` / `must be mode 600` | §2.3 setup is incomplete — Alex's step; never work around it |
 | `[after.main] script … is missing or not executable` | Fix the path or its mode in the docs repo, then re-plan; nothing has moved |
-| `#N does not pick cleanly onto <level> (<files>)` | A named scope is a card (§4.1). Else resolve by hand: the driver runs the `git cherry-pick -x` it prints on a branch off that level and opens the PR with the `cherry picked from` line kept. Reviewed and green, it is the driver's to merge into staging; into main it is a card. Then resume, or run it again if the plan itself stopped (no run id). Never pick the PR's own commits instead |
+| `#N does not pick cleanly onto <level> (<files>)` | Resolve it by hand first, named scope or not: the driver runs the `git cherry-pick -x` it prints on a branch off that level and opens the PR with the `cherry picked from` line kept. Reviewed and green, it is the driver's to merge into staging; into main it is a card. Only if it cannot be resolved without the named scope is that a card (§4.1). Then resume, or run it again if the plan itself stopped (no run id). Never pick the PR's own commits instead |
 | `main is done, but its after script … exited N` | Main is live; read the footprint-deploy run it names, fix that, then resume |
 | `needs Alex's yes on the engine's TTY` | Hand Alex the `--to main` line to run himself in a pane (§3.3) |
 | `prod merge declined` | Alex said no; nothing more to do unless Alex re-runs |

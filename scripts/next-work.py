@@ -162,7 +162,8 @@ def main(argv):
     if not os.path.isdir(scope):
         print(f"next-work: no scope folder at {scope}", file=sys.stderr)
         return 2
-    missing = [b for b in a.outbox if not os.path.isdir(b)]
+    named = a.outbox + [b for b in [os.environ.get("PACKET_OUTBOX")] if b]
+    missing = [b for b in named if not os.path.isdir(b)]
     if missing:
         print(f"next-work: no outbox at {', '.join(missing)}", file=sys.stderr)
         return 2
@@ -171,7 +172,7 @@ def main(argv):
         number = re.match(r"\d+", os.path.basename(scope))
         boxes = dict.fromkeys(os.path.realpath(b) for b in default_boxes() + a.outbox)
         mine, other = cards(number[0] if number else "", boxes)
-    except (OSError, ValueError, AttributeError, vl.ContractError) as e:
+    except (OSError, ValueError, AttributeError, KeyError, TypeError, vl.ContractError) as e:
         print(f"next-work: a record could not be read: {e}", file=sys.stderr)
         return 2
     if not found:

@@ -1,6 +1,6 @@
 ---
 name: herdr
-version: 0.8.1
+version: 0.8.2
 description: |
   Alex's herdr WORKFLOW layer — the single source of truth for how we drive
   herdr (terminal workspace manager for AI agents) for agent work: naming, the
@@ -80,7 +80,7 @@ isolation) and opt-in for a solo `/plan`. herdr manages the checkout path under
   `scripts/pretrust.py` (Alex runs it per repo per machine) end the trust-dialog stalls. The
   herdr-managed worktree below is for a solo `/plan` only. A seventh concurrent writer, or a repo
   not yet pre-trusted, gets a plain worktree, `git -C <repo> worktree add <repo>.lanes/<task>
-  -b <branch> origin/<trunk>`, started in like any slot (§5) and removed with `git -C <repo>
+  -b <branch> <the same base>`, started in like any slot (§5) and removed with `git -C <repo>
   worktree remove` once its lane is closed.
   **Never move a pane into the lanes tab:** only a start (§5) makes a pane a lane's, and an
   unclaimed one can register as a driver.

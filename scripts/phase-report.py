@@ -323,34 +323,33 @@ def next_line(scope, unit, plan=None, blocked=None, gate_open=False):
     may go past (advisory), but the scope is not called ready to close (13.6-cards-r3-07)."""
     if blocked:
         return f"**Next:** {unit} stays open: {cell(blocked)}. Its line of work stops here."
-    rows, own, plans = index_rows(scope), plan, []
+    rows, own = index_rows(scope), plan
     for name in os.listdir(scope):
-        m = re.match(r"(\d+)\.(\d+)-.*PLAN\.md$", name)
-        if m:
-            plans.append(((int(m[1]), int(m[2])), f"{m[1]}.{m[2]}", name))
-            own = own or (os.path.join(scope, name) if plans[-1][1] == unit else None)
-    pending = [u for _, u, _ in sorted(plans)
-               if u != unit and not re.search(r"✅|\bdone\b", rows.get(u, ("",))[0], re.I)]
-    # next-work.py's answer, with this unit counted as done; the first one left when no record says.
-    found = {}
-    if pending:
-        spec = importlib.util.spec_from_file_location("next_work", os.path.join(HERE, "next-work.py"))
-        nw = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(nw)
-        try:
-            found = nw.phases(scope)
-        except (OSError, ValueError) as e:
-            print(f"phase-report: which phase can run is not known ({e}); naming the first one left", file=sys.stderr)
-    pending.sort(key=lambda u: not (u in found and found[u]["state"] in ("RUN", "BLOCKED", "AHEAD") and
-                                    all(n == unit or found[n]["state"] == "DONE" for n in found[u]["needs"])))
+        if re.match(re.escape(unit) + r"-.*PLAN\.md$", name):
+            own = own or os.path.join(scope, name)
+    spec = importlib.util.spec_from_file_location("next_work", os.path.join(HERE, "next-work.py"))
+    nw = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(nw)
+    after = ""
+    try:  # next-work.py's answer, with this unit counted as done
+        found = nw.phases(scope)
+        left = {u: p["state"] for u, p in found.items() if u != unit and p["state"] not in ("DONE", "ENDED")}
+        can = [u for u, s in left.items() if s in ("RUN", "BLOCKED", "AHEAD")
+               and all(n == unit or found[n]["state"] == "DONE" for n in found[u]["needs"])]
+        can += [u for u, s in left.items() if s == "UNKNOWN"]
+        if can:
+            after = f"{can[0]} — {cell(rows[can[0]][1]) if can[0] in rows else 'no index row'}"
+        elif left:
+            after = "nothing can start yet: " + ", ".join(f"{u} {s}" for u, s in left.items())
+    except Exception as e:  # whatever a damaged record raises, the report is still written
+        after = f"not known, a record could not be read ({cell(str(e) or type(e).__name__)})"
     gate = ""
     if own:
         with open(own, encoding="utf-8") as fh:
             gate = stop_gate(fh.read())
     last = ("no phase after this one" if gate else "no plan left in this scope, but the problems above are open"
             if gate_open else "nothing left in this scope; it can be closed out")
-    return "**Next:** " + (f"{pending[0]} — {cell(rows[pending[0]][1]) if pending[0] in rows else 'no index row'}"
-                           if pending else last) + gate + "."
+    return "**Next:** " + (after or last) + gate + "."
 
 
 def folded(title, *sections):

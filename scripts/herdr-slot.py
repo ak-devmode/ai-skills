@@ -485,7 +485,7 @@ def cmd_status(a):
     (n, unknown), most = working(h.host, a.machine, claims), LIMITS.get(h.host)
     if unknown:
         raise Refused(f"how many agents work on {h.host} is not known ({unknown})")
-    print(f"{n} working on {h.host}" + (f" (normal to {most[0]}, ask past {most[1]})" if most else ""))
+    print(f"{n} working on {h.host}" + (f" (normal to {most[0]}, at most {most[1]})" if most else ""))
     return 0
 
 

@@ -1,6 +1,6 @@
 ---
 name: plan
-version: 3.27.0
+version: 3.27.1
 effort: high
 description: |
   Execute tasks from a structured plan document step by step, logging progress and
@@ -519,6 +519,8 @@ plan (`{N}.{P}`), also when its file has several `## Phase` sections.
 - **At an earlier phase end in the file**: steps 4, 5, 7 and 8. Review, Verify, Merge and Done
   come once, at the last checkpoint.
 
+A unit whose progress entry says `HELD on card` stops here until the answer (§6.11).
+
 The unit's range, per repo, is `base..HEAD` with the base from the ledger (§5.13). Pass the range
 explicitly: on a direct-to-main repo a branch diff is empty by construction.
 
@@ -744,19 +746,21 @@ the terminal.
   work gets its own branch in its own worktree (`herdr` §3), so the parked checkout stays where it is.
 - **Stop only when nothing is left without Alex:** exit 1 with `NOTHING LEFT`, or only phases §5.3 or
   §6.11 refuse. Then show everything that waits for him together: each open card
-  (the script's `CARD` lines, and `~/Projects/ai-skills/scripts/card.py list <repo>/<N>`),
+  (the script's `CARD` lines, the card each `WAITING` row names, which covers lanes on another machine, and
+  `~/Projects/ai-skills/scripts/card.py list <repo>/<N>`),
   each step only he can do, and the merge if it is due.
 
 6.11 **Building ahead of an answer** (Alex, 2026-12-29). The one statement; `/concurrency` reads it here.
 Build on the recommended answer when the work fits in one unmerged PR and there is a ruling or a clear
 favourite. Raise the card first; build on a branch of its own in its own worktree, and merge nothing
-until the answer. Such work ends at a hand-back that names the card: it is not collected, not marked
-Done, and nothing builds on it. If the answer matches, go on to review and merge; if not, drop the
-branch. Never stack a second guess on a first. A row that says Wait wins over every other row.
+until the answer. First write `HELD on card <id>, branch <b>` in the unit's progress entry. While it stands,
+in this session or a later one, the work is not reviewed for landing, collected, merged or marked Done,
+and nothing builds on it: §6.8 and `/concurrency` §8 stop at it. If the answer matches, remove the line
+and go on; if not, drop the branch. Never stack a second guess on a first. A row that says Wait wins over every other row.
 
 | The open choice | Do |
 |---|---|
-| It can be undone, and matches something already approved or has no precedent | Decide, log it, no card (§6.10) |
+| It can be undone, and matches something already approved for the same business and environment, or has no precedent | Decide, log it, no card (§6.10) |
 | A ruling points one way, but does not close it; fits one PR | Build ahead |
 | No ruling, one clear favourite; fits one PR | Build ahead |
 | The options differ a lot (another data model, another flow) | Park |
@@ -1130,9 +1134,11 @@ scope" for a child), how many TODOs went to `TO-DO.md`, and the index status cha
 After reporting completion, check the plan's parent folder (scope folder or plans
 directory) for other plan files that haven't been executed yet:
 
-11.8.1 Run `next-work.py` on the scope folder (§6.10).
+11.8.1 In a scope folder, run `next-work.py` (§6.10): it lists every phase that is not Done, and which one
+can be taken next.
 
-11.8.2 It lists every phase that is not Done, and which one can be taken next.
+11.8.2 For a standalone plan, list the other `*-PLAN.md` files beside it that `PLANS-INDEX.md` does not
+mark Done.
 
 11.8.3 If it lists any, print them under the phase report — a list, not a
 question:
@@ -1161,7 +1167,9 @@ Say nothing about closeout at this stop (§11.6.2).
 Do not gate the `/clear` suggestion on "context feels heavy" — gate it on the boundary
 type. If context genuinely overflows mid-plan, compaction handles it transparently.
 
-11.8.5 If there are no pending siblings, the scope is fully complete: this is where §11.6.2's
+11.8.5 If there are no pending siblings and the scope has reached its `Target end` (the promotion's `DONE`
+for staging or production, the merge to `main` for `merged and installed`), it is complete. An end not
+reached is what waits (§6.10), and closeout is not offered. Once it is, this is where §11.6.2's
 closeout question belongs. Run the
 `/ready-to-clear` validation with claim "scope {N} fully complete" (same mandatory
 gate as 11.8.4 — remediate on `NOT READY`, and on `UNAVAILABLE` report that the gate

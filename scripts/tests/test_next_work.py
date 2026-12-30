@@ -111,6 +111,9 @@ class KeepGoing(Base):
         self.card("pk-odd00000", "7.2", status="opne")
         self.assertEqual(run("next-work.py", "--scope", self.scope, "--outbox", self.box).returncode, 2)
         self.assertEqual(run("next-work.py", "--scope", self.scope, "--outbox", self.box + "x").returncode, 2)
+        self.card("pk-odd00000", "7.2")
+        with mock.patch.dict(os.environ, {"PACKET_OUTBOX": self.own + "x"}):
+            self.assertEqual(run("next-work.py", "--scope", self.scope, "--outbox", self.box).returncode, 2)
 
     def test_only_a_phase_behind_a_parked_one_is_nothing_to_take(self):
         self.phase("7.1", "⏸ Waiting (2026-01-02) — gate E: production")

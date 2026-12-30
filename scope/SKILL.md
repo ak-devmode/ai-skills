@@ -1,6 +1,6 @@
 ---
 name: scope
-version: 3.18.0
+version: 3.18.1
 effort: xhigh
 description: |
   Task scoping, skill router, and progress tracker. Reads current context (git diff,
@@ -606,7 +606,7 @@ and installed` (a repo that deploys nothing). Take it from the task; ask in Roun
 nor the repo settles it. §5.8's
 command refuses a scope without one. A `production` end gets a last phase of its own that holds only
 the production step, as a `HUMAN` task ready to run: the phases before it are merged and in the PR
-block by then. Naming an end starts nothing: it is no yes to `/promote` (`/promote` §1).
+block by then. The scope is finished only once its end is reached (`/plan` §11.8.5). Naming an end starts nothing: it is no yes to `/promote` (`/promote` §1).
 
 **`Created by` is DERIVED, never hardcoded** — read the name off git config at run
 time (`git config user.name`, falling back to `--global`). If nothing is configured

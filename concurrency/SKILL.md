@@ -38,6 +38,8 @@ Design record: `plans/archive/3-concurrency/scope.md` (ai-skills, archived).
 - **Overnight tier** (`--overnight`) — one long task in auto mode, unattended
   overnight. Procedure in §11.
 
+Every turn of the driver ends as `/plan` §6.12 says.
+
 ## 2. Preconditions — check ALL before anything else
 
 - [ ] Load the `herdr` skill: how to drive either Herdr (naming, worktree lifecycle, launch and
@@ -335,9 +337,9 @@ A lane's question to Alex is a packet, not prose in a pane. `scripts/README.md` 
   --context … --option "label::why" … --recommended N --evidence … --blocks …` (a data-model packet adds `--type data-model --payload-file <F>`; F is JSON
   `{"tables":[{"name","change","columns":[{"name","before","after","changed"}]}]}`,
   see `scripts/tests/fixtures/packets/valid/data-model-one-way.json`). The lane prints `PARKED <id>` and stops that
-  line of work. On that signal the driver starts the phase's wait (`phase-clock.py wait <plan> --card <id>`;
-  where the clock refuses, the index row goes to `⏸ Waiting`), so `next-work.py` sees the park until the
-  reply resumes it, and gives other work to other lanes (`/plan` §6.10). **While parked it makes no commits outside `plans/`** — `check-reply`
+  line of work. On that signal the driver sets the phase's index row to `⏸ Waiting (<date>) — card <id>`, so
+  `next-work.py` sees the park wherever the lane runs, puts the row back when it relays the reply (and runs
+  `phase-clock.py wait` / `resume` for the hours), and gives other work to other lanes (`/plan` §6.10). **While parked it makes no commits outside `plans/`** — `check-reply`
   refuses a reply to a one-way packet once code has moved past the packet's sha, and the
   only way out is `packet.py stale <id>` and a fresh packet.
 - **Write the card short** (packet.py enforces the caps; `scripts/README.md` has the
@@ -468,7 +470,7 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   promotes the whole tip and prod deploys on cron, D27) and heals the ladder, then prints
   `DONE` or one `STOP` line to diagnose. The main leg is Alex's to type. A footprint that follows
   staging on a schedule (Padma) is held by a `freeze` entry in its release-control file, which Alex merges.
-- The driver's own turn ends as `/plan` §6.12 says. Report per partition: branch, commit shas, `PARTITION-DONE` seen or not, any
+- Report per partition: branch, commit shas, `PARTITION-DONE` seen or not, any
   packet still open (`PARKED <id>` with no `CLOSED`), test evidence from the pane tail. Split fixed vs NOT-fixed explicitly.
 - **A box lane comes home by fetch, never by push:** `~/Projects/ai-skills/scripts/
   placement.py fetch-back --repo <local repo> --machine <host> --branch <b>` copies the
@@ -477,7 +479,8 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   to touch a local branch of that name that is checked out or has diverged. Its review
   pane (§7.3) runs on the box, in the lane's worktree, before the fetch.
 - **Landing is the driver's:** onto the scope's local branch, or by PR into the development branch, as
-  `/plan` §6.10 and §6.8 step 3 say. Alex is asked for no lane's merge.
+  `/plan` §6.10 and §6.8 step 3 say. Alex is asked for no lane's merge. A lane whose progress entry says
+  `HELD on card` is not landed (`/plan` §6.11).
 - **Merging on green into a trunk that is not production** (a merge that deploys to production is
   Alex's own, `/plan` §6.9): green CI
   covers only what CI tests. Before each merge: every §7.3 red-then-green proof has been

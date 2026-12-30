@@ -1,6 +1,6 @@
 ---
 name: herdr
-version: 0.8.0
+version: 0.10.2
 description: |
   Alex's herdr WORKFLOW layer — the single source of truth for how we drive
   herdr (terminal workspace manager for AI agents) for agent work: naming, the
@@ -80,7 +80,7 @@ isolation) and opt-in for a solo `/plan`. herdr manages the checkout path under
   `scripts/pretrust.py` (Alex runs it per repo per machine) end the trust-dialog stalls. The
   herdr-managed worktree below is for a solo `/plan` only. A seventh concurrent writer, or a repo
   not yet pre-trusted, gets a plain worktree, `git -C <repo> worktree add <repo>.lanes/<task>
-  -b <branch> origin/<trunk>`, started in like any slot (§5) and removed with `git -C <repo>
+  -b <branch> <the same base>`, started in like any slot (§5) and removed with `git -C <repo>
   worktree remove` once its lane is closed.
   **Never move a pane into the lanes tab:** only a start (§5) makes a pane a lane's, and an
   unclaimed one can register as a driver.
@@ -95,13 +95,12 @@ isolation) and opt-in for a solo `/plan`. herdr manages the checkout path under
 - The created root pane's cwd is the worktree checkout (not the umbrella) — that
   isolation is the point. Branch + commit status then render in the sidebar
   (repo-bound spaces only; a plain space on a non-repo umbrella dir stays blank).
-- **When teardown happens (Alex, 2026-10-05).** Panes stay open after `PARTITION-DONE`,
-  a review, or a fix round, so Alex can read them. When Alex and the driver **move on
-  together** (he accepts a phase's verification or review, approves a merge, or closes a
-  scope or wave), take that as the signal and tear that work down without pinging him
-  again: he has looked at what he wanted to. Free the finished lane and review panes from
-  the driver's pane (`herdr-ui.py close <lane>`, §5; never from inside the pane or a script),
-  and run the scope's teardown script for merged worktrees and branches (`/concurrency`
+- **When teardown happens (Alex, 2026-10-05; scope 13).** A finished lane does not wait for Alex. Once the
+  driver has read a lane's hand-back and taken its work over, it closes that lane and its review and helper
+  terminals from its own terminal (`herdr-ui.py close <lane>`, §5; never from inside the lane or a script).
+  The command refuses while anything would be lost, so a refusal is work to finish, not a question for Alex.
+  Worktrees and branches go when the driver **moves on** (`/concurrency` §8): it runs, without asking,
+  the scope's teardown script for merged worktrees and branches (`/concurrency`
   §8). If auto mode refuses a step, hand him the single `bash ~/cc/<scope>-teardown.sh`
   line in the same reply, not as a new question. Live or unmerged lanes are never
   torn down.
@@ -183,16 +182,25 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
   here: that lane has no place in the grid and nests under its driver in the sidebar.
 - **Finished: `herdr-ui.py close <lane>`, never `herdr pane close`** or closing it by hand. It ends the
   idle agent, releases the terminal (only this does; a `done` record leaves it a lane's) and keeps
-  the place, so its neighbours do not grow into the hole. Without `--force` it refuses anything but an idle
-  agent, an idle shell or a program that has ended. The app drops a lanes tab with its
+  the place, so its neighbours do not grow into the hole. Only the lane's own driver may, and only when the lane has
+  finished: nothing uncommitted in the folder it was started in or works in now, no open card or packet, no undelivered answer, its hand-back
+  written (elsewhere than `~/.cache/lane-briefs/<scope>/handback-<task>.md`: `--handback FILE`), `lane-signal.py done`
+  run, and an idle agent. What cannot be read counts as a no. `herdr-ui.py finished <lane>` gives the reasons and closes
+  nothing. A lane that another driver made, whose terminal is still there, stays that driver's, unless you took over exactly
+  that scope in this conversation. A lane you made is no longer yours once another driver has taken its scope over. A machine with no queue address has no cards, so nothing needs setting up there, and a queue
+  that is older than the cards has none either (one line says so); an address that is wrong or does not answer refuses. `--force` is for a helper, a review terminal or an abandoned lane: it does without the hand-back and the signal,
+  and ends a program that still runs. Nothing passes over uncommitted work, a card or an answer: commit it, or have
+  the lane settle it. A lane closes nothing, its own helper included: the driver does.
+- **The driver closes itself last,** after the lanes and then the empty tabs (`/closeout` §14.4).
+- **Empty lanes tabs.** The app drops a lanes tab with its
   last terminal when no empty place is left beside it (five ended by themselves, say, and you close the
   sixth); every other one stays: at the end of the run
   `herdr-ui.py close-tabs --scope <scope>` closes the app's lanes tabs without a lane; in the terminal
-  version close the tab once every slot is free.
+  version an empty tab stays for the next lanes, or Alex closes it by hand: an agent's `herdr tab close` is refused.
 - **How many (Alex, 2026-12-24):** 4-6 working agents on the MBA is normal, across all
-  workspaces and both Herdrs. 7-8 is a stopgap and prints a warning. Past 8 `start` exits 4: ask Alex,
-  then pass `--over`, or place the lane on homelab2026, which has no limit here. A lane opening its own
-  helper or review always passes `--over`: it never waits for that yes.
+  workspaces and both Herdrs. 7-8 is a stopgap and prints a warning. Past 8 `start` exits 4: place the lane on
+  homelab2026, which has no limit here, or queue it. A lane opening its own
+  helper or review always passes `--over`: it never waits for a place.
 - **Columns first, then rows,** if you ever build a grid by hand: a split divides only the pane it is
   given. `herdr-pane.sh grid` does it for the terminal version. Slots count column by column (a1/a2
   left, a3/a4 middle, a5/a6 right).
@@ -346,7 +354,7 @@ curl both endpoint styles before touching account settings.
   (`DONE` / `BLOCKED` / `IDLE-NO-SIGNAL` / `TIMEOUT`). A regex on a printed done-marker missed
   paraphrased endings and fired on markers quoted in prompts. `herdr-ui.py wait <lane> --regex
   "<pattern>"` (`--output` takes plain text) is for content markers only. Which states a finished agent reports: `/concurrency` §7.1.
-  A lane parked on a decision packet prints `PARKED <id>` and never reaches its
+  A lane parked on a card prints `PARKED <id>` and never reaches its
   done-marker until answered, so wait on both: `--regex "PARTITION-DONE|PARKED "`
   (`/concurrency` §7.2.1). The `blocked` state does not cover a parked lane.
 - `pane.report_agent` states: `idle | working | blocked | done | unknown`.

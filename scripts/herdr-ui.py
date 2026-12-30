@@ -33,13 +33,21 @@ Usage: herdr-ui.py [--ui app|tui] [--machine HOST] COMMAND
   name  LANE LABEL       read LANE [--lines N]        list
   send  LANE TEXT        reply LANE TEXT              reply refuses when TEXT's lane tag is another terminal's
   wait  LANE [--output TEXT | --regex PATTERN] [--timeout S]     until the lane stops working, or has that on its screen
-  close LANE [--force]   ends what runs in it, and gives its place back to the grid
+  finished LANE [--handback FILE] [--force]           whether it may be closed now, by this driver: exit 1 with every reason
+                         why not. Finished: nothing uncommitted in its folders, no open card or packet, no answer still to be
+                         delivered, its hand-back written (default ~/.cache/lane-briefs/SCOPE/handback-NAME.md on its machine)
+                         and `lane-signal.py done` run. What cannot be read counts as a reason
+  close LANE [--handback FILE] [--force]              the same check, then ends what runs in it and gives its place back to
+                         the grid. --force, for a helper or an abandoned lane, does without the hand-back and the done signal
+                         and ends a program that still runs; nothing makes it pass over uncommitted work, a card or an answer
+  close-self --scope S --report FILE                  a driver ends its own terminal, once this turn is over: the report is
+                         saved, nothing is uncommitted, no lane of the scope is open, no card waits. Refused to a lane
   close-tabs [--scope S] [--workspace W]              app: closes this driver's lanes tabs that have no lane in them
   terminal [--machine HOST] ARGS...                   the terminal version, as is
   selftest [--machines local,HOST]                    one throwaway lane per machine under a throwaway driver (in the
                          app unless --ui tui); closes only what it started
 Exit: 0 ok · 1 refused or failed, or wait timed out · 2 usage · 3 the environment does not say which Herdr ·
-      4 start: too many agents work there (herdr-slot.py LIMITS); ask Alex, then --over
+      4 start: too many agents work there (herdr-slot.py LIMITS); place it elsewhere or queue it
 """
 
 import argparse
@@ -50,6 +58,7 @@ import os
 import re
 import secrets
 import shlex
+import signal
 import socket
 import subprocess
 import sys
@@ -63,6 +72,7 @@ sys.path.insert(0, HERE)
 from snapshot_lib import Host, Stop  # noqa: E402
 
 TERMINAL = re.compile(r"(?:([\w.-]+)/)?(t[0-9a-z]{1,8})")
+MAP = "planmap"          # the app's mod that shows a plan as a map, and the label by which its switch finds the scope's folder
 LANE_LABEL = "lane"      # on every terminal of the app made for a lane; packet.lane_refusal looks for it
 PLACES = 6               # a lanes tab is three columns of two
 SHOW_WAIT = 10           # seconds the app gets to show in its layout what was done; it answers a command before that
@@ -167,6 +177,16 @@ def on_log(ssh, fn, **kw):
         raise Stop(f"{ssh or 'this machine'}: the dispatch log was not reached: {exc}")
 
 
+def on_check(ssh, fn, **kw):
+    """As on_log, for close_check.py."""
+    host = Host(ssh)
+    host.main = os.path.join(HERE, "close_check.py")
+    try:
+        return host.op(fn, **kw)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Stop(f"{ssh or 'this machine'}: what would be lost was not found out: {exc}")
+
+
 def run_json(cmd, timeout=60, run=None):
     rc, out, err = (run or sh)(cmd, timeout=timeout)
     if rc:
@@ -230,7 +250,13 @@ class Ui:
     trial = None        # selftest only: the log its throwaway lanes are recorded in. They run no agent, so no clone is checked
 
     def __init__(self, machine=None, run=None):
-        self.m, self.run = machine, run or sh
+        self.m, self.run, self.said = machine, run or sh, set()
+
+    def say(self, line):
+        """Once per command: close() asks everything twice."""
+        if line not in self.said:
+            self.said.add(line)
+            print(line, file=sys.stderr)
 
     def ssh(self, machine):
         """What ssh calls a machine the program knows by `machine`: its own name for one need not be that. None: this one, which is
@@ -279,6 +305,230 @@ class Ui:
         if lanes is not None:
             self.shut(ws)
         self.release(before if lanes is None else lanes)
+
+    def unfinished(self, lane, handback=None, force=False):
+        """Every reason against closing this lane now, [] when it may be closed. Whatever does not answer is a reason. `force` does
+        without the hand-back, the done signal and the end of its background work."""
+        if self.trial:          # a selftest's own throwaway lanes, in this process only: no command line sets it
+            return []
+        why = []
+
+        def ask(what):
+            try:
+                return what()
+            except (Stop, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                why.append(str(exc) if isinstance(exc, Stop) else f"{type(exc).__name__}: {exc}")
+        g = ask(lambda: self.get(lane))
+        if g is None:
+            return why
+        host, _, own = lane.rpartition("/")
+        there = []
+        ask(lambda: there.append(self.ssh(host or self.m)))
+        if not there:
+            return why
+        busy, here = ask(lambda: "" if force else self.runs(g)), ask(lambda: self.folders(g)) or []
+        why += [f"it still runs {busy}"] if busy else []
+        said = len(why)
+        rec = ask(lambda: on_log(there[0], "op_lane_open", address=own))
+        if len(why) > said:
+            return why
+        if not rec and not self.let_go_before(g):
+            return [f"{lane} is no lane in the dispatch log of its machine, so whose it is and what it was for is not known"]
+        why += ask(lambda: self.not_mine(g, rec)) or []
+        if not force:
+            if ask(lambda: load("lane-signal").waiting_on_shells(self.read(lane, 40))):
+                why.append("its agent waits for work it left running")
+        # Its own files before the queue: what is sent in between is then in the queue's list.
+        why += ask(lambda: on_check(there[0], "op_left", address=own, folders=[(rec or {}).get("worktree"), *here],
+                                    rec=rec, handback=handback, finished=not force and bool(rec))) or []
+        why += ask(lambda: load("close_check").open_cards(load("card"), [f"{self.host_of(there[0], host or self.m)}/{own}"],
+                                                             far=on_check(there[0], "op_queue") if there[0] else None,
+                                                             used=on_check(there[0], "op_used", address=own), say=self.say)) or []
+        return why
+
+    def host_of(self, ssh, machine):
+        """What a machine calls itself, as the cards of its terminals do."""
+        return on_check(ssh, "op_name") if ssh else this_machine()
+
+    def let_go_before(self, g):
+        """Whether an earlier close() released this lane and then could not remove what is left of it."""
+        return False
+
+    def not_mine(self, g, rec):
+        """[] when the lane belongs to the driver that asks: made by it, or of the scope it drives."""
+        me = (os.environ.get("HERDR_PANE_ID") or os.environ.get("HC_TERMINAL_ID") or "").strip()
+        if not me:
+            return ["this session is in no terminal of Herdr, so whether the lane is its own is not known"]
+        is_driver, detail = load("packet").driver_identity(argparse.Namespace(driver=True))
+        if not is_driver:
+            return [f"only its driver closes a lane: {detail}"]
+        scope, check, other = (rec or {}).get("scope"), load("close_check"), self.other_driver(g)
+        if self.made_by(g, me):
+            turns = [still for s, still in self.takeovers(earlier=True).items() if check.one_scope(scope, s)]
+            return [f"it is a lane of scope {scope}, which another driver took over"] if turns and not any(turns) else []
+        # While the driver that made it is there, only the queue can have given the scope to this conversation, and a number alone is
+        # not enough: `13` may be another repo's. A registration is this terminal's own word and takes nothing from another.
+        if scope in self.taken() if other else any(check.one_scope(scope, s) for s in self.scopes(me)):
+            return []
+        if other:
+            return [f"it is a lane of the driver in {other}, which does not drive this terminal's scope but its own"]
+        return [f"it is a lane of scope {scope or '(none named)'}, which this terminal does not drive"]
+
+    def made_by(self, g, me):
+        return False
+
+    def other_driver(self, g):
+        """The driver that made this lane, while its terminal is still there; "" when that is not recorded or it is gone."""
+        return ""
+
+    @staticmethod
+    def folders(g):
+        """Where a terminal was started and where what is in front of it works now. The two programs name the second differently."""
+        now = g.get("foreground_cwd") or (g.get("foreground") or {}).get("cwd")
+        if not now and g.get("state") != "finished":
+            raise Stop("which folder it works in now is not known")
+        return [g.get("cwd"), now]
+
+    @staticmethod
+    def takeovers(earlier=False):
+        """{scope: whether it is still so} of the scopes this conversation took over, or also an `earlier` one in this terminal. The file says it once was: only the queue knows
+        whether somebody else has the scope by now."""
+        card, out = load("card"), {}
+        for h in card.held():
+            if h["turn"] and h["session"] and (earlier or h["session"] == card.session()):
+                now = card.get(f"/api/scopes/{h['scope']}")
+                if now is None:
+                    raise Stop(f"the queue does not say who drives {h['scope']} now")
+                out[h["scope"]] = now["turn"] == h["turn"] and str(now.get("owner")).lower() == card.address().lower()
+        return out
+
+    def taken(self):
+        return [s for s, still in self.takeovers().items() if still]
+
+    def scopes(self, me):
+        """The scopes this conversation drives: those it took over, and the one it registered for unless somebody took that over since."""
+        packet, one_scope, took = load("packet"), load("close_check").one_scope, self.takeovers()
+        rec, _ = packet.driver_registration(me)
+        mine = rec and rec.get("scope") and rec.get("session") and rec["session"] == packet.session_id()
+        lost = mine and any(one_scope(rec["scope"], s) for s, still in took.items() if not still)
+        return [s for s, still in took.items() if still] + ([rec["scope"]] if mine and not lost else [])
+
+    def may_close(self, lane, handback=None, force=False):
+        why = self.unfinished(lane, handback, force)
+        if why:
+            raise Stop(f"{lane} stays open: " + "; ".join(why))
+
+    # ---------- a driver's own terminal ----------
+
+    def self_unfinished(self, me, scope, report):
+        """As unfinished(), for the driver in this terminal."""
+        why = []
+
+        def ask(what):
+            try:
+                why.extend(what() or [])
+            except (Stop, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                why.append(str(exc) if isinstance(exc, Stop) else f"{type(exc).__name__}: {exc}")
+        check, packet = load("close_check"), load("packet")
+        is_driver, detail = packet.driver_identity(argparse.Namespace(driver=True))
+        if not is_driver:
+            return [f"only a driver closes itself: {detail}"]
+        rec, _ = packet.driver_registration(me)
+        ask(lambda: [] if check.number(scope) else [f"{scope!r} names no scope"])
+
+        def driven():
+            drives = self.scopes(me)
+            took = any(check.one_scope(scope, s) for s in self.takeovers())
+            return [] if any(check.one_scope(scope, s) for s in drives) or not drives and not took and self.kind == "app" else [f"this terminal does not drive scope {scope}"]
+        ask(driven)
+        ask(lambda: check.op_saved(report, scope, check.when((rec or {}).get("ts"))))
+        g = self.get(me)
+        ask(lambda: check.op_left(me, [*self.folders(g), os.getcwd()], finished=False))
+        ask(lambda: self.lanes_left(scope, me))
+        ask(lambda: check.open_cards(load("card"), [f"{this_machine()}/{me}"], scope, used=check.op_used(me), say=self.say))
+        return why
+
+    def lanes_left(self, scope, me):
+        """[reasons]: lanes of the scope that are open on any machine this Herdr knows. One whose terminal is gone runs nothing any
+        more, so only what its folder still holds counts."""
+        check, why, at, logged, seen = load("close_check"), [], {None: None}, {}, set()
+        for m in self.machines():
+            if not m.get("target"):
+                raise Stop("a machine this Herdr knows has no ssh name, so whether a lane is open there is not known")
+            at.setdefault(m["target"], m.get("name") or m.get("label") or m.get("id"))
+        for ssh, machine in at.items():
+            for own, rec in on_log(ssh, "op_lanes").items():
+                address = f"{machine or this_machine()}/{own}".lower()
+                logged[address] = rec.get("scope")
+                if not check.may_be_of(rec.get("scope"), scope):
+                    continue
+                seen.add(address)
+                lane = f"lane {rec.get('task') or own} ({ssh or this_machine()}, {own})"
+                if not for_address(own, machine, self.run).gone(own):
+                    why.append(f"{lane} is still open")
+                    continue
+                left = on_check(ssh, "op_left", address=own, folders=[rec.get("worktree")], finished=False)
+                why += [f"{lane} is gone and left something: {x}" for x in left]
+        for x, own in self.shown_lanes(scope, me):
+            if x.lower() not in logged:
+                why.append(f"lane {x} is still open, and no dispatch log has it")
+            elif own and x.lower() not in seen:             # its own lane goes with it, whatever scope that is of
+                why.append(f"lane {x} of this driver, of scope {logged[x.lower()]}, is still open")
+        return why
+
+    def shown_lanes(self, scope, me):
+        """[(address with machine, whether this driver made it)]: its open lanes and the scope's, as the program itself shows them. The terminal version marks none; there a
+        missing log leaves no driver registration either, so this machine's is not taken for an empty one."""
+        return []
+
+    def gone(self, lane):
+        """True only when the program itself says it has no such terminal; no answer, or no such machine, is not that."""
+        rc, *said = self.run(self.asks(lane), timeout=60)
+        for text in said if rc else []:
+            with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError):
+                error = json.loads(text)["error"]
+                if (error.get("code") or error.get("kind")) == self.GONE:
+                    return True
+        return False
+
+    def close_self(self, scope, report, quiet=20, limit=900, poll=2):
+        """Runs beside the driver, in a process of its own: ends its terminal once its turn is over and it has been still for `quiet`
+        seconds. If it begins anything else, or anything cannot be read, it stays open."""
+        me = self.get(self.mine())
+        me = me.get("pane_id") or me["address"].rpartition("/")[2]
+        first, end, still, turn = self.pids(me), time.time() + limit, None, None
+        began = self.turn(me)
+        while still is None or time.time() - still < quiet:
+            turn = self.turn(me) if still is None else turn         # before the look: a turn that begins in between counts as new
+            st = self.status(me)
+            if st not in ("idle", "done"):
+                if still is not None or st != "working":
+                    raise Stop(f"{me} stays open: its agent is {st}")
+                if time.time() >= end:
+                    raise Stop(f"{me} stays open: its turn did not end")
+            elif still is None and self.turn(me) == turn:           # else the turn ended just now: look once more
+                still = time.time()
+            time.sleep(poll)
+        # The app counts turns: this one's end, and a whole other between two looks. The terminal version names only the conversation.
+        if turn > began + 1 if isinstance(turn, int) else turn[0] != began[0]:
+            raise Stop(f"{me} stays open: it had another turn")
+        why = self.self_unfinished(me, scope, report)
+        if load("lane-signal").waiting_on_shells(self.read(me, 40)):
+            why.append("its agent waits for work it left running")
+        if why:
+            raise Stop(f"{me} stays open: " + "; ".join(why))
+        if not first or self.pids(me) != first or self.status(me) not in ("idle", "done") or self.turn(me) != turn:
+            raise Stop(f"{me} stays open: something else began in it")
+        self.end_self(me, scope, first)
+
+    def mine(self):
+        """The driver's own terminal, for closing it: process numbers and its registration mean nothing on another machine."""
+        if self.m:
+            raise Stop("a driver closes itself on its own machine: no --machine")
+        me = (os.environ.get("HERDR_PANE_ID") or os.environ.get("HC_TERMINAL_ID") or "").strip()
+        if not me:
+            raise Stop("this session is in no terminal of Herdr")
+        return me
 
     def screen(self, pane):
         return self.look(pane)[1].strip()
@@ -359,7 +609,7 @@ class Ui:
 
 
 class Tui(Ui):
-    kind, PROGRAM = "tui", "herdr"
+    kind, PROGRAM, GONE = "tui", "herdr", "pane_not_found"
 
     def __init__(self, machine=None, run=None):
         super().__init__(machine, run)
@@ -390,8 +640,11 @@ class Tui(Ui):
             raise Stop(f"cannot read {lane}: {(err or out).strip()[:200]}")
         return out
 
+    def asks(self, lane):
+        return self.h + ["pane", "get", lane]
+
     def get(self, lane):
-        d = run_json(self.h + ["pane", "get", lane], run=self.run)
+        d = run_json(self.asks(lane), run=self.run)
         p = d.get("pane") if isinstance(d, dict) else None
         p = p if isinstance(p, dict) else {}
         if p.get("pane_id") != lane:
@@ -459,11 +712,53 @@ class Tui(Ui):
         if rc:
             raise Stop(f"cannot send to {lane}: {(err or out).strip()[:200]}")
 
-    def close(self, lane, force=False):
+    def close(self, lane, force=False, handback=None):
+        """herdr-slot.py asks may_close() itself, so that `free` is no way around it."""
         rc, out, err = self.run([os.path.join(HERE, "herdr-slot.py"), "free", lane] + (["--machine", self.m] if self.m else [])
-                                + (["--force"] if force else []))
+                                + (["--force"] if force else []) + (["--handback", handback] if handback else []), timeout=600)
         if rc:
-            raise Stop(f"{lane} not closed: {(err or out).strip()[:200]}")
+            raise Stop(f"{lane} not closed: {(err or out).strip()[:2000]}")
+        if err.strip():
+            self.say(err.strip())
+
+    def pids(self, pane):
+        info = run_json(self.h + ["pane", "process-info", "--pane", pane], run=self.run).get("process_info") or {}
+        if not info.get("shell_pid") or not isinstance(info.get("foreground_processes"), list):
+            raise Stop(f"what runs in {pane} is not known")
+        return [p["pid"] for p in info["foreground_processes"] if p["pid"] != info["shell_pid"]]
+
+    def runs(self, g):
+        """As App.runs."""
+        state = g.get("agent_status") or "unknown"
+        idle = self.front(g["pane_id"])[1]          # Stop when what is in front cannot be read, whatever the agent's status says
+        if g.get("agent"):
+            return "" if state in ("idle", "done") else f"{g['agent']} ({state})"
+        return "" if idle else "a program that is no agent"
+
+    def turn(self, pane):
+        """What changes whenever its agent begins or ends a turn."""
+        p = self.get(pane)
+        now = (p.get("agent_session") or {}).get("value"), p.get("revision")
+        if not now[0] or not isinstance(now[1], int):
+            raise Stop(f"{pane} does not say which turn it is in")
+        return now
+
+    def end_self(self, pane, scope, pids):
+        """The agent ends and its registration with it; the pane stays, as an empty shell."""
+        for pid in pids:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGTERM)
+        end = time.time() + 10
+        while not self.front(pane)[1]:
+            if time.time() >= end:
+                raise Stop(f"{pane} stays open: its agent did not end")
+            time.sleep(0.5)
+        rc, out, err = self.run([os.path.join(HERE, "dispatch-log.py"), "--scope", scope, "--task", "driver", "--status", "done", "--pane", pane])
+        if rc:
+            raise Stop(f"{pane} is empty, but still registered as a driver: {(err or out).strip()[:200]}")
+        rc, out, err = self.run(self.h + ["pane", "rename", pane, "--clear"])
+        if rc:
+            raise Stop(f"{pane} is empty and no driver's any more, but keeps its old name: {(err or out).strip()[:200]}")
 
     def find(self, sid, pids=None):
         """The conversation's pane plus every other agent of its workspace."""
@@ -612,7 +907,7 @@ def full(t):
 
 
 class App(Ui):
-    kind, PROGRAM = "app", "hc"
+    kind, PROGRAM, GONE = "app", "hc", "not_found"
     # Holds a new lane's command until it is claimed: it waits for one word, and runs nothing when it reads another. A command
     # that is not known yet comes behind the word. -icanon: a terminal cuts a longer line at 1024 characters without it.
     # Then it says itself whether the command took its place, in the label `started`: a process of its own, no child of the command,
@@ -667,12 +962,17 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
             raise Stop(f"cannot read {lane}: {(err or out).strip()[:200]}")
         return out
 
+    def asks(self, lane):
+        return ["hc", "get", "--json", self.at(lane)]
+
     def get(self, lane):
-        g = run_json(["hc", "get", "--json", self.at(lane)], run=self.run)
+        g = run_json(self.asks(lane), run=self.run)
         if not isinstance(g, dict):
             raise Stop(f"the Herdr app does not describe {lane}: {str(g)[:80]}")
         if not self.same(g.get("address"), self.at(lane)):
             raise Stop(f"{lane} is not a terminal's address: the Herdr app answers with {g.get('address') or 'nothing'}")
+        if g.get("state") not in ("live", "finished"):
+            raise Stop(f"the Herdr app does not say whether {lane} is live or has ended")
         return g
 
     def who(self, lane):
@@ -728,11 +1028,10 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
         return sum(1 for (host, _, t), st in here if (host or None) == self.m and (st and self.STATES.get(st) not in ("idle", "done") or not st and t in claimed))
 
     def status(self, lane):
-        """As Tui.status. A lane whose program has ended is done."""
+        """As Tui.status. A lane whose program has ended is done; an answer that says neither that nor "live" is none."""
         try:
-            g = json.loads(self.run(["hc", "get", "--json", self.at(lane)], timeout=30)[1])
-            return self.state(g) if self.same(g["address"], self.at(lane)) else "unreachable"
-        except (ValueError, KeyError):
+            return self.state(self.get(lane))
+        except Stop:
             return "unreachable"
 
     def list(self):
@@ -788,8 +1087,8 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
         return driver, up, space, scope or space and (space.get("name") or os.path.basename((space.get("folder") or "").rstrip("/")) or "driver")
 
     def folder(self, cwd):
-        """The app takes a folder as it is written, so ~ is this machine's home or nothing."""
-        if self.m and (cwd or "~").startswith("~"):
+        """The app takes a folder as it is written, so ~ is this machine's home or nothing, and a relative one is nobody's."""
+        if self.m and not (cwd or "").startswith("/"):
             raise Stop("name the whole path of the folder on the other machine (--cwd)")
         return os.path.abspath(os.path.expanduser(cwd or ".")) if not self.m else cwd
 
@@ -894,7 +1193,48 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
             return self.tell(lane, text)
         run_json(["hc", "send", "--json", g["address"], text])      # a plain program, not an agent
 
-    def close(self, lane, force=False):
+    def let_go_before(self, g):
+        return g["state"] != "live" and (g.get("labels") or {}).get(LANE_LABEL) == "1"
+
+    def made_by(self, g, me):
+        driver = (g.get("labels") or {}).get("driver")
+        return bool(driver and TERMINAL.fullmatch(me)) and self.same(driver, full(me))
+
+    def other_driver(self, g):
+        driver = (g.get("labels") or {}).get("driver")
+        return driver if driver and not self.gone(driver) else ""
+
+    def shown_lanes(self, scope, me):
+        may_be_of, out = load("close_check").may_be_of, []
+        for t in run_json(["hc", "ls", "--json", "--label", LANE_LABEL + "=1"], run=self.run)["terminals"]:
+            up = t.get("labels") or self.get(t["address"]).get("labels") or {}
+            own = bool(up.get("driver")) and self.same(up["driver"], full(me))
+            if own or not up.get("driver") and may_be_of(up.get("scope"), scope):
+                out.append((full(t["address"]), own))
+        return out
+
+    def turn(self, lane):
+        now = self.get(lane).get("turn")
+        if not isinstance(now, int):
+            raise Stop(f"{lane} does not say which turn it is in")
+        return now
+
+    def pids(self, lane):
+        pid = (self.get(lane).get("foreground") or {}).get("pid")
+        return [pid] if pid else []
+
+    def end_self(self, lane, scope, pids):
+        """The terminal goes, and then its registration, if it had one: a driver whose terminal does not end is still one."""
+        rec, why = load("packet").driver_registration(lane)
+        if rec is None:
+            raise Stop(f"{lane} stays open: whether it is registered as a driver is not known: {why}")
+        self.end(lane)
+        if rec:
+            rc, out, err = self.run([os.path.join(HERE, "dispatch-log.py"), "--scope", scope, "--task", "driver", "--status", "done", "--terminal", lane])
+            if rc:
+                raise Stop(f"{lane} is closed, but still registered as a driver: {(err or out).strip()[:200]}")
+
+    def close(self, lane, force=False, handback=None):
         g = self.get(lane)
         lane, own = g["address"], (os.environ.get("HC_TERMINAL_ID") or "").strip()
         if own and self.same(lane, own):
@@ -904,12 +1244,18 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
                 raise Stop(f"{lane} still runs {self.runs(g)}; --force to end it")
             return g
         idle(g)
+        turn = self.turn(lane)
+        self.may_close(lane, handback, force)
         with slots().Lock():
             spare = None
             with contextlib.suppress(Stop):         # without one the lane leaves a hole, which the next start puts right
                 spare = App(lane.rpartition("/")[0] or None, self.run).spare(lane, g)       # its own machine's tabs, whichever was named
             try:
-                self.end(lane, idle(self.get(lane))["state"] == "live", lambda: self.release([lane]))      # it may have begun something since
+                self.may_close(lane, handback, force)       # it may have begun something since
+                live = idle(self.get(lane))["state"] == "live"
+                if self.turn(lane) != turn:                 # begun and ended while the checks ran, so they may have looked too early
+                    raise Stop(f"{lane} stays open: it had another turn meanwhile. Try again")
+                self.end(lane, live, lambda: self.release([lane]))
             except Stop as exc:
                 try:
                     if spare:
@@ -926,6 +1272,105 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
             run_json(["hc", "kill", "--json", lane])
         between()             # after the kill: a lane that is released must not still run. Before the rm: a retry can still find it
         run_json(["hc", "rm", "--json", lane])
+
+    def label_it(self, term, key, value):
+        """One label on a terminal of this machine."""
+        run_json(["hc", "label", "--json", self.at(term), f"{key}={value}"])
+
+    # A driver's plan map: a pane with the mod MAP, whose props say whose it is ({"driver": terminal, "scope": folder}), whatever its
+    # tab is called and however a person divided it.
+
+    def maps(self, ws):
+        """[(pane, props)] of every map in a space, or (None) in all of them."""
+        return [(pane, c.get("props") or {}) for _, panes in self.layout(ws) for pane, c in panes if c.get("mod") == MAP]
+
+    def ended(self, term):
+        """Whether a map's driver is known to have ended: gone, finished, or back at its shell. No answer is not that."""
+        with contextlib.suppress(Stop):
+            if isinstance(term, str) and TERMINAL.fullmatch(term):
+                if self.gone(term):
+                    return True
+                g = self.get(term)
+                return g["state"] != "live" or self.shell(g)
+        return False
+
+    @staticmethod
+    def map_of(props):
+        """(driver, folder) a map is for, the folder by its one real name."""
+        driver, scope = props.get("driver"), props.get("scope")
+        return driver, os.path.realpath(scope) if isinstance(scope, str) and scope else None
+
+    def beside(self, ws, me, pane, mine, closed):
+        """Put the map's tab right behind the driver's, and see in the window that all is as it should be: the map in its place, `mine`
+        in it, the `closed` ones gone. One that shares its tab stays where a person put it."""
+        end, moved = time.time() + SHOW_WAIT, False
+        while True:
+            tabs = self.layout(ws)
+            own = next((n for n, (_, ps) in enumerate(tabs) if any(c.get("terminal") and self.same(c["terminal"], me) for _, c in ps)), None)
+            at = next((n for n, (_, ps) in enumerate(tabs) if any(p == pane for p, _ in ps)), None)
+            maps = dict(self.maps(None))
+            wrong = [f"the old map {p} is still there" for p in closed if p in maps]
+            if pane not in maps or self.map_of(maps[pane]) != mine:
+                wrong.append("the window does not show it")
+            if None not in (own, at):
+                if at != own + 1 and len(tabs[at][1]) == 1:
+                    wrong.append("it is not beside this terminal")
+                elif not wrong:
+                    return
+                if not moved and at != own + 1 and len(tabs[at][1]) == 1:                           # the place counts from 1, without the tab itself
+                    self.do("tab.move", "--id", tabs[at][0]["id"], "--index", str(own + 2 - (at < own)))
+                    moved = True
+                    continue
+            if time.time() >= end:
+                raise Stop("; ".join(wrong) or "it is not beside this terminal")
+            time.sleep(0.1)
+
+    def plan_map(self, folder):
+        """The plan map of a scope beside the driver's own terminal, made once and without changing what is in front. Run again, it
+        puts right what is missing. A scope has one map: that of a driver that has ended goes, its pane only, as a person may have opened
+        something beside it, and that of any other driver stays the only one."""
+        me = (os.environ.get("HC_TERMINAL_ID") or "").strip()
+        if clash() or not me:
+            raise Stop(clash() or "this is no terminal of the Herdr app")
+        folder = os.path.realpath(os.path.expanduser(folder))
+        if not os.path.isdir(folder):
+            raise Stop(f"no folder {folder}")
+        if not os.path.isdir(os.path.join(os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app"), "mods", MAP)):
+            raise Stop(f"the Herdr app here has no mod {MAP}")
+        if (self.get(me).get("labels") or {}).get(LANE_LABEL):
+            raise Stop(f"{me} is a lane, and only a driver has a map")
+        space = self.space(None, full(me))
+        if not space:
+            raise Stop("no space of a Herdr window here shows this terminal")
+        mine = (me, folder)
+        with slots().Lock():                    # two registrations at once make one map
+            of_it = [(p, self.map_of(props)) for p, props in self.maps(None) if self.map_of(props)[1] == folder]
+            old = [p for p, who in of_it if who != mine and self.ended(who[0])]
+            other = next((who[0] for p, who in of_it if who != mine and p not in old), None)
+            if other:                           # no label either: with it the switch would make a second
+                raise Stop(f"{other} has the map of this scope")
+            self.label_it(me, MAP, folder)      # first: with it the switch makes the map at a press, should the rest fail
+            if (self.get(me).get("labels") or {}).get(MAP) != folder:
+                raise Stop(f"the label {MAP} is not on {me}")
+            here = [p for p, _ in self.maps(space["id"])]
+            pane = next((p for p, who in of_it if who == mine and p in here), None)
+            if not pane and any(who == mine for _, who in of_it):
+                raise Stop("the plan map is there, but in another space")
+            pane = pane or self.made("tab.new", ("tab", "pane"), "--name", f"Plan map {me} {os.path.basename(folder)}", "--space", space["id"],
+                                     "--mod", MAP, "--props", json.dumps({"driver": me, "scope": folder}), "--focus", "false")["pane"]
+            wrong, closed = [], []
+            for p in old:
+                try:
+                    self.do("pane.close", "--pane", p)
+                    closed.append(p)
+                except Stop as exc:
+                    wrong.append(str(exc))
+            try:
+                self.beside(space["id"], me, pane, mine, closed)
+            except Stop as exc:
+                wrong.append(str(exc))
+            if wrong:
+                raise Stop("the plan map is there, but " + "; ".join(wrong))
 
     @staticmethod
     def label(g):
@@ -1303,7 +1748,7 @@ def try_lane(ui, nonce, start):
 
 
 def try_post(nonce):
-    """The terminal this runs in may speak as a driver: packet.py, here, sends one card to a receiver of this test's own."""
+    """The terminal this runs in may speak as a driver: packet.py, here, sends one question in the form from before the cards to a receiver of this test's own."""
     got, card = [], f"pk-{nonce}"
 
     class Queue(BaseHTTPRequestHandler):
@@ -1349,7 +1794,7 @@ def selftest_app(machines, nonce):
     bad = 0
     try:
         try_post(nonce)
-        print(f"SELFTEST ok local: {os.environ['HC_TERMINAL_ID']} sent a card as a driver", flush=True)
+        print(f"SELFTEST ok local: {os.environ['HC_TERMINAL_ID']} sent a question from before the cards (packet.py) as a driver", flush=True)
     except (Stop, OSError, KeyError, subprocess.SubprocessError) as exc:
         bad += 1
         print(f"SELFTEST FAILED local: {exc}", flush=True)
@@ -1416,6 +1861,21 @@ def selftest(machines, kind):
 
 # ---------- command line -------------------------------------------------------------------
 
+def begin_close_self(ui, scope, report):
+    """Refuse now, where the driver can read why, or leave a process behind that waits for this turn to end."""
+    me = ui.mine()
+    why = ui.self_unfinished(me, scope, report)
+    if why:
+        raise Stop(f"{me} stays open: " + "; ".join(why))
+    path = os.path.expanduser(f"~/.cache/lanes/close-self-{me.replace(':', '-')}.log")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as log:
+        subprocess.Popen([sys.executable, os.path.abspath(__file__), "--ui", ui.kind, "_close-self", "--scope", scope, "--report", report],
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    print(f"{me} closes about 20 seconds after this turn ends, if nothing else begins in it. If it is still open then, {path} says why")
+    return 0
+
+
 def main(argv):
     if argv[:1] == ["terminal"]:
         rest = argv[1:]
@@ -1441,7 +1901,7 @@ def main(argv):
     s.add_argument("--scope")
     s.add_argument("--workspace")
     sub.add_parser("list")
-    for name, extra in (("name", "label"), ("read", None), ("send", "text"), ("reply", "text"), ("wait", None), ("close", None)):
+    for name, extra in (("name", "label"), ("read", None), ("send", "text"), ("reply", "text"), ("wait", None), ("close", None), ("finished", None)):
         s = sub.add_parser(name)
         s.add_argument("lane")
         if extra:
@@ -1453,8 +1913,13 @@ def main(argv):
             what.add_argument("--output")
             what.add_argument("--regex")
             s.add_argument("--timeout", type=float, default=180)
-        if name == "close":
+        if name in ("close", "finished"):
             s.add_argument("--force", action="store_true")
+            s.add_argument("--handback")
+    for name in ("close-self", "_close-self"):
+        s = sub.add_parser(name)
+        s.add_argument("--scope", required=True)
+        s.add_argument("--report", required=True)
     sub.add_parser("selftest").add_argument("--machines", default="local")
     cut = argv.index("--") if "start" in argv and "--" in argv else len(argv)    # the rest is the lane's own command
     a = ap.parse_args(argv[:cut])
@@ -1477,6 +1942,11 @@ def main(argv):
             for r in ui.list():
                 print("\t".join((r["lane"], r["status"], r["name"], r["cwd"])))
             return 0
+        if a.cmd == "_close-self":
+            ui.close_self(a.scope, a.report)
+            return 0
+        if a.cmd == "close-self":
+            return begin_close_self(ui, a.scope, os.path.abspath(os.path.expanduser(a.report)))
         if a.cmd == "close-tabs":
             if ui.kind != "app":
                 raise Stop("the terminal version keeps its lanes tabs")
@@ -1491,7 +1961,11 @@ def main(argv):
         elif a.cmd == "wait":
             return 0 if ui.wait(a.lane, a.output, a.timeout, regex=a.regex) else 1
         elif a.cmd == "close":
-            ui.close(a.lane, a.force)
+            ui.close(a.lane, a.force, a.handback)
+        elif a.cmd == "finished":
+            why = ui.unfinished(a.lane, a.handback, a.force)
+            print("\n".join(why) or f"{a.lane} may be closed", file=sys.stderr if why else sys.stdout)
+            return 1 if why else 0
         elif a.cmd == "name":
             ui.name(a.lane, a.label)
         else:

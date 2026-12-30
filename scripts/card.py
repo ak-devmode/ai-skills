@@ -12,7 +12,8 @@ conversation; it sends that one, never one it looks up. Alex's words are printed
 have been printed, and the collector goes on telling the agent. Nothing here can answer a card.
 
 Usage:
-  card.py raise CARD.json|- [--ruling ID | --ask]   ids, times, addresses, business and code are filled in; an image's
+  card.py raise CARD.json|- [--ruling ID | --ask]   ids, times, addresses, business (in a checkout under ~/Projects; else
+                                                    the card names it) and code are filled in; an image's
                                                     `png` may be a file. When Alex has rulings for this business and
                                                     environment it lists them first (exit 3) and wants one of the two
   card.py read ID                                   his exact words. The line "card ID was answered" means: run this
@@ -22,13 +23,15 @@ Usage:
   card.py said ID "HIS WORDS"                       one-way: puts his terminal words on the card for him to confirm
   card.py expire ID "WHY"                           no longer needed; an alarm: how it ended
   card.py take-over REPO/N                          this terminal now drives the scope
-  card.py phase-end REPO/N PHASE NEXT|none          before the plan is marked Done
+  card.py phase-end REPO/N PHASE NEXT|none          before the plan is marked Done; exit 1 until it is known there
   card.py list [REPO/N]                             waiting and answered cards, unsent and refused writes
   card.py send [--wait SECONDS]                     send the outbox; with --wait until nothing of this terminal's scope is left.
                                                     Exit 0 says only that: a refused write is printed, and stays in `list`
   card.py clear ID                                  drop a refused write, once dealt with
   `-` for any text reads it from stdin. Without the queue, --scope REPO/N says whose card it is when you drive several.
 Exit: 0 done, or waiting in the outbox (it says so) · 1 refused or failed · 2 usage · 3 rulings to look at first
+      4 this machine has no queue (close_check.no_queue): nothing was written, ask in the terminal.
+        take-over, phase-end and list then have nothing to do: one line, exit 0
 """
 import argparse
 import base64
@@ -97,7 +100,7 @@ def address():
 
 
 def session():
-    return load("packet").session_id() or (os.environ.get("CODEX_THREAD_ID") or "").strip()
+    return load("packet").session_id()
 
 
 def queue_url():
@@ -105,7 +108,7 @@ def queue_url():
     url = (os.environ.get("DECISION_QUEUE_URL") or "").strip()
     if not url:
         try:
-            with open(os.path.expanduser("~/.config/decision-queue/url"), encoding="utf-8") as fh:
+            with open(os.path.expanduser("~/.config/decision-queue/url"), encoding="utf-8", errors="replace") as fh:
                 url = fh.readline().strip()
         except FileNotFoundError:
             pass
@@ -125,7 +128,7 @@ def check_scope(scope):
 # ---------- files --------------------------------------------------------------------------
 
 def folder(name):
-    """~/.local/state/decision-queue/<name>, for its owner only: outbox, refused, unshown, turns, claims, asked."""
+    """~/.local/state/decision-queue/<name>, for its owner only: outbox, refused, unshown, turns, claims, asked, queues."""
     top = os.path.expanduser("~/.local/state/decision-queue")
     path = os.path.join(top, name)
     for d in (top, path):
@@ -155,7 +158,7 @@ NONE = type(None)
 ITEM = {"at": (int, float), "path": str, "body": dict, "scope": str, "card": (str, NONE), "by": str}
 KEPT = {"outbox": ITEM, "refused": {**ITEM, "why": str}, "unshown": ITEM, "claims": {"id": str, "by": str, "from": (str, NONE)},
         "turns": {"scope": str, "terminal": str, "session": str, "turn": (str, NONE)},
-        "asked": {"card": str, "scope": str, "turn": (str, NONE), "by": str}}
+        "queues": {"by": str, "url": str}, "asked": {"card": str, "scope": str, "turn": (str, NONE), "by": str}}
 
 
 def whole(name, doc):
@@ -169,7 +172,8 @@ def whole(name, doc):
     at = {"cards": "/api/cards", "phase-end": f"/api/scopes/{doc['scope']}/phase-end"}.get(what, f"/api/cards/{card}/{what}")
     if what not in DONE or doc["path"] != at or not card and what != "phase-end" or name == "unshown" and what != "read":
         return False
-    return has(doc["body"], {"id": str, **({"question": str} if what == "cards" else {"turn": (str, NONE)} if what == "read" else {})})
+    more = {"cards": {"question": str}, "read": {"turn": (str, NONE)}, "phase-end": {"turn": str, "phase": str, "next_phase": (str, NONE)}}
+    return has(doc["body"], {"id": str, **more.get(what, {})})
 
 
 def files(name, bad=None):
@@ -217,11 +221,11 @@ def drop(path):
 
 # ---------- the queue ----------------------------------------------------------------------
 
-def call(method, path, body=None, timeout=TIMEOUT):
+def call(method, path, body=None, timeout=TIMEOUT, url=None):
     """(status, reply). Status 0: no usable reply, so whether it arrived is unknown. `timeout` is for all of it: a socket's own
-    starts again at every byte, and the outbox is locked meanwhile."""
+    starts again at every byte, and the outbox is locked meanwhile. `url`: the queue, where the caller has read which one it is."""
     box, line, late = [(0, {"why": f"no whole reply within {timeout:g} seconds"})], [], threading.Event()
-    t = threading.Thread(target=lambda: box.append(ask(method, path, body, timeout, line, late)), daemon=True)
+    t = threading.Thread(target=lambda: box.append(ask(method, path, body, timeout, line, late, url)), daemon=True)
     t.start()
     t.join(timeout)
     out = box[-1]
@@ -232,10 +236,10 @@ def call(method, path, body=None, timeout=TIMEOUT):
     return out
 
 
-def ask(method, path, body, timeout, line, late):
+def ask(method, path, body, timeout, line, late, url=None):
     """One request, as `call` wants it: its socket goes into `line`, and once it is `late` nothing is sent. A redirect is not followed."""
     try:
-        url = urllib.parse.urlsplit(queue_url())
+        url = urllib.parse.urlsplit(queue_url() if url is None else url)
         if not url.hostname:
             return 0, {"why": "its address is not set, or is not one"}
         kind = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
@@ -276,9 +280,24 @@ def verdict(path, status, reply):
     return "scope"
 
 
-def send(path, body):
-    """One POST: (its verdict, the reply). A reply about another card than the one raised is no receipt for it."""
-    status, reply = call("POST", path, body)
+def note(by, url):
+    """Keep that `by` writes to this queue, before the first write: closing its terminal asks this very queue about its cards, as
+    another program's settings may name another one or none (close_check.py)."""
+    path = os.path.join(folder("queues"), hashlib.sha256(f"{by}\n{url}".encode()).hexdigest()[:16] + ".json")
+    if not os.path.exists(path):
+        write(path, {"by": by, "url": url})
+
+
+def send(path, body, by):
+    """One POST for the terminal `by`: (its verdict, the reply). It goes to the very queue that is noted, whatever the settings say by
+    then. A reply about another card than the one raised is no receipt for it."""
+    try:
+        url = queue_url()
+    except OSError as exc:
+        return "scope", {"why": f"its address cannot be used: {exc}"}
+    if url:
+        note(by, url)
+    status, reply = call("POST", path, body, url=url)
     how = verdict(path, status, reply)
     if how == "ok" and path == "/api/cards" and reply["id"] != body["id"]:
         return "scope", {"why": "its reply is about another card"}
@@ -342,7 +361,7 @@ def deliver(own=None):
             if it["card"] in dead:
                 how, reply = "refused", {"why": dead[it["card"]] if it["path"] == "/api/cards" else "its card was refused"}
             else:
-                how, reply = send(it["path"], it["body"])
+                how, reply = send(it["path"], it["body"], it["by"])
             if how == "refused" and reply.get("error") == "ruling_invalid" and "ruling" in it["body"]:
                 # Its id is made from the old one, so a run that is stopped in here and starts over asks Alex once. Same place in the row.
                 new, was, old = "cd-" + hashlib.sha256(first.encode()).hexdigest()[:16], path, it
@@ -355,7 +374,7 @@ def deliver(own=None):
                     out[first] = "refused", {"why": f"the ruling no longer counts, so Alex is asked as {new}. What you wrote about {first} did not count"}
                     refuse(was, old, out[first][1])
                     first = new
-                how, reply = send(it["path"], it["body"])
+                how, reply = send(it["path"], it["body"], it["by"])
                 reply = {**reply, "id": new}                 # for the caller, whatever became of it
             if how == "card" and time.time() - it["at"] > DAY:
                 how, reply = "refused", {"error": "no_card", "why": "its card did not arrive within 24 hours"}
@@ -458,10 +477,10 @@ def turn_for(view, card, scope, reading=False):
 
 
 def save_waits(scope):
-    """The waiting time that is over, into the plan's clock, which only the owner writes. Never in the way."""
+    """The waiting time that is over, into the plan's clock, which only the owner writes. False when the queue did not say what it is."""
     sys.stdout.flush()
     if not turn_of(scope):
-        return
+        return True
     got = get("/api/cards", scope=scope)
     if not got:
         print(f"card.py: waiting time of {scope} not saved: the queue does not answer. `card.py send` saves it, before the plan is marked Done", file=sys.stderr)
@@ -470,6 +489,7 @@ def save_waits(scope):
             load("card_wait").record(got["cards"])
         except Exception as exc:  # it promises not to raise; a card must not fail on a chart
             print(f"card.py: waiting time not saved: {exc}", file=sys.stderr)
+    return bool(got)
 
 
 # ---------- commands -----------------------------------------------------------------------
@@ -499,7 +519,10 @@ def fill(card):
         card.setdefault("code", {"repo": os.path.basename(main), "branch": git("rev-parse", "--abbrev-ref", "HEAD"), "head_sha": git("rev-parse", "HEAD")})
     except (OSError, subprocess.SubprocessError):
         pass                                             # no repo here: the schema asks for what must be there
-    for image in (card.get("detail") or {}).get("images") or []:
+    images, demo = (card.get("detail") or {}).get("images") or [], os.environ.get("DQ_UI_DEMO_TENANT")
+    if [i for i in images if not demo or i.pop("tenant", None) != demo]:
+        raise Refuse("an image is refused unless its `tenant` is this machine's demo tenant, $DQ_UI_DEMO_TENANT: a real one shows patients")
+    for image in images:
         if not image["png"].startswith("data:"):
             with open(os.path.expanduser(image["png"]), "rb") as fh:
                 image["png"] = "data:image/png;base64," + base64.b64encode(fh.read()).decode()
@@ -525,7 +548,18 @@ def settle(card, chosen, ask):
     return None
 
 
+def no_queue():
+    """close_check decides. A setting nobody can read is not a missing queue: the card waits in the outbox."""
+    try:
+        return load("close_check").no_queue()
+    except OSError:
+        return False
+
+
 def cmd_raise(a):
+    if no_queue():
+        print("card.py: this machine has no decision queue, nothing was written: ask your question in this terminal", file=sys.stderr)
+        return 4
     try:
         with (sys.stdin if a.card == "-" else open(a.card, encoding="utf-8")) as fh:
             card = json.load(fh)
@@ -585,7 +619,7 @@ def cmd_read(a):
         how, reply = deliver(item(path, body, scope, a.id, me)).get(body["id"], ("queued", {}))
     kept = [p for p, i in files("unshown") if i["body"]["id"] == body["id"]]
     if how == "queued" and kept:                         # sent earlier, by the collector, or its words never printed: the same again
-        how, reply = send(path, body)
+        how, reply = send(path, body, me)
     if how == "refused":
         for p in kept:
             drop(p)
@@ -598,14 +632,15 @@ def cmd_read(a):
         answer = reply["answer"]
         before = reply["read_before"] or (None if first_look(body["id"]) else {"by": me, "at": "about the same time as this one"})
         if view:
-            print(f"card {a.id}: {view['summary']['question']}")
+            print(f"card {a.id}: {view['summary']['question']}\nAsked by {view['asked_by']}"
+                  + (", about {repo} {branch} at {head_sha}".format(**view["code"]) if view.get("code") else ""))
         if before:
             print(f"ALREADY READ by {before['by']} at {before['at']}. DO NOT ACT YET.\n"
                   "Make sure that agent is closed or has stopped (if you cannot tell, ask Alex), look at what was done, then do only what is "
                   "missing. If it was you, you may have acted on it already.")
         print(f"Alex answered at {answer['at']}" + (f", option {answer['option']}" if answer.get("option") else "") + ". His exact words:")
         print(answer["words"])
-        print(f"Then: card.py decide {a.id} \"<what was decided>\". If his words are unclear, raise a new card and decide this one "
+        print(f"Then, whoever drives the scope: card.py decide {a.id} \"<what was decided>\". If his words are unclear, raise a new card and decide this one "
               "as \"Asked again: <new id>\"")
     sys.stdout.flush()
     for p in kept:
@@ -657,11 +692,9 @@ def cmd_expire(a):
 
 def register(scope):
     """Say in the dispatch log that this terminal drives the scope: the collector looks there. A lane is refused."""
-    env = dict(os.environ)
-    env.setdefault("CODEX_SESSION_ID", session())        # the log's tool does not know Codex's own name for it
-    where = "--terminal" if env.get("HC_TERMINAL_ID") else "--pane"
+    where = "--terminal" if os.environ.get("HC_TERMINAL_ID") else "--pane"
     p = subprocess.run([sys.executable, os.path.join(HERE, "dispatch-log.py"), "--scope", scope, "--status", "driver", where, terminal()],
-                       capture_output=True, text=True, env=env, timeout=60)
+                       capture_output=True, text=True, timeout=60)
     if p.returncode:
         raise Refuse(f"no take-over: {p.stderr.strip()}")
 
@@ -690,7 +723,7 @@ def cmd_take_over(a):
         raise Refuse(f"no take-over: an earlier try is kept in {claim}, which cannot be read. Tell Alex: a new one could push out who came since")
     write(claim, body)
     for _ in range(3):
-        how, reply = send(path, body)
+        how, reply = send(path, body, body["by"])
         if how in ("ok", "refused"):
             break
     else:
@@ -715,13 +748,23 @@ def cmd_phase_end(a):
         raise Refuse(f"you do not drive {scope}: card.py take-over {scope}")
     if a.phase.split(".")[0] != number(scope):
         raise Refuse(f"{a.phase} is not a phase of {scope}")
-    how, reply = post("phase_end", f"/api/scopes/{scope}/phase-end", scope, None, turn=turn, phase=a.phase, next_phase=None if a.next == "none" else a.next)
+    path = f"/api/scopes/{scope}/phase-end"
+    deliver()                                            # an earlier try, if it still waits here
+    now = get(f"/api/scopes/{scope}")
+    if now and now["turn"] == turn and a.phase in now.get("ended", []):
+        print(f"PHASE {a.phase} has ended already. What is left: card.py list {scope}")
+        return 0 if save_waits(scope) else 1
+    if any(i["path"] == path and i["body"]["phase"] == a.phase for _, i in files("outbox")):
+        how, reply = "queued", {}
+    else:
+        how, reply = post("phase_end", path, scope, None, turn=turn, phase=a.phase, next_phase=None if a.next == "none" else a.next)
+    if how == "queued":
+        raise Refuse(f"phase {a.phase} has not ended yet: {unsent(reply)}. It goes out by itself; run this again before you mark it Done")
     told((how, reply), f"PHASE {a.phase} ended")
     for what, say in (("expired", "no longer asked"), ("carried", "still waiting for Alex"), ("answered", "answered (a production card is for its ship.py run, see card.py list); the others: read and decide them")):
         if reply.get(what):
             print(f"  {say}: {' '.join(reply[what])}")
-    save_waits(scope)
-    return 0
+    return 0 if save_waits(scope) else 1
 
 
 UNKNOWN = {"scope": None}
@@ -771,7 +814,7 @@ def line(i):
 
 def cmd_list(a):
     scopes = [check_scope(a.scope)] if a.scope else sorted({h["scope"] for h in held()})
-    lost = False
+    lost, bad = False, []
     for scope in scopes:
         got = get("/api/cards", scope=scope, state=WAITING)
         lost = lost or got is None
@@ -783,10 +826,11 @@ def cmd_list(a):
                      "  (pressed: the ship.py run takes it, not you)" if v["state"] == "answered" else ""))
     if not scopes:
         print("This terminal drives no scope; name one")
-    for name, head in (("outbox", "Not sent yet"), ("refused", "Refused; deal with it, then card.py clear ID")):
-        for n, (_, i) in enumerate(files(name)):
+    for name, head in (("outbox", "Not sent yet"), ("refused", "Refused; deal with it, then card.py clear ID"),
+                       ("unshown", "His words may not have been shown; card.py read ID")):
+        for n, i in enumerate(i for _, i in files(name, bad) if not a.scope or i["scope"] == scopes[0]):
             print((f"{head}:\n" if not n else "") + f"  {line(i)}")
-    return 1 if lost else 0
+    return 1 if lost or bad else 0
 
 
 def cmd_send(a):
@@ -846,6 +890,11 @@ def main(argv):
     add("clear", cmd_clear, "id")
     a = ap.parse_args(argv)
     try:
+        # What every driver runs, queue or not. What is left here from before, readable or not, is no "nothing to do". Looking makes no folder.
+        if a.cmd in ("take-over", "phase-end", "list") and no_queue() and not any(n.endswith(".json") for box in ("outbox", "refused", "unshown")
+                for n in load("close_check").entries(os.path.join(os.path.expanduser("~/.local/state/decision-queue"), box))):
+            print("This machine has no decision queue, so there are no cards: nothing to do")
+            return 0
         return a.fn(a)
     except (Refuse, OSError, subprocess.SubprocessError) as exc:
         print(f"card.py: {exc}", file=sys.stderr)

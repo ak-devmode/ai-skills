@@ -53,7 +53,7 @@ def far_machine(home, name="box", clone=True):
     far, bin_ = os.path.join(home, name), os.path.join(home, name + "-bin")
     os.makedirs(far)
     os.makedirs(os.path.join(bin_, "far"))
-    for path, body in (("ssh", f'for a in "$@"; do last=$a; case "$a" in {name}|*@{name}|ssh://*{name}:*) known=1;; esac; done\n[ "$known" ] || {{ echo no such host >&2; exit 255; }}\nHOME="{far}" PATH="{bin_}/far:$PATH" exec bash -c "$last"'), ("far/hostname", f"echo {name}")):
+    for path, body in (("ssh", f'for a in "$@"; do last=$a; case "$a" in {name}|*@{name}|ssh://*{name}:*) known=1;; esac; done\n[ "$known" ] || {{ echo no such host >&2; exit 255; }}\nHOME="{far}" PATH="{bin_}/far:$PATH" exec env -u DECISION_QUEUE_URL bash -c "$last"'), ("far/hostname", f"echo {name}")):
         with open(os.path.join(bin_, path), "w") as f:
             f.write("#!/bin/sh\n" + body + "\n")
         os.chmod(f.name, 0o755)

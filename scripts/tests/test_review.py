@@ -1520,7 +1520,7 @@ class TestReview(unittest.TestCase):
         # accepted, but it overturns a decision: the user's call before anything is built
         p = self.judged("9.1-r1", overturns="D7: one writer")
         self.assertEqual(self.verdicts()[-1]["overturns"], "D7: one writer")
-        self.assertIn("bring it to the user before building it", p.stdout)
+        self.assertIn("do not build until answered", p.stdout)
         self.assertNotIn("dispose --reframed", p.stdout)
         # no judge ran: not taken, never accepted by default
         p = run(REVIEW, "reframe-record", "--scope", self.scope, "--unit", "9.1", "--review", "9.1-r1",

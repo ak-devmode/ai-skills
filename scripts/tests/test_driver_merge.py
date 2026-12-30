@@ -3,8 +3,7 @@
 Approach: table-driven over a stubbed `gh` — the module is loaded by path and its one gh
 entry point replaced with a fake that serves a scenario's PR JSON and records every call, so
 nothing touches the network. Everything else is real: a temp git repo (origin URL set, never
-contacted), a temp scope with a review log, and packet.py writing the
-merged event into the temp repo's outbox. verdict-gate.py's subprocess is
+contacted) and a temp scope with a review log. verdict-gate.py's subprocess is
 stubbed to a (exit, JSON) answer — `pass` unless a case says otherwise (its own suite covers
 it) — so run_gate's own reading of that answer is what the table exercises.
 """
@@ -41,11 +40,6 @@ def jq(expr, doc):
 
 def git(repo, *args):
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout.strip()
-
-
-def readj(path):
-    with open(path) as f:
-        return json.load(f)
 
 
 def commit(repo, path, text, msg):
@@ -117,7 +111,7 @@ CASES = [
     ("quick fix refused where a finish table exists", {"quick": True, "finish_table": True}, 1,
      {"merged": False, "says": "--quick-fix refused"}),
     ("degraded review merges, flagged", {"reviewer": "claude-lean subscription"}, 0,
-     {"merged": True, "event": "degraded review: claude-lean"}),
+     {"merged": True, "flag": "degraded review: claude-lean"}),
     ("no reviewer is no review", {"reviewer": "none codex down"}, 1, {"merged": False}),
     ("DO NOT SHIP not accepted", {"verdict": "DO NOT SHIP"}, 1, {"merged": False}),
     ("non-SHIP accepted merges", {"verdict": "SHIP AFTER BLOCKING", "accepted": "Alex"}, 0, {"merged": True}),
@@ -133,7 +127,7 @@ CASES = [
     ("gate unknown verdict refused", {"gate": (0, {"verdict": "mystery"})}, 1, {"merged": False}),
     ("gate output unreadable", {"gate": (0, "not json")}, 1, {"merged": False, "says": "unreadable"}),
     ("gate pass marker flagged", {"gate": (0, {"verdict": "pass", "marker": "⚠ judge: claude"})}, 0,
-     {"merged": True, "event": "⚠ judge: claude"}),
+     {"merged": True, "flag": "⚠ judge: claude"}),
     ("code commit after review", {"after_review": "app/late.go"}, 1, {"merged": False, "says": "past review"}),
     ("plans-only commit after review", {"after_review": "plans/progress.md"}, 0, {"merged": True}),
     # every PR commit must sit in some review range of this repo in THIS unit (10.3-r1-04)
@@ -286,7 +280,7 @@ CASES = [
     ("merge call fails", {"merge_rc": 1, "readback": "OPEN"}, 1, {"merged": False,
                                                                   "says": "gh pr merge failed"}),
     # gh can exit non-zero after GitHub merged: the read-back decides (10.3-r1-06)
-    ("merge rc!=0 but landed", {"merge_rc": 1}, 0, {"merged": True, "event": "gh pr merge failed"}),
+    ("merge rc!=0 but landed", {"merge_rc": 1}, 0, {"merged": True, "flag": "gh pr merge failed"}),
     ("merge not read back", {"readback": "OPEN"}, 1, {"merged": False, "says": "reads back OPEN"}),
     # only a read-back AT the checked head is this run's merge: a failed gh may mean the head moved
     # and someone merged it there — no `merged` event for commits no condition checked (10.3-r2-02)
@@ -300,14 +294,14 @@ CASES = [
     # the App approves the judged head, the branch is updated when the base moved, the required
     # checks are re-waited on the new head, and the merge runs without --admin
     ("app: review missing -> App approves, no --admin", {"state": "BLOCKED", "app": "installed"}, 0,
-     {"merged": True, "admin": False, "approved": True, "event": "promote App approval"}),
+     {"merged": True, "admin": False, "approved": True, "flag": "promote App approval"}),
     ("app: strict develop is not refused, no --admin", {"state": "BLOCKED", "app": "installed",
                                                      "protection": (0, dict(BOUND_CI, strict=True)),
                                                      "check_runs": (0, [run("ci", APP)])},
      0, {"merged": True, "admin": False, "approved": True}),
     ("app: base moved -> update, re-wait, merge the new head", {"state": "BLOCKED", "app": "installed", "behind": 2,
                                                              "wait": [[], PENDING, GREEN]},
-     0, {"merged": True, "admin": False, "approved": True, "updated": True, "event": "branch updated"}),
+     0, {"merged": True, "admin": False, "approved": True, "updated": True, "flag": "branch updated"}),
     ("app: check fails on the updated head", {"state": "BLOCKED", "app": "installed", "behind": 1, "merge_only": True,
                                             "wait": [FAILED]},
      1, {"merged": False, "approved": True, "updated": True, "says": "not satisfied on the updated head"}),
@@ -400,6 +394,14 @@ class MergeLogTest(unittest.TestCase):  # 10.5-r1-12
                 dm.log_merge(blocked, "9.1", rec)
             self.assertIn("MERGE-UNLOGGED o/r#7", err.getvalue())
             self.assertIn("never re-merge", err.getvalue())
+
+    def test_an_unlogged_merge_has_its_own_exit(self):  # 13.2-switch-r1-20
+        self.assertEqual(len({dm.EXIT_OK, dm.EXIT_REFUSED, dm.EXIT_USAGE, dm.EXIT_UNLOGGED}), 4)
+        with tempfile.TemporaryDirectory() as t:
+            open(os.path.join(t, "file"), "w").close()
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertFalse(dm.log_merge(os.path.join(t, "file"), "9.1", {"slug": "o/r", "pr": 7, "sha": "f" * 40}))
+            self.assertTrue(dm.log_merge(t, "9.1", {"slug": "o/r", "pr": 7, "sha": "f" * 40}))
 
     def test_another_repos_merge_never_lands_in_a_public_folder(self):  # 13.0-r1-14
         public = sorted(dm.vl.PUBLIC_REMOTES)[0]
@@ -682,13 +684,10 @@ class DriverMergeTest(unittest.TestCase):
         self.assertNotIn("ghs_TOKEN", out.getvalue())
         self.assertTrue(all("--blocking" in g for g in gates), gates)
         outbox = os.path.join(repo, ".decision-queue", "outbox")
-        files = sorted(os.listdir(outbox)) if os.path.isdir(outbox) else []
-        packets = [readj(os.path.join(outbox, f)) for f in files
-                   if f.startswith("pk") and f.endswith(".json") and not f.endswith(".state.json")]
-        events = [readj(os.path.join(outbox, f)) for f in files if f.startswith("evt-")]
+        left = sorted(os.listdir(outbox)) if os.path.isdir(outbox) else []  # it raises nothing and posts nothing
         log = os.path.join(scope, "artifacts", "merges-10.3.jsonl")  # scope 10.5: the phase report reads it
         self.merge_log = [json.loads(l) for l in open(log)] if os.path.exists(log) else []
-        return rc, out.getvalue(), calls, packets, events
+        return rc, out.getvalue(), calls, left
 
     def test_first_err_redacts_before_clipping(self):  # 11.1-r3-01
         got = dm.first_err("fatal: https://user:" + "p" * 300 + "@github.com/o/x\n", 1)
@@ -703,11 +702,11 @@ class DriverMergeTest(unittest.TestCase):
     def test_merge_table(self):
         for name, o, want_rc, want in CASES:
             with self.subTest(name):
-                rc, out, calls, packets, events = self.run_case("merge", o)
+                rc, out, calls, left = self.run_case("merge", o)
                 merges = [c for c in calls if c[:2] == ("pr", "merge")]
                 approvals = [c for c in calls if c[0] == "AS"]
                 updates = [c for c in calls if c[0] == "api" and any(str(x).endswith("/update-branch") for x in c)]
-                self.assertEqual(rc, want_rc, out)
+                self.assertEqual((rc, left), (want_rc, []), out)
                 self.assertEqual(bool(approvals), bool(want.get("approved")), approvals)
                 if approvals:  # pinned to the judged head, by the App's token only
                     (approval,) = approvals
@@ -732,21 +731,17 @@ class DriverMergeTest(unittest.TestCase):
                     self.assertIn("--squash" if want.get("squash") else "--merge", merges[0])  # 11.1-gfix item 2
                     self.assertEqual("--admin" in merges[0], bool(want.get("admin")), merges[0])
                     self.assertIn("MERGED Owner/", out)
-                    self.assertEqual([e["kind"] for e in events], ["merged"], out)
-                    self.assertIn("pr=7", events[0]["body"])
-                    self.assertIn("sha=" + "f" * 40, events[0]["body"])
+                    line = next(x for x in out.splitlines() if x.startswith("MERGED "))
+                    self.assertIn("#7 " + "f" * 40, line)
                     self.assertEqual([(m["pr"], m["sha"]) for m in self.merge_log], [(7, "f" * 40)])
-                    self.assertEqual(packets, [])
-                    if want.get("event"):
-                        self.assertIn(want["event"], events[0]["body"])
+                    if want.get("flag"):
+                        self.assertIn(want["flag"], line)
                 else:
                     self.assertIn("refused" if want.get("no_gh") else
                                   "MERGED-ELSEWHERE" if "readback_head" in o else "NOT MERGED", out)
-                    self.assertEqual(events, [])
                     self.assertEqual(self.merge_log, [])
                     if not o.get("merge_rc") and not o.get("readback") and "readback_head" not in o:
                         self.assertEqual(merges, [], "a refused PR must never reach gh pr merge")
-                    self.assertEqual(packets, [], out)
 
     def test_skill_commands_merge_with_merge_commits(self):  # 11.1-gfix item 2
         """The commands /promote §3.2 and /plan run parse to --method merge — the CLI path itself,
@@ -766,10 +761,10 @@ class DriverMergeTest(unittest.TestCase):
     def test_routes(self):
         for name, o, want in ROUTES:
             with self.subTest(name):
-                rc, out, _, packets, _ = self.run_case("check", o)
+                rc, out, _, left = self.run_case("check", o)
                 self.assertEqual(rc, 1, out)
                 self.assertRegex(out, rf"(?m)^next: {want} — ")
-                self.assertEqual(packets, [])
+                self.assertEqual(left, [])
 
     def test_eligible_check_routes_to_merge_and_a_merge_prints_no_route(self):
         self.assertRegex(self.run_case("check", {})[1], r"(?m)^next: merge\b")
@@ -782,8 +777,8 @@ class DriverMergeTest(unittest.TestCase):
                          ({"merge_rc": 1, "readback_head": "e" * 40}, "review"),
                          (dict(behind, wait=[RED]), "ship"), (dict(behind, wait=[RUNNING]), "wait")):
             with self.subTest(route=route, o=o):
-                rc, out, _, packets, events = self.run_case("merge", o)
-                self.assertEqual((rc, packets, events), (1, [], []), out)
+                rc, out, _, left = self.run_case("merge", o)
+                self.assertEqual((rc, left), (1, []), out)
                 self.assertRegex(out, rf"(?m)^next: {route} — ")
 
     def test_check_never_merges_or_writes(self):
@@ -791,12 +786,18 @@ class DriverMergeTest(unittest.TestCase):
             if o.get("merge_rc") or o.get("readback") or "readback_head" in o or o.get("merge_only"):
                 continue  # merge-only failures: check is eligible there
             with self.subTest(name):
-                rc, out, calls, packets, events = self.run_case("check", o)
+                rc, out, calls, left = self.run_case("check", o)
                 want = want_rc if want_rc in (0, 2) else 1
                 self.assertEqual(rc, want, out)
                 self.assertEqual([c for c in calls if c[:2] == ("pr", "merge") or c[0] == "AS"
                                   or "-X" in c], [], "check approves, updates and merges nothing")
-                self.assertEqual((packets, events), ([], []))
+                self.assertEqual(left, [])
+
+    def test_merged_but_not_logged_is_no_success(self):  # 13.2-switch-r1-20
+        with mock.patch.object(dm, "log_merge", return_value=False):
+            rc, out, _, _ = self.run_case("merge", {})
+        self.assertEqual(rc, 3, out)
+        self.assertIn("MERGED Owner/", out)
 
     def test_transport_errors_are_ridden_out(self):  # 11.2-fix2 item 3
         """A lost read is repeated. A lost mutation is read back first, and repeated only if it did
@@ -815,10 +816,10 @@ class DriverMergeTest(unittest.TestCase):
                 ("update landed, answer lost", dict(app, behind=1, flaky={"update": ["landed"]}),
                  {"merge": 1, "update": 1, "approve": 1})):
             with self.subTest(name):
-                rc, out, calls, packets, events = self.run_case("merge", o)
+                rc, out, calls, left = self.run_case("merge", o)
                 self.assertEqual(rc, 0, out)
                 self.assertIn("MERGED Owner/", out)
-                self.assertEqual((packets, [e["kind"] for e in events]), ([], ["merged"]))
+                self.assertEqual(left, [])
                 got = {"merge": sum(c[:2] == ("pr", "merge") for c in calls),
                        "update": sum(any(str(x).endswith("/update-branch") for x in c) for c in calls),
                        "approve": sum(c[0] == "AS" and "-X" in c for c in calls)}
@@ -843,13 +844,13 @@ class DriverMergeTest(unittest.TestCase):
                               ("another commit", lambda h: [review(5, "promote-reviewer[bot]", "d" * 40)]),
                               ("dismissed", lambda h: [review(5, "promote-reviewer[bot]", h, "DISMISSED")])):
             with self.subTest(name):
-                rc, out, calls, _, _ = self.run_case("merge", {
+                rc, out, calls, _ = self.run_case("merge", {
                     "state": "BLOCKED", "app": "installed", "flaky": {"approve": ["lost", "ok"], "reviews": reviews}})
                 self.assertEqual(rc, 0, out)
                 self.assertEqual(sum(c[0] == "AS" and "-X" in c for c in calls), 1, "the App's approval was never posted")
 
     def test_lost_approval_with_unreadable_reviews_refuses_with_the_reason(self):
-        rc, out, calls, _, _ = self.run_case("merge", {"state": "BLOCKED", "app": "installed",
+        rc, out, calls, _ = self.run_case("merge", {"state": "BLOCKED", "app": "installed",
                                                        "flaky": {"approve": ["lost"], "reviews_err": "HTTP 403: no scope"}})
         self.assertEqual(rc, 1, out)
         self.assertIn("its reviews unreadable (HTTP 403: no scope)", out)
@@ -857,7 +858,7 @@ class DriverMergeTest(unittest.TestCase):
 
     def test_app_without_a_slug_approves_nothing(self):
         with mock.patch.object(dm.app_lib, "load_meta", lambda d: {"app_id": 1}):
-            rc, out, calls, _, _ = self.run_case("merge", {"state": "BLOCKED", "app": "installed"})
+            rc, out, calls, _ = self.run_case("merge", {"state": "BLOCKED", "app": "installed"})
         self.assertEqual(rc, 1, out)
         self.assertIn("no `slug`", out)
         self.assertEqual([c for c in calls if c[0] == "AS" or c[:2] == ("pr", "merge")], [])
@@ -867,7 +868,7 @@ class DriverMergeTest(unittest.TestCase):
                         (dict(THREAD_BASES[0][1], app="installed"), "review threads unreadable (HTTP 502)"),
                         ({"app": "installed", "threads": [False]}, "1 unresolved review thread(s)")):
             with self.subTest(o):
-                _, out, calls, _, _ = self.run_case("check", dict(o, state="BLOCKED"))
+                _, out, calls, _ = self.run_case("check", dict(o, state="BLOCKED"))
                 self.assertTrue([c for c in calls if c[:2] == ("api", "graphql")])
                 self.assertIn(says, out)
 
@@ -877,8 +878,8 @@ class DriverMergeTest(unittest.TestCase):
                 self.assertEqual(self.run_case("merge", dict(o, state="BLOCKED", threads=[False]))[0], 0)
 
     def test_a_lasting_outage_still_refuses(self):
-        rc, out, calls, packets, events = self.run_case("merge", {"flaky": {"merge": ["lost"]}})
-        self.assertEqual((rc, events, len(packets)), (1, [], 0), out)
+        rc, out, calls, left = self.run_case("merge", {"flaky": {"merge": ["lost"]}})
+        self.assertEqual((rc, left), (1, []), out)
         self.assertIn("NOT MERGED", out)
         self.assertIn("connection reset", out)
 
@@ -895,14 +896,6 @@ class DriverMergeTest(unittest.TestCase):
                 http = dm.app_lib.steady(lambda *a: got.append(a) or left.pop(0))
                 self.assertEqual(http("GET", "u", "jwt"), answers[-1])
                 self.assertEqual(len(got), want)
-
-    def test_event_failure_exits_4(self):
-        o = {}
-        with mock.patch.object(dm, "post_event", lambda repo, body: False):
-            rc, out, calls, _, _ = self.run_case("merge", o)
-        self.assertEqual(rc, 4, out)
-        self.assertIn("MERGED", out)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,6 @@ import re
 import unittest
 
 from test_driver_merge import DriverMergeTest
-from test_packet import PacketBase, load, put
 from test_review_packets import TestReviewPackets
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -26,42 +25,29 @@ CHANGES = [
 ]
 
 
-class KindsOfChange(PacketBase):
-    def test_no_kind_of_change_turns_a_card_into_a_one_way_one(self):
-        for name, path in CHANGES:
-            with self.subTest(name):
-                os.makedirs(os.path.dirname(os.path.join(self.repo, path)) or self.repo, exist_ok=True)
-                put(os.path.join(self.repo, path), "x")
-                self.g("add", "-A")
-                self.g("commit", "-q", "-m", name)
-                pid, _ = self.new("--range", "HEAD~1..HEAD")
-                self.assertEqual(load(os.path.join(self.outbox(), f"{pid}.json"))["door"], "two-way")
-
-
 class WhoAsks(unittest.TestCase):
-    """The shipped steps that could ask, by what they leave in the outbox: an open choice does, a limit or a refusal does not."""
-    setUp, tearDown, mkrepo, rng, answer, record, records, judged, run_env, packets = (
+    """The shipped steps that could ask, by what they print: an open choice does, a limit or a refusal does not. None raises a card itself."""
+    setUp, tearDown, mkrepo, rng, answer, record, records, judged, run_env, raised = (
         getattr(TestReviewPackets, n) for n in ("setUp", "tearDown", "mkrepo", "rng", "answer", "record", "records", "judged",
-                                                "run_env", "packets"))
+                                                "run_env", "raised"))
     REFRAME = TestReviewPackets.REFRAME
 
     def test_only_a_decision_the_judge_may_not_take_raises_one(self):
         self.run_env()
         for _ in range(3):  # the loop limit, and a rejected idea proposed again
             self.assertEqual(self.record(reframe=self.REFRAME, verdict="DO NOT SHIP").returncode, 0)
-            self.judged("9.1-r1", "reject", reason="no")
-        self.assertEqual(self.packets(), [])
+            self.assertNotIn("user's call", self.judged("9.1-r1", "reject", reason="no").stdout)
         self.record(reframe=dict(self.REFRAME, proposal="drop the retry loop and fail fast on the first error"))
-        self.judged("9.1-r4", overturns="D7: one writer for the log")
-        self.assertEqual([p["door"] for p in self.packets()], ["one-way"])
+        self.assertIn("user's call", self.judged("9.1-r4", overturns="D7: one writer for the log").stdout)
+        self.assertEqual(self.raised(), [])
 
 
 class NothingBeforeStaging(DriverMergeTest):
     def test_no_change_holds_a_merge_to_development(self):
         for name, path in CHANGES:
             with self.subTest(name):
-                rc, out, _, packets, _ = self.run_case("merge", {"path": path})
-                self.assertEqual((rc, packets), (0, []), out)
+                rc, out, _, left = self.run_case("merge", {"path": path})
+                self.assertEqual((rc, left), (0, []), out)
                 self.assertIn("MERGED ", out)
 
     def test_no_skill_lets_an_agent_start_a_promotion(self):
@@ -87,7 +73,7 @@ class NothingBeforeStaging(DriverMergeTest):
 # the borrowed fixture's own tests run in test_driver_merge.py
 for _name in [n for n in dir(DriverMergeTest) if n.startswith("test")]:
     setattr(NothingBeforeStaging, _name, None)
-del DriverMergeTest, PacketBase, TestReviewPackets
+del DriverMergeTest, TestReviewPackets
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,6 @@
 ---
 name: concurrency
-version: 0.15.0
+version: 0.17.0
 description: |
   ONE responsibility: map what can run in parallel and what cannot, against a
   clear set of rules — re-derived from repo ground truth on every run, never
@@ -12,8 +12,8 @@ description: |
   parallel", "start an agent train", or "herd this scope". It first judges
   whether parallelism is worth it (recommends plain /plan if not), recommends
   where each lane runs (this machine or homelab2026, and which account) from
-  usage headroom, job size and Alex's plans, shows the dispatch plan, and asks
-  once inline before dispatching — no separate flag, refuse-to-parallelize by
+  usage headroom, job size and Alex's plans, shows the dispatch plan, and
+  dispatches it — no question, no separate flag, refuse-to-parallelize by
   default. Do NOT use for
   single-task work or as a substitute for /plan; this skill consumes /scope
   and /plan output, it does not replace them.
@@ -37,6 +37,8 @@ Design record: `plans/archive/3-concurrency/scope.md` (ai-skills, archived).
   dispatches 1–N small panes it supervises. Default tier.
 - **Overnight tier** (`--overnight`) — one long task in auto mode, unattended
   overnight. Procedure in §11.
+
+Every turn of the driver ends as `/plan` §6.12 says.
 
 ## 2. Preconditions — check ALL before anything else
 
@@ -69,8 +71,10 @@ Input: a scope folder (plan stubs + PLANS-INDEX row) or an explicit task list
 **4.0 Evidence rules — never take the scope's word for it.** Every
 classification is re-derived from ground truth on every run: no cached DAG,
 no trust in a prior run, no trust in stub prose.
-- Claimed "done" / "already exists" ⇒ content-grep `origin/<trunk>` after a
-  fetch (done means written). Claimed "missing" ⇒ same grep (landed ≠ absent).
+- **The base** is `origin/<trunk>` after a fetch, or the scope's local branch where `/plan` §6.10
+  collects the work there. It is the base for every check here and every lane in §6; a lane that needs
+  a local-only base stays on this machine.
+- Claimed "done" / "already exists" ⇒ content-grep the base (done means written). Claimed "missing" ⇒ same grep (landed ≠ absent).
 - Claimed touch-set ⇒ derive the real one by grepping the code the task names
   (files, tables, protos, routing keys). The derived set wins on conflict.
 - Claimed blocker ⇒ verify it still blocks — a gate may have been passed
@@ -114,16 +118,20 @@ no trust in a prior run, no trust in stub prose.
 Every entry in the output carries its evidence (`evidence: <grep/commit/
 check, or UNVERIFIED-EXTERNAL>`) so the verdict is auditable.
 
+Start from `/plan` §6.10's `next-work.py --scope <folder>`: it reads the same records and names what is
+parked and for which card. Its answer is a hypothesis too (4.0). Work it lists as `AHEAD` may be
+dispatched only as `/plan` §6.11 rules, with "built ahead of <card>, never merged before the answer" in the brief.
+
 **4.3 The dispatch set** is the DAG's ready frontier, capped (§6). Everything
 else is listed with the edge or gate that excludes it — exclusions are part
 of the output, not silent.
 
-## 5. Evaluate, present the plan, then ask once (no flag)
+## 5. Evaluate, present the plan, then dispatch
 
 **5.0 Is concurrency even worth it?** Before presenting anything, judge the ready
 frontier (§4.3). If it is empty or holds a single unit — everything else
 serialized, human-gated, or blocked — parallelism buys nothing here. Say so and
-bail to sequential; do NOT ask, do NOT dispatch:
+bail to sequential; do NOT dispatch:
 
 ```
 CONCURRENCY — <scope> @ <repo>
@@ -133,8 +141,8 @@ Recommend: run this with /plan sequentially.
 
 **5.1 Where does this run — recommend each lane's machine and account.** Two
 machines (this MacBook Air and homelab2026) and two accounts per seat (Alex's and
-integrations — dev-workbench `config/accounts/accounts.tsv`; scope 3). Placement is a
-recommendation that rides the §5.2 confirmation, never a silent choice.
+integrations — dev-workbench `config/accounts/accounts.tsv`; scope 3). The driver
+decides it (`/plan` §6.10) and shows it in the §5.2 plan, never silently.
 1. **Facts — a script, not a guess:** `~/Projects/ai-skills/scripts/placement.py
    recommend --seat <opus|codex>`. It reads the usage herdr-usage merges from both
    machines (`~/.cache/herdr-usage/merged.json`, schema 1), checks each machine answers
@@ -157,7 +165,7 @@ recommendation that rides the §5.2 confirmation, never a silent choice.
    `origin/<trunk>` for a fresh lane — which passes by construction — or the driver's
    HEAD / scope branch when the lane needs work not yet on trunk; check the real one:
    `placement.py check-base --repo <repo> --base <that commit>` (exit 1 ⇒ place the lane
-   locally or ask Alex to push — never push yourself). Then fetch the box's clone, quoting
+   locally — never push yourself). Then fetch the box's clone, quoting
    the command so `~` expands on the box: `ssh <box> 'git -C ~/<repo path under $HOME>
    fetch -q origin'`.
 4. **Seat — the cheapest that can do the lane** (`herdr` §6.2). A lane that applies a
@@ -165,12 +173,11 @@ recommendation that rides the §5.2 confirmation, never a silent choice.
    plan line says why. When `placement.py` shows both Claude accounts low, offer
    `codex`/`glm` for the mechanical lanes instead of draining the last headroom.
 5. **Show it:** every lane line in the §5.2 plan carries `machine=` and `account=` with
-   the deciding reason, and any unknown headroom is stated, not hidden. Alex's one
-   `[y/N]` confirms placement too; an override ("lane 2 local") re-prints the plan and
-   asks again.
+   the deciding reason, and any unknown headroom is stated, not hidden. An override
+   from Alex ("lane 2 local") moves that lane, now or after it started.
 
-**5.2 Otherwise, present the plan and ask once, inline.** Print this shape and
-wait for a single confirmation — there is NO separate flag and NO re-invocation:
+**5.2 Otherwise, print the plan and dispatch it.** Print this shape, then go on to §6 —
+no question, no flag:
 
 ```
 CONCURRENCY PLAN — <scope> @ <repo>
@@ -182,22 +189,17 @@ excluded:
   <task>  HUMAN-GATED: <what Alex must do>
   <task>  BLOCKED by <task>: <edge reason>
   <task>  SERIALIZED with <task>: <shared touch-set>
-
-Proceed? [y/N]
 ```
 
-Refuse-to-parallelize (§4, rule 4) still governs what reaches the frontier — the
-inline `[y/N]` replaces the old two-step ceremony (dry-run, then a separate
-`--dispatch` re-run), it does not remove the human veto. Invoking `/concurrency`
-is itself the authorization to dispatch (per CLAUDE.md, a skill with `Agent` in
-allowed-tools *is* a dispatch request); the prompt is the last look, not a second
-opt-in. On anything but an explicit `y`, stop without dispatching.
+Refuse-to-parallelize (§4, rule 4) still governs what reaches the frontier. Invoking
+`/concurrency`, or driving a scope that calls for it, is the authorization to dispatch; the
+printed plan is what Alex can stop or change, at any time.
 
-## 6. Dispatch — on `y` from §5.2 (3x2 panes per lanes tab, 4-6 working agents — §9.3)
+## 6. Dispatch (3x2 panes per lanes tab, 4-6 working agents — §9.3)
 
 Per partition, in this order:
 1. **Claim the lane's fixed slot** (Alex, 2026-11-16): `~/Projects/ai-skills/scripts/lane-slot.py
-   claim <repo> a<N> --branch concurrency/<scope>-<task> --base origin/<trunk>`, where `a<N>` is
+   claim <repo> a<N> --branch concurrency/<scope>-<task> --base <the base, §4.0>`, where `a<N>` is
    any slot of that repo not in use. Each repo keeps six reusable worktrees
    `<repo>.lanes/a1..a6`, trusted once by `pretrust.py` (Alex runs it per repo per machine), so
    no lane meets the folder-trust dialog; the claim refuses a slot still holding uncommitted or
@@ -211,7 +213,7 @@ Per partition, in this order:
    `~/Projects/ai-skills/scripts/herdr-ui.py [--machine homelab2026] start "<task>" --scope <scope>
    --cwd <slot folder> [--workspace <id there>] -- <command>` (`--workspace`: `herdr` §5). It opens, names and claims the lane's place in the `<scope> lanes`
    tab, then runs the command, and prints the lane's address; `herdr` §5 has the layout, what a
-   start guarantees and its exits (4 = past the limit: ask Alex, then `--over`).
+   start guarantees and its exits (4 = past the limit: start it on the other machine, or leave it queued).
    claude/glm workers append `--dangerously-skip-permissions` (`herdr` §4: clears the
    fresh-worktree trust dialog + tool prompts; safe via worktree +
    no-push isolation). Never on the driver.
@@ -234,11 +236,11 @@ Per partition, in this order:
    `~/Projects/ai-skills/scripts/herdr-ui.py start "<name>" --over --cwd <folder> -- <command>`
    (prints its address) — never `herdr pane split`, a new tab or a new
    workspace, and never close a pane."
-   Every brief also carries the decision-packet rule (§7.2.1): "At a choice that neither
+   Every brief also carries the card rule (§7.2.1): "At a choice that neither
    this brief nor the scope answers (`/plan` §6.9 says what counts; a changed screen, table or
-   contract does not), run `~/Projects/ai-skills/scripts/packet.py new --door one-way …`,
-   then print `PARKED <id>` and stop — no commits outside `plans/` until the reply
-   arrives. If it is cheap to undo: `--door two-way`, print the card, continue."
+   contract does not), raise a card for scope `<plans repo>/<N>` with `~/Projects/ai-skills/scripts/card.py raise`,
+   as `/plan` §6.9 steps 1 and 2 say. One-way: print `PARKED <id>`, do what is left of this brief that does not
+   need the answer, and stop. Cheap to undo: two-way, continue."
    Every brief also carries the output rule (`herdr` §6.2): "Keep tool output small —
    every token you read is re-read on every later turn. Run tests and lint with
    quiet or failures-only flags and pipe through `| tail -40`; grep logs instead of
@@ -297,9 +299,8 @@ panes. Workers never `SendMessage` the supervisor.
 > counter productive." The pane read was the primary channel all along.
 
 - **Markers** (one line each, printed verbatim): `GATE-PASSED <task> — <evidence>`
-  · `GATE-BLOCKED <task> — <what Alex must do>` (a packet only for a choice `/plan` §6.9 names — §7.2.1)
-  · `PACKET <id>` (printed by `packet.py new`, with its card) · `PARKED <id>` (stopped
-  on a one-way packet) · `FIX-DONE <task>
+  · `GATE-BLOCKED <task> — <what Alex must do>` (with a card only for a choice `/plan` §6.9 names)
+  · `PARKED <id>` (stopped on a one-way card) · `FIX-DONE <task>
   <ids> <shas>` · `REVIEW-DONE <task> — <verdict>, <N findings>, <report path>` ·
   `PARTITION-DONE <task>` (last line of the lane's work; a parked lane ends its turn on
   `PARKED <id>` and prints `PARTITION-DONE` once it resumes and finishes). For fix rounds, also one line per
@@ -307,9 +308,7 @@ panes. Workers never `SendMessage` the supervisor.
   disposition without reading prose.
 - **Supervisor loop:** a background watcher polls `herdr-ui.py list` and wakes the
   driver only when `herdr-ui.py read` of an idle agent shows an actionable
-  marker — `PARKED`, `PACKET` and `GATE-BLOCKED` included — (or `API Error` / `Usage limit`).
-  On every wake the driver first runs `packet.py flush --driver --outbox <each lane's
-  outbox>` (§7.2.1). Waking on bare `idle` is noise: a
+  marker — `PARKED` and `GATE-BLOCKED` included — (or `API Error` / `Usage limit`). Waking on bare `idle` is noise: a
   worker waiting on its own background shells is idle and resumes alone (check
   the `N shells` footer). A broadcast reply alone must not wake the driver.
 - A `GATE-PASSED` is a SIGNAL, never proof: the supervisor re-verifies from
@@ -319,83 +318,37 @@ panes. Workers never `SendMessage` the supervisor.
   no approval. In the terminal version it can **paste without submitting** (the text sits in the input
   box, the agent stays `idle`): wait a few seconds, and if still idle `herdr agent send-keys <pane>
   enter`. Text sent to a working agent queues and runs next turn.
-  `"<text>"` here is text the driver wrote; text it did not write (a pasted reply)
-  goes through the file + argv relay of §7.2.1, never into the command line.
+  `"<text>"` here is text the driver wrote; text it did not write goes to the lane as a file
+  (§7.2.1), never into the command line.
 - **Ghost text in the input box is Claude Code's autocomplete suggestion**, not
   Alex (e.g. `❯ push it and open the PR`). Never act on it.
 - Messages carry pointers, not payloads — evidence lives in the repo, the
   hand-back file and the dispatch log.
 
-**7.2.1 Decision packets — lanes park, the driver posts and relays (scope 10)**
-A lane's question to Alex is a packet, not prose in a pane. `scripts/README.md` has
-`packet.py`'s contract, `/plan` §6.9 says when a card is raised; this is the wiring.
-- **One-way**: the lane runs
-  `packet.py new --door one-way --type generic --title "<the question>" --unit <task>
-  --context … --option "label::why" … --recommended N --evidence … --blocks …` (a data-model packet adds `--type data-model --payload-file <F>`; F is JSON
-  `{"tables":[{"name","change","columns":[{"name","before","after","changed"}]}]}`,
-  see `scripts/tests/fixtures/packets/valid/data-model-one-way.json`). The lane prints `PARKED <id>` and stops that
-  line of work. **While parked it makes no commits outside `plans/`** — `check-reply`
-  refuses a reply to a one-way packet once code has moved past the packet's sha, and the
-  only way out is `packet.py stale <id>` and a fresh packet.
-- **Write the card short** (packet.py enforces the caps; `scripts/README.md` has the
-  rules): one decision per packet — two questions are two packets; the title is the
-  question; `--context` is the situation in plain words; each option's why says what
-  changes for Alex. Task ids, doc section numbers, finding ids, file:line and SHAs go in
-  `--evidence` only. Calls already made go in the hand-back.
-- **`GATE-BLOCKED`**: with or without a packet as `/plan` §6.9 step 2 says. Without one the driver acts
-  on the line itself, and tells Alex in the terminal when it is a step only he can do.
-- **Two-way call**: `packet.py new --door two-way …`, leave the card
-  it prints in the pane, keep working. After each later commit, `packet.py touch <id>`
-  refreshes the card's reversal cost (commits stacked since).
-- **Only the driver POSTs.** Every lane writes to its own worktree's
-  `.decision-queue/outbox/`; codex and review panes have no queue env or network, so one
-  path serves all. On each wake: `packet.py flush --driver --outbox <lane worktree>/.decision-queue/outbox`
-  (repeat `--outbox` per local lane). A `Blocked` note (queue down) parks nothing: print the
-  card in your pane with the note, carry on with two-way work; the next flush re-sends.
-- **Box lanes: run packet.py ON the box, over ssh (MBA → box only, never the reverse).**
-  A box lane's outbox is on homelab2026 and packet.py has no remote transport. Flush with
-  `ssh <box> 'cd <remote worktree> && ~/Projects/ai-skills/scripts/packet.py flush --driver'`
-  — no `--outbox`: it resolves to that worktree's own outbox. The driver still initiates
-  every POST; the box reaches the queue on its own tailnet, so `DECISION_QUEUE_URL` must
-  be set in the box's ssh environment. Never pass a local-looking `--outbox` path for a
-  box lane: `flush` silently skips a configured outbox that does not exist and reports
-  nothing sent.
-- **Reading a flush (local or box).** Act on every `Skipped:` / `Held:` / `Blocked:` /
-  `Conflict:` / `Rejected` line `flush` prints, and on a `flush: … nothing sent` line
-  (on a box that means the ssh env lacks `DECISION_QUEUE_URL`). Nothing else to check:
-  the `FLUSHED <n>` count is not a signal (already-sent packets are skipped, so `0` is
-  normal while a lane stays parked).
-- **Reply path.** Alex pastes the prefilled reply (opens `[lane <m>/<w>/<a> <id>]`) into
-  the driver's pane. **The pasted text never appears in shell source** — not quoted,
-  not piped from `printf`, not `"$(cat …)"`: any command line that contains it is
-  re-parsed by a shell, and `$(…)`, backticks or a stray quote in a reply then run or
-  break on the driver's machine. Instead:
-  1. Write the reply verbatim to a file outside the repo (the session scratchpad),
-     `<file>`, with the file-writing tool — no shell involved.
-  2. Check it from the file: `packet.py check-reply --outbox <that lane's outbox>
-     --lane <m>/<w>/<a> --reply - < <file>`. Box lane:
-     `ssh <box> 'cd <remote worktree> && ~/Projects/ai-skills/scripts/packet.py check-reply --lane <m>/<w>/<a> --reply -' < <file>`,
-     so the lane's own HEAD is checked on the box; the remote command is fixed text and
-     the reply crosses ssh as stdin bytes. Take `--lane` from the `reply:` line the lane
-     printed in its OWN pane under `PACKET <id>` — never from the pasted text, which is
-     what is being checked. A refusal goes back to Alex verbatim; nothing is relayed.
-     An empty or unreadable `<file>` is a refusal too (no lane tag) — fail closed.
-  3. On `OK`, relay with the text as an argv element no shell parses:
-     `python3 -c 'import os,subprocess,sys; subprocess.run([os.path.expanduser("~/Projects/ai-skills/scripts/herdr-ui.py"),"reply",sys.argv[1],open(sys.argv[2]).read()],check=True)' <lane> <file>`
-     (a box pane: `"--machine","<host>",` before `"reply"`). It refuses when the tag names another
-     terminal or the agent is not at its input line. `reply <lane> "<reply>"` is not the form.
-     In the terminal version then check that it was submitted, as in §7.2 (+ `enter` if it still sits in the input box).
-
-  The lane runs `check-reply` itself the same way (`/plan` §6.9 step 5), acts on the
-  answer, runs `packet.py close <id>`, and resumes.
-- **Any session may emit a packet** — the driver too, and a session outside
-  `/concurrency`. A session Alex talks to directly is its own driver (`--driver`).
-- **Seam: no `DECISION_QUEUE_URL` = today's behaviour.** Packets still land in the
-  outbox and `flush` sends nothing; the driver asks Alex the parked lane's question
-  inline, numbered, as it always has. It relays his answer as the card's prefilled
-  reply (tag from the lane's own `reply:` line) through the file + argv relay above, so
-  the lane still runs `check-reply`
-  and `close`.
+**7.2.1 Cards from lanes**
+A lane's question to Alex is a card, not prose in a pane. `/plan` §6.9 says when, and how to raise, read
+and close one; this is what lanes add.
+- **The driver takes the scope over first** (`/plan` §5.8.2), also when `/concurrency` was started directly or the driver
+  moved. Tasks without a scope: the card's scope is `<plans repo>/0`, the answer comes to the lane that asked, and that
+  lane reads and decides it itself.
+- **The lane raises it itself**, for the scope, and prints `PARKED <id>` when it cannot go on. A lane on the
+  other machine does the same there: that machine has its own outbox and sends its own cards. A lane that may have to ask
+  is never a headless seat: that one ends at `PARKED`, and its signal says it is done.
+- **On `PARKED`** the driver sets the phase's index row to `⏸ Waiting (<date>) — card <id>`, so `next-work.py` sees it,
+  and gives other work to other lanes (`/plan` §6.10). The row goes back once the work can really go on: not after a no
+  that leaves the lane stuck, nor while anything else holds the phase.
+- **The answer comes to the driver**, also for a lane's card, and stays there: his words go into no file, brief or message.
+  1. `card.py read <id>`. Do first what it says under `ALREADY READ`.
+  2. A yes about code holds for the commit it names. `git -C <the lane's worktree> rev-parse HEAD` must give that one; moved
+     or not readable: ask again.
+  3. Do yourself what cannot be undone or touches personal data. If the lane has something to do or to change, write
+     that, in your own words, as an ordinary task brief. Hand it over as any brief (§6 step 2) once the lane's turn has
+     ended, or to a fresh lane in the same worktree once the old one is closed. Never two writers in one worktree.
+  4. Once you have checked the outcome: `card.py decide <id> "<what was decided>"`.
+- **`GATE-BLOCKED` without a card**: the driver acts on the line itself, and tells Alex in the terminal when it is a
+  step only he can do.
+- **No queue on the lane's machine** (`raise` exits 4): the lane asks in its own pane and prints `PARKED <task>`; the
+  driver asks Alex in the terminal and goes on from step 2, with no card to decide.
 
 **7.3 Per-partition review gate — a fresh, VISIBLE pane, before close**
 Every partition's work runs through `/review` BEFORE it is accepted or landed —
@@ -424,7 +377,7 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   run the new or changed test against the pre-fix commit, show it failing, then show it passing,
   and paste both tails into the hand-back. The driver checks the proof before the PR. A finding
   whose fix demand is a runtime check ("run it through the real resolver", "one staging check")
-  is open until that check is done or Alex waives it.
+  is open until that check is done.
 - **The re-review is not optional.** When a fix changes query or logic shape (more than a comment,
   test or rename), a fresh pane re-reviews the fix commits before landing. Why: on WellMed 230.4
   the lane's hand-back said the `emr_YYYY` resolver path was unverified, and review r1-03 asked
@@ -433,7 +386,8 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   finding as fixed by its id and merged on green. The result was a pharmacy frontline 500
   (42P01) on dev, which blocked the team for 2 days.
 - **"Unverified" in a hand-back is an open item, not prose.** Each one goes on the merge gate
-  (§8). It is closed by evidence, or by Alex accepting the risk.
+  (§8). It is closed by evidence. Only one that blocks nothing may go to `TO-DO.md` instead, by the
+  driver's decision (`/plan` §6.10), which the phase report names.
 - **Fix-until-SHIP lanes — the loop runs in the lane, not through the driver** (Alex, 2026-11-20).
   Relaying every review to a new fix writer by hand made the driver the bottleneck: WellMed 231's
   fix round 2 ran 14 fix and review cycles, each waiting on the driver to read, brief and relaunch.
@@ -446,7 +400,7 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
      finding, verify-contracts.md §6.6), wait for `REVIEW-DONE`;
   3. SHIP → write the hand-back and signal `done`; findings → fix them and go to 2.
   Cap: 3 review rounds. At the cap it signals `done` with the open findings listed, and the driver
-  decides. A one-way door still parks (§7.2.1). The driver is woken once per repo, not per finding.
+  decides, without asking (`/plan` §6.10). A one-way door still parks (§7.2.1). The driver is woken once per repo, not per finding.
   The writer stays a fresh session per round when its context passes ~60%: it signals
   `handoff`, and the driver relaunches the same brief.
 - **A path audit comes before a fail-open fix** (Alex, 2026-11-20). For any fail-open, credential or
@@ -458,23 +412,26 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
 
 ## 8. Collection & teardown
 
-- **Promotion after the merges: ask Alex** "Should I run /promote to staging?" and wait for his yes
-  (`/promote` §1). `/promote <scope> --to staging` (scope 11) picks exactly the scope's PRs per repo in tier order, waits for CI, merges
+- **Promotion after the merges**, only for a scope whose `Target end` is staging or production (or that
+  names none): ask Alex "Should I run /promote to <level>?" and wait for his yes (`/promote` §1). The level is the `Target end`: staging, or `main` for production,
+  which runs the whole ladder and is his to type. No staging branch for a staging end: tell him, and offer no `main` instead. `/promote <scope> --to <level>` (scope 11) picks exactly the scope's PRs per repo in tier order, waits for CI, merges
   with the review App, proves each deploy on the serving colour (chatwoot excepted: its adapter
   promotes the whole tip and prod deploys on cron, D27) and heals the ladder, then prints
   `DONE` or one `STOP` line to diagnose. The main leg is Alex's to type. A footprint that follows
   staging on a schedule (Padma) is held by a `freeze` entry in its release-control file, which Alex merges.
 - Report per partition: branch, commit shas, `PARTITION-DONE` seen or not, any
-  packet still open (`PARKED <id>` with no `CLOSED`), test evidence from the pane tail. Split fixed vs NOT-fixed explicitly.
+  card still open (`card.py list <plans repo>/<N>`), test evidence from the pane tail. Split fixed vs NOT-fixed explicitly.
 - **A box lane comes home by fetch, never by push:** `~/Projects/ai-skills/scripts/
   placement.py fetch-back --repo <local repo> --machine <host> --branch <b>` copies the
   lane branch from the box's clone into the local one and reads it back. It assumes the
   box clone sits at the same `$HOME`-relative path (`--remote-url` overrides) and refuses
   to touch a local branch of that name that is checked out or has diverged. Its review
   pane (§7.3) runs on the box, in the lane's worktree, before the fetch.
-- Landing is MANUAL and Alex's: hand him per-branch merge commands, bare.
-- **When Alex delegates merge-on-green to a trunk that is not production** (e.g. "merge on green to
-  dev"; a merge that deploys to production is his own, `/plan` §6.9), green CI
+- **Landing is the driver's:** onto the scope's local branch, or by PR into the development branch, as
+  `/plan` §6.10 and §6.8 step 3 say. Alex is asked for no lane's merge. A lane whose progress entry says
+  `HELD on card` is not landed (`/plan` §6.11).
+- **Merging on green into a trunk that is not production** (a merge that deploys to production is
+  Alex's own, `/plan` §6.9): green CI
   covers only what CI tests. Before each merge: every §7.3 red-then-green proof has been
   checked, every re-review is done, and every hand-back "unverified" item is closed. After
   each merge: **smoke-test dev.** Wait for the deploy (the service's image `sha-` tag changes),
@@ -490,7 +447,7 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   backbone merge job answered RED, and the gateway merge chained after it still landed, so dev
   carried routes whose RPCs were not deployed.
 - A slot lane is **released, never removed**: `lane-slot.py release <repo> a<N>` detaches the
-  slot at the base once Alex confirms the branch is landed or abandoned; the branch itself goes in
+  slot at the base once the branch is landed (git says so) or the driver has abandoned it and logged why; the branch itself goes in
   the wave teardown. A fallback worktree is removed with `git -C <repo> worktree remove <folder>`
   (over `ssh <host>` for a box lane) on the same condition — worktrees with unmerged
   commits are never removed automatically.
@@ -499,10 +456,11 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   is the ORCHESTRATOR's to remove, and only after land/abandon (above). Losing
   an unlanded worktree loses work. Default: agents report and go idle; the
   orchestrator tidies panes and worktrees once it has verified and landed.
-- **Teardown is triggered by moving on, not by a separate ask** (`herdr` §3, Alex
-  2026-10-05). Lane, review and fix panes stay open after their markers. When Alex accepts
-  the phase's verification or review, approves the merge, or closes the wave or scope, the
-  driver closes those lanes from its own pane (`herdr-ui.py close <lane>`, after the last one `close-tabs`: `herdr` §5) and runs (or, if auto mode refuses, hands
+- **Closing terminals: `herdr` §5** has when a lane counts as finished, who may close it and how. Lane, review and fix
+  panes stay open after their markers until the driver closes them from its own pane: a lane once it is landed, a review
+  pane or a helper with `--force`. Nobody has to ask for it (Alex 2026-10-05).
+- **Teardown is triggered by moving on.** When the driver has landed the phase's work and moves on, or Alex closes the
+  wave or scope, it closes what is still open that way and runs (or, if auto mode refuses, hands
   over in that same reply) the teardown script below. Live and unmerged lanes stay.
 - **Wave teardown = one script for Alex**, from `templates/teardown.sh.template` (`/closeout`
   §13.6a): slot releases and fallback worktrees, merged lane branches (local + origin), lane
@@ -515,10 +473,10 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
 
 ## 9. Hard rails (restated so they can be quoted back)
 
-1. Evaluate first — bail to `/plan` if parallelism isn't worth it; else present the plan and dispatch on one inline `[y/N]`. No `--dispatch` flag.
+1. Evaluate first — bail to `/plan` if parallelism isn't worth it; else print the plan and dispatch. No question, no flag.
 2. Refuse-to-parallelize default; uncertainty serializes.
 3. Panes: 3x2 per lanes tab, and **4-6 working agents** on the MacBook Air across all
-   workspaces (Alex, 2026-12-24). 7-8 is a stopgap that warns; past 8, ask Alex. More
+   workspaces (Alex, 2026-12-24). 7-8 is a stopgap that warns; past 8, use the other machine or queue. More
    partitions queue for the next frontier. Two independent limits bind (WellMed
    149.2, 13 Opus lanes at once, 2026-09-29): **CPU**, where Go lint/test baselines
    drove load to ~100 on 10 cores (renice worker trees `+10`, `herdr` §7), and the
@@ -531,7 +489,7 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
 5. HUMAN-GATED tasks never go to a worker pane; the driver does their credential-free parts and surfaces the gate (§4.1).
 6. Every dispatch and every outcome lands in the JSONL log.
 7. Provider env overrides are per-pane only (`herdr` skill §6 env-leak rule).
-8. Placement is recommended, then confirmed in the same `[y/N]` (§5.1); a box lane needs
+8. Placement is the driver's and is shown in the plan (§5.1); a box lane needs
    its base on origin and comes back by `fetch-back`, never a push.
 
 ## 10. Known traps
@@ -576,8 +534,7 @@ mechanics as §6 with these deltas:
   `herdr pane wait-output <agent-pane> --regex "PARTITION-DONE|PARKED "
   --timeout 43200000 && herdr notification show "overnight done or parked: <task>"
   --sound done &` — a parked lane is not `blocked` in herdr's sense, so the second
-  alarm misses it. With no driver awake, its packet waits in the outbox until the
-  morning flush (§7.2.1).
+  alarm misses it. Its card is with Alex, or still in the outbox (`card.py list`); the answer waits for the driver.
   `herdr agent wait <agent-pane> --until blocked && herdr notification show
   "overnight blocked: <task>" --sound request &`
 - Notifications need `[ui.toast] delivery` ≠ "off" (set 2026-08-23). Toasts

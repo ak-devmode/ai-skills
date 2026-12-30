@@ -43,8 +43,8 @@ eligible only when ALL hold:
                Any other BLOCKED, and DIRTY, BEHIND, UNSTABLE, DRAFT, UNKNOWN after retries,
                refuses
 `merge` on an eligible PR runs `gh pr merge --match-head-commit <head>` (never --auto: GitHub
-auto-merge stays off), reads the PR back as MERGED with its merge commit, then posts
-`packet.py event --kind merged` with repo, PR and merge sha (task 3.2). On any failed condition
+auto-merge stays off), reads the PR back as MERGED with its merge commit, then writes it to the
+unit's merge log (log_merge). On any failed condition
 it prints why and who acts next, and that is all: it raises no card (`/plan` §6.9), and which
 files a PR touches decides nothing.
 
@@ -73,11 +73,9 @@ Failure stances (fail closed: every one of these is "no merge" with the reason):
     a verdict other than `pass` (advisory included), or unparseable output
   * merge reported success but the read-back is not MERGED -> not merged
   * gh pr merge exited non-zero -> read back anyway: MERGED with a merge commit AT the checked
-    head is merged (the gh error flagged on the event); anything else is not merged
+    head is merged (the gh error flagged on the MERGED line); anything else is not merged
   * read back MERGED at another (or an unreadable) headRefOid -> `MERGED-ELSEWHERE`: not this
-    run's merge, no `merged` event, `next: review` for what landed unchecked, exit 1 (10.3-r2-02)
-  * merged but the `merged` event did not write -> exit 4: the merge stands (it landed and was
-    read back), the ticker gap is reported rather than hidden
+    run's merge, not in the merge log, `next: review` for what landed unchecked, exit 1 (10.3-r2-02)
 
 Usage:  driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P
                         [--driver --method squash|merge|rebase]
@@ -85,9 +83,9 @@ Usage:  driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P
         /promote's picks need develop's PR merge commits — 11.1-gfix item 2)
 Output: one `[ok]`/`[FAIL]` line per condition, then `verdict: ELIGIBLE|REFUSED …`, then on a
         refusal `next: alex|ship|wait|review — why` (ROUTES; check prints `next: merge` when eligible);
-        merge adds `MERGED <owner/repo>#N <sha>` + the EVENT line, or `NOT MERGED`
-Exit:   0 eligible (check) / merged and event written (merge) · 1 refused / not merged ·
-        2 usage · 4 merged, event not written
+        merge adds `MERGED <owner/repo>#N <sha> · <flags>`, or `NOT MERGED`
+Exit:   0 eligible (check) / merged (merge) · 1 refused / not merged · 2 usage
+        3 merged, but not in the merge log: MERGE-UNLOGGED on stderr says what to do; never re-merge
 """
 import argparse
 import datetime
@@ -111,7 +109,7 @@ MERGE_OK = {"CLEAN", "HAS_HOOKS"}
 FIELDS = ("number,state,isDraft,baseRefName,headRefName,baseRefOid,headRefOid,"
           "mergeStateStatus,reviewDecision,url,statusCheckRollup")
 UNKNOWN_RETRIES, UNKNOWN_SLEEP = 3, 2.0
-EXIT_OK, EXIT_REFUSED, EXIT_USAGE, EXIT_NO_EVENT = 0, 1, 2, 4
+EXIT_OK, EXIT_REFUSED, EXIT_USAGE, EXIT_UNLOGGED = 0, 1, 2, 3
 
 
 # Who acts on a refusal (Alex 69), most binding first.
@@ -618,13 +616,13 @@ def covered(repo, seen, head, rid):
     return True, f" (+ plans/-only commits past {a[:12]})"
 
 
-# ---------- event ---------------------------------------------------------
+# ---------- merge log -----------------------------------------------------
 
 def log_merge(scope, unit, rec):
     """Append the merge to merges-<unit>.jsonl beside the scope's other evidence, for phase-report.py
     (scope 10.5). It names a repo, so a scope folder that is not private gets only merges of its own
     repo; another repo's needs the scope's declared home (contract §7.4). The merge already landed: a
-    failed or refused write is a warning, never a refusal of the merge. The line may be added by hand
+    failed or refused write returns False (exit 3), never a refusal of the merge. The line may be added by hand
     only where this would have written it, so a refused place is never named for that."""
     try:
         path = vl.evidence_file(scope, f"merges-{unit}.jsonl")
@@ -637,24 +635,15 @@ def log_merge(scope, unit, rec):
         print(f"driver-merge: MERGE-UNLOGGED {rec['slug']}#{rec['pr']} {rec['sha']} — merged, but not written: "
               f"{why}\nDeclare or repair the scope's private evidence home (verify-contracts.md §7.4). Never "
               "re-merge, and never add this merge to a public folder", file=sys.stderr)
-        return
+        return False
     try:
         vl.append_verified(path, [rec])  # written, then read back (ARCHITECTURE §3.9)
+        return True
     except (OSError, vl.ContractError) as e:
         print(f"driver-merge: MERGE-UNLOGGED {rec['slug']}#{rec['pr']} {rec['sha']} — merged, but {path} "
               f"did not read back ({str(e).splitlines()[0]}); add this line to it by hand, never re-merge: "
               f"{json.dumps(rec)}", file=sys.stderr)
-
-
-def post_event(repo, body):
-    rc, out, err = sh([sys.executable, PACKET, "event", "--kind", "merged", "--body", body, "--driver"],
-                      cwd=repo, timeout=60)
-    if rc or not out.startswith("EVENT "):
-        print(f"driver-merge: merged, but the `merged` event was not written ({first_err(err, rc)})",
-              file=sys.stderr)
         return False
-    print(out.rstrip())
-    return True
 
 
 # ---------- main --------------------------------------------------------------------
@@ -818,7 +807,7 @@ def merge(a, facts):
     step) — that is the merged path with the gh error flagged (10.3-r1-06). It is THIS merge only
     when the read-back headRefOid is the head every condition checked: a failed gh can also mean
     the head moved and someone else merged it there (10.3-r2-02). MERGED at another or an
-    unreadable head is `elsewhere` (no `merged` event); unreadable or not MERGED with a merge
+    unreadable head is `elsewhere` (not logged); unreadable or not MERGED with a merge
     commit is not merged, whatever gh said."""
     if facts["app"]:
         ok, why = app_clear(a, facts)
@@ -904,18 +893,17 @@ def main(argv):
     if not failed:
         sha, why, gh_flag, elsewhere = merge(a, facts)
         if elsewhere:
-            print(f"MERGED-ELSEWHERE {facts['label']} {elsewhere} — {why}; no `merged` event")
+            print(f"MERGED-ELSEWHERE {facts['label']} {elsewhere} — {why}; not logged")
             print(f"next: review — {facts['label']} landed at {elsewhere} with commits this run did not check")
             return EXIT_REFUSED
         if sha:
             flags += [gh_flag] if gh_flag else []
             flags += [f"branch updated to {facts['updated'][:12]}"] if facts["updated"] else []
-            print(f"MERGED {facts['label']} {sha}" + (f" · {gh_flag}" if gh_flag else ""))
-            body = f"repo={facts['slug']} pr={a.pr} base={facts['base']} sha={sha}" + "".join(f" · {f}" for f in flags)
-            log_merge(a.scope, a.unit, {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            print(f"MERGED {facts['label']} {sha}" + "".join(f" · {f}" for f in flags))
+            logged = log_merge(a.scope, a.unit, {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
                                         "slug": facts["slug"], "pr": a.pr, "base": facts["base"], "sha": sha,
                                         "flags": flags})
-            return EXIT_OK if post_event(a.repo, body) else EXIT_NO_EVENT
+            return EXIT_OK if logged else EXIT_UNLOGGED
         failed = [("merge", why)]
         print(f"  [FAIL] merge: {why}")
     route, reason = next_step(failed)

@@ -106,7 +106,7 @@ class FakeStore(Queue):
             if p[:2] == ["api", "scopes"]:
                 s = self.scope("/".join(p[2:]))
                 return 200, {k: s[k] for k in ("owner", "turn", "ended")}
-            return 200, {**self.view(self.card(p[2])), "detail": self.card(p[2])["content"]["detail"], "events": self.events}
+            return 200, {**self.view(self.card(p[2])), "detail": self.card(p[2])["content"]["detail"], "code": self.card(p[2])["content"].get("code"), "events": self.events}
         if p == ["api", "cards"]:
             return self.once(path, body, lint.valid(body), self.raise_card, body)
         act = p[-1].replace("-", "_")

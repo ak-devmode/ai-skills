@@ -28,12 +28,15 @@ Usage:
   herdr-slot.py claim  [--name TASK] [--scope S] [--workspace ID] [--cwd DIR] [--machine HOST]
                        [--over] [--source SKILL]      prints `<pane> <slot a1..a6> <tab label>`
   herdr-slot.py helper [--cwd DIR] [--name TASK]      prints the pane id only
-  herdr-slot.py free   <pane> [--machine HOST] [--force]
+  herdr-slot.py free   <pane> [--machine HOST] [--handback FILE] [--force]
   herdr-slot.py status [--machine HOST]
     --scope      tab label is `<scope> lanes`; default: the lanes tab the caller sits in, else
                  the workspace's name
     --workspace  default $HERDR_WORKSPACE_ID (required with --machine)
-    --force      free a pane whose agent is still working, or that runs some other program
+    --handback   where the lane wrote its hand-back, when that is not the usual place
+    --force      free a pane whose agent is still working, or that runs some other program, or whose lane has not finished.
+                 `free` always refuses while uncommitted work, an open card or an undelivered answer would be left behind, or
+                 that cannot be found out (herdr-ui.py finished)
 Exit: 0 ok · 1 herdr call failed, or refused · 2 usage · 3 no herdr server · 4 over the limit
 """
 
@@ -307,11 +310,11 @@ def room(host, machine, claims, over=False, ask=True):
     if unknown:
         print(f"herdr-slot: how many agents work on {host} is not known ({unknown})", file=sys.stderr)
         if ask and not over:
-            print("herdr-slot: ask Alex, then rerun with --over (or place it on homelab2026)", file=sys.stderr)
+            print("herdr-slot: place it on the other machine or queue it (--over only on Alex's word)", file=sys.stderr)
             return False
     if most and n > most and ask and not over:
-        print(f"herdr-slot: this would be agent {n} working on {host}; past {most} ask Alex, "
-              "then rerun with --over (or place it on homelab2026)", file=sys.stderr)
+        print(f"herdr-slot: this would be agent {n} working on {host}; past {most} place it on the other machine "
+              "or queue it (--over only on Alex's word)", file=sys.stderr)
         return False
     if normal and n > normal:
         print(f"herdr-slot: warning — agent {n} working on {host} (normal is up to {normal})", file=sys.stderr)
@@ -432,11 +435,19 @@ def let_go(a, h):
         raise Refused("that is this session's own pane")
     ui = herdr_ui()
     tui = ui.Tui(a.machine, run=sh)
+    try:
+        turn = None if a.force or not p.get("agent") else tui.turn(a.pane)
+        tui.may_close(a.pane, a.handback, a.force)
+        if turn and tui.turn(a.pane) != turn:
+            raise ui.Stop(f"{a.pane} stays open: something else began in it meanwhile. Try again")
+    except ui.Stop as exc:
+        raise Refused(str(exc))
+    p = next((p for p in h.panes() if p["pane_id"] == a.pane), p)       # that took a while
     names, pids, idle = h.foreground(a.pane)
     if not idle:
         if not pids:
             raise Refused(f"cannot read what runs in {a.pane}")
-        if not a.force and (p.get("agent_status") in ("working", "blocked") or not p.get("agent")):
+        if not a.force and not (p.get("agent") and p.get("agent_status") in ("idle", "done")):
             raise Refused(f"{a.pane} still runs {', '.join(names)} ({p.get('agent_status')}); --force to end it")
         if h.there:
             sh(ssh_argv(h.there, "kill " + " ".join(map(str, pids))))
@@ -485,7 +496,7 @@ def cmd_status(a):
     (n, unknown), most = working(h.host, a.machine, claims), LIMITS.get(h.host)
     if unknown:
         raise Refused(f"how many agents work on {h.host} is not known ({unknown})")
-    print(f"{n} working on {h.host}" + (f" (normal to {most[0]}, ask past {most[1]})" if most else ""))
+    print(f"{n} working on {h.host}" + (f" (normal to {most[0]}, at most {most[1]})" if most else ""))
     return 0
 
 
@@ -502,6 +513,7 @@ def main(argv):
     s.add_argument("pane")
     s.add_argument("--machine")
     s.add_argument("--force", action="store_true")
+    s.add_argument("--handback")
     sub.add_parser("status").add_argument("--machine")
     try:
         a = ap.parse_args(argv)

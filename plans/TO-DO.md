@@ -621,6 +621,8 @@ Touches: `scripts/dispatch-log.py`, `scripts/packet.py`, `scripts/herdr-ui.py`, 
       Have `packet.py` record where it wrote.
 - [ ] [review 13.3-close-r1-13] In the terminal version a dispatch log that is missing on another machine reads as "no lanes there"
       when a driver closes itself. Tell a missing log from an empty one in `dispatch-log.py lanes`.
+- [ ] [review 13.3-close-r2-04] In the terminal version a short turn that begins and ends before the first idle look goes unseen when a
+      driver closes itself: its `revision` is no count of turns. Needs one from Herdr.
 - [ ] [review 13.3-close-r2-05] The report check compares the scope's number only, and any committed file of that folder passes.
 - [ ] [review 13.3-close-r2-07] The done signal is looked for under the scope's name and number, not under a run named otherwise
       (`/concurrency` `<run>`); `/promote` §3.2.1 closes a helper that writes neither file and needs `--force`.

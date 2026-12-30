@@ -44,7 +44,7 @@ Prod is gated in the engine, not here: a `--to main` run asks for `yes` on its o
 straight after it prints the plan and before any other read, bound to the plan's intent hash
 (scopes, PRs, repos, migrations, the after script), and re-checks that hash before every main merge.
 Where a decision queue is set up, the same question is also a card: Alex presses there or types here,
-and the first counts. The run still needs its terminal, and only the run takes a press: never read,
+and the first counts. A whole-tip repo or one with its own `script` gets no card: he types. The run still needs its terminal, and only the run takes a press: never read,
 decide or type for him. The `yes` is
 kept in the run's journal, so a resume of the same intent never asks again; a changed intent
 does (Alex, 2026-12-29). Never write a `prod-confirm` journal line yourself. Everything after the `yes` — staging, main, the deploy proofs,

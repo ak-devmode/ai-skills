@@ -293,7 +293,8 @@ The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent si
                              {"hooks":[{"type":"command","command":"python3 ~/Projects/ai-skills/scripts/card-hook.py","timeout":10}]}
 
 Only Alex closes a one-way card. A two-way merge card also closes when GitHub says that its pull request is merged.
-Answers are read with `card.py read`, never taken from terminal text.
+Answers are read with `card.py read`, never taken from terminal text. A production card is the exception: only the
+`ship.py` run that waits at it takes its press, so never read or decide it.
 
 The login item runs the collector from `~/Projects/ai-skills`. It needs `~/.config/decision-queue/url` (one line, the queue's
 address). Restart it after an update of these scripts: it keeps the code it started with.
@@ -417,8 +418,13 @@ commit succeeded, and no host is read (the journal's `proof` event says so). It 
 
 A run to the last level asks for one yes, for exactly the planned list (scopes, PRs, migrations, the after script). With a
 queue address set (`DECISION_QUEUE_URL` or `~/.config/decision-queue/url`) `prod_yes.py` also raises the question as a card:
-a press or a typed line, whichever the store saw first. The press counts only in the reply to this run's own wait. A queue
-that is down, slow or wrong costs one line, never the typed yes; without a terminal there is no card and the run STOPs.
+a press or a typed line, whichever the store saw first; when the queue cannot be reached at the typed line, that line
+counts. The press counts only in the reply to this run's own wait. A queue that is down, slow or wrong costs one line, never
+the typed yes; without a terminal there is no card and the run STOPs. A list the card cannot name exactly (a whole-tip repo,
+or one with its own `script`) gets no card: one line says so, and the yes is typed.
+
+A run keeps each repo's GitHub name from its plan, and `resume` STOPs when `ship.toml` now names another. A run planned
+before this was kept has no such record and resumes without that check.
 
 Exit: 0 done · 1 STOP (or drift under `init --check`) · 2 usage. Runs journal to `$SHIP_HOME/runs/<run>/` (default
 `~/.cache/ship`).

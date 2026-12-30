@@ -4,6 +4,8 @@ herdr-ui.py `finished`, `close` and `close-self`, and herdr-slot.py `free`.
 Approach: World (test_herdr_ui.py, beside CloseFinished, the acceptance itself) makes one finished lane that may be closed; each
 test here spoils one thing and must see the refusal, its reason, and the terminal still there.
 """
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -21,9 +23,30 @@ KINDS = ("app", "tui")
 
 
 class Lanes(World):
-    def test_no_queue_is_a_no(self):
+    def test_a_machine_without_a_queue_closes_its_lanes(self):          # 13.3-close-r2-08
+        for kind in KINDS:
+            with self.subTest(kind=kind):
+                env, lane = self.finished(kind)
+                env.pop("DECISION_QUEUE_URL")
+                self.assertIn("may be closed", self.ui(env, "finished", lane))
+                if kind == "app":
+                    self.ui(env, "close", lane)
+                    self.assertNotIn(lane, self.now()["t"])
         env, lane = self.finished("app")
-        self.refused({k: v for k, v in env.items() if k != "DECISION_QUEUE_URL"}, lane, "no queue is set", "--force")
+        self.refused({**env, "DECISION_QUEUE_URL": "not an address"}, lane, "not an address", "--force")
+
+    def test_a_queue_older_than_the_cards_has_none_and_says_so(self):
+        env, lane = self.finished("app")
+        handle = self.store.handle
+
+        def older(path, body):
+            if path == "/healthz":
+                return 200, {"ok": True}
+            return (404, {"error": "not found"}) if path.startswith("/api/cards") else handle(path, body)
+        self.store.handle = older
+        self.assertIn("may be closed", self.ui(env, "finished", lane))
+        self.assertEqual([x for x in self.warned.splitlines() if "older than the cards" in x], self.warned.splitlines())
+        self.assertEqual(len(self.warned.splitlines()), 1, self.warned)
 
     def test_a_lane_that_is_not_finished_closes_only_by_force(self):
         done, back = ".cache/lanes/9/fix-a.done", ".cache/lane-briefs/9/handback-fix-a.md"
@@ -304,7 +327,7 @@ class Myself(World):
         with unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(os, "getcwd", lambda: str(self.repo)), \
                 unittest.mock.patch.object(UI.App, "status", status), unittest.mock.patch.object(UI.App, "end_self", lambda *a: ended.append(a[1])):
             try:
-                UI.App().close_self("9", str(self.report), **{"quiet": 0.2, "limit": 3, "poll": 0.02, **how})
+                UI.App().close_self("9", str(self.report), **{"quiet": 2, "limit": 9, "poll": 0.02, **how})       # a look is a program: up to 0.2 s, and the 4th must come
             except UI.Stop as exc:
                 return ended, str(exc)
         return ended, ""
@@ -349,9 +372,11 @@ class Myself(World):
 class Queue(unittest.TestCase):
     """What the queue answers, taken literally."""
 
-    def ask(self, cards, url="http://q", scope=None, **more):
-        card = unittest.mock.Mock(WAITING="open", queue_url=lambda: url, get=lambda *a, **k: {"cards": cards})
-        with unittest.mock.patch.dict(os.environ, {"HOME": self.home}):
+    def ask(self, cards, url="http://q", scope=None, reply=None, healthy=(200, {"ok": True}), **more):
+        """What open_cards says when the cards route answers `reply`, or 200 with `cards`."""
+        answer = lambda method, path: healthy if path == "/healthz" else reply or (200, {"cards": cards})
+        card = unittest.mock.Mock(WAITING="open", queue_url=lambda: url, call=answer)
+        with unittest.mock.patch.dict(os.environ, {"HOME": self.home}), contextlib.redirect_stderr(io.StringIO()) as self.err:
             os.environ.pop("DECISION_QUEUE_URL", None)
             return "; ".join(CC.open_cards(card, ["m/t1"], scope, **more))
 
@@ -368,15 +393,51 @@ class Queue(unittest.TestCase):
                     [{**good, "owner": ""}], [{**good, "asked_by": " "}], [{**good, "asked_by": "t1"}], [{**good, "scope": "1"}]):
             self.assertIn("not known", self.ask(bad), bad)
 
-    def test_a_machine_that_says_it_has_no_queue(self):
-        self.assertIn("no queue is set", self.ask([], url=""))
+    def none(self, text=None, env=None):
+        """no_queue() with `text` in the file that names the queue (None: no file), and `env` as the variable."""
         f = Path(self.home, ".config/decision-queue/url")
-        f.parent.mkdir(parents=True)
-        f.write_text("none\n")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.unlink(missing_ok=True)
+        if text is not None:
+            f.write_text(text)
+        with unittest.mock.patch.dict(os.environ, {"HOME": self.home, "DECISION_QUEUE_URL": env or ""}):
+            return CC.no_queue()
+
+    def test_which_machine_has_no_queue(self):
+        for text, env, none in ((None, None, True), ("none\n", None, True), (None, "http://q", False), ("none\n", "http://q", False), ("http://q\n", None, False),
+                                ("", None, False), ("\n", None, False), ("queue.example\n", None, False), (None, "queue.example", False)):
+            self.assertEqual(self.none(text, env), none, (text, env))
+
+    def test_no_address_is_no_card_and_a_bad_one_is_not_known(self):
         self.assertEqual(self.ask([], url=""), "")
-        self.assertIn("no queue is set", self.ask([], url="", elsewhere=True), "it says nothing about another machine's lane")
-        with unittest.mock.patch.dict(os.environ, {"HOME": self.home, "DECISION_QUEUE_URL": "http://q"}):
-            self.assertFalse(CC.no_queue(), "an address that is set is asked")
+        self.assertIn("the lane's machine has a queue", self.ask([], url="", elsewhere=True), "this one says nothing about another machine's lane")
+        self.none("queue.example\n")
+        self.assertIn("not an address", self.ask([], url=""))
+
+    def test_a_file_nobody_can_read_is_not_a_missing_one(self):
+        f = Path(self.home, ".config/decision-queue/url")
+        f.mkdir(parents=True)
+        self.assertIn("not known", self.ask([], url=""))
+
+    def test_a_machine_that_took_a_scope_over_has_a_queue(self):
+        """The address may be in the settings of one program only: a session of another does not see it."""
+        turns = Path(self.home, ".local/state/decision-queue/turns")
+        turns.mkdir(parents=True)
+        self.assertEqual(self.ask([], url=""), "", "an empty folder is made by looking")
+        (turns / "t1__docs__13.json").write_text("{}")
+        self.assertIn("has used one", self.ask([], url=""))
+        self.none("none\n")
+        self.assertEqual(self.ask([], url=""), "", "the word says it no longer does")
+
+    def test_only_a_queue_that_says_not_found_is_older_than_the_cards(self):
+        for error in ("not found", "not_found"):
+            self.assertEqual(self.ask([], reply=(404, {"error": error})), "")
+            self.assertEqual(len(self.err.getvalue().splitlines()), 1)
+        for reply in ((0, {"why": "no reply"}), (404, {}), (404, {"error": "no_card"}), (404, {"error": ["not found"]}), (403, {"error": "not found"}), (503, {"error": "unavailable"}),
+                      (200, {}), (200, {"error": "not found"})):
+            self.assertIn("gave no list", self.ask([], reply=reply), reply)
+        for healthy in ((404, {"error": "not found"}), (0, {}), (200, {}), (200, {"ok": False}), (503, {"ok": True})):       # a wrong path, or something else at that address
+            self.assertIn("gave no list", self.ask([], reply=(404, {"error": "not found"}), healthy=healthy), healthy)
 
 
 class Parts(unittest.TestCase):

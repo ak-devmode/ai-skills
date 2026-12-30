@@ -14,6 +14,7 @@ import re
 import socket
 import subprocess
 import sys
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from snapshot_lib import serve  # noqa: E402
@@ -247,13 +248,16 @@ def may_be_of(theirs, scope):
 
 
 def no_queue():
-    """Whether this machine says itself that it has no queue: `none` in the file that would name it. An address that is only missing
-    says nothing, and a session can set its own environment, so neither counts."""
+    """Whether this machine has no queue, and so no cards: no address is set, or the file that would name it says `none`. A blank or
+    malformed address is not a missing one. Nor is an address missing where a terminal took a scope over: only a queue grants that,
+    so its address is in some other program's settings."""
+    if (os.environ.get("DECISION_QUEUE_URL") or "").strip():
+        return False
     try:
         with open(os.path.expanduser("~/.config/decision-queue/url"), encoding="utf-8") as f:
-            return f.readline().strip() == "none" and not os.environ.get("DECISION_QUEUE_URL")
+            return f.readline().strip() == "none"
     except FileNotFoundError:
-        return False
+        return not entries(os.path.expanduser(STORE + "/turns"))
 
 
 ADDRESS = re.compile(r"[a-z0-9][a-z0-9.-]{0,62}/[A-Za-z0-9][A-Za-z0-9:_-]{0,63}", re.I)       # schemas/card.schema.json: address, scope
@@ -268,11 +272,17 @@ def open_cards(card, addresses, scope=None, elsewhere=False):
     """[reasons] from the queue: cards that wait, or whose answer nobody has acted on, asked or owned by one of `addresses`
     (<machine>/<terminal>), or of `scope`. `card`: card.py."""
     try:
-        if no_queue() and not elsewhere:        # `elsewhere`: the lane's own machine has a queue, whatever this one says. Then every question is a packet, which packets() finds
-            return []
-        reply = card.get("/api/cards", state=card.WAITING) if card.queue_url() else None
-        if reply is None:
-            return ["whether it has an open card is not known: " + ("the queue gave no list of cards" if card.queue_url() else "no queue is set")]
+        unknown = "whether it has an open card is not known: "
+        if not card.queue_url():
+            if elsewhere:           # the lane's own machine has a queue, whatever this one says
+                return [unknown + "no queue is set here, and the lane's machine has a queue"]
+            return [] if no_queue() else [unknown + "the queue's address is blank or not an address, or this machine has used one that is not set here"]
+        status, reply = card.call("GET", "/api/cards?" + urllib.parse.urlencode({"state": card.WAITING}))
+        if status == 404 and reply.get("error") in ("not found", "not_found") and card.call("GET", "/healthz") == (200, {"ok": True}):
+            print("the queue is older than the cards, so there are none", file=sys.stderr)
+            return []               # healthy at this very address: with a wrong path in it, that is a 404 too
+        if status != 200 or "cards" not in reply:
+            return [unknown + "the queue gave no list of cards"]
         want, why = {a.lower() for a in addresses}, []
         if not isinstance(reply["cards"], list):
             raise TypeError("the cards are no list")

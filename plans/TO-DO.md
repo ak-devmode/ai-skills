@@ -635,3 +635,7 @@ Touches: `scripts/dispatch-log.py`, `scripts/packet.py`, `scripts/herdr-ui.py`, 
 - [ ] One record would settle most of these: the dispatch record of a lane holds its driver's session, repository, scope, run,
       hand-back and outbox, and closing reads only that.
 - [x] [review 13.3-close-r1-17] `/concurrency` §8 describes another moment for closing a lane than `herdr` §5. Point it there.
+- [ ] [review 13.2-switch-r2-07] A phase's end is recorded between the gate's dry run and Done. If Done then fails, the two-way
+      cards of that phase have expired although it is still open. Fix: Done first, and the clock takes later waits.
+- [ ] `test_verdict_gate_limits` reads a child's peak memory, which on Linux counts its parent's: it can fail under a large parent.
+- [ ] The card contract §7.7 still says the driver hands Alex's words on to a lane; the lane gets a task instead (13.2-switch round 2).

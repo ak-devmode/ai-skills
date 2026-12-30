@@ -15,7 +15,8 @@ serving colour (D45/D58), then converge every downward edge top-down with `merge
 heals whose hotfix edits must survive on the result tree (D37/D54/D55); a hotfix `-X ours`
 would drop is first cherry-picked down in its own PR (`downpick`). A run to main asks Alex's
 `yes` for the plan's intent hash (D42) ONCE, typed on this process's TTY or, where a decision queue is
-set up, pressed on its card (prod_yes.py), whichever is first; and before it writes anything, so
+set up, pressed on its card (prod_yes.py), whichever the store saw first (a typed line counts when
+the queue cannot be reached; a whole-tip or `script` repo has no card); and before it writes anything, so
 nothing waits on a person mid-run; every main merge re-checks that hash and refuses a changed one.
 `[after.<level>] script` in ship.toml runs once a level is proven, given the repos it moved. A lock commit at
 refs/ship/locks/<level> in a repo (D59) is held only while the run writes that level there: its
@@ -219,7 +220,9 @@ def intent_of(cfg, spec, plan_rows, migrations):
     """What Alex's yes is for. `after` is production's script as ship.toml writes it, so the same on every machine."""
     prs, top = {}, cfg["ladder"][-1]
     for scope, _, row in plan_rows:
-        prs.setdefault(row["repo"], []).append(row["pr"])
+        have = prs.setdefault(row["repo"], [])
+        if row["pr"] not in have:  # two scopes may name the same PR
+            have.append(row["pr"])
     script = (cfg["after"].get(top) or {}).get("script") if spec["to"] == top else None
     return {"scopes": sorted({s for s, _, _ in plan_rows}), "prs": prs, "migrations": migrations, "after": [script] if script else []}
 
@@ -249,7 +252,7 @@ class Engine:
             self.deadline = {}
         if not isinstance(self.deadline, dict):
             raise Stop(f"{self.dpath} is not a JSON object — delete it to restart every wait's clock")
-        self.rows = []
+        self.rows, self._held = [], None
         if os.path.exists(self.jpath):
             for ln in open(self.jpath):
                 e = json.loads(ln)
@@ -311,13 +314,24 @@ class Engine:
         return sorted(rs, key=lambda r: (tier_of(self.cfg, r), r))
 
     # -- run
-    def run(self):
-        self._held = open(os.path.join(self.dir, ".lock"), "a")
-        try:  # one engine per run on this host: a second `resume` must not adopt (11.1-r1-18)
-            fcntl.flock(self._held, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:  # the run's state is the other process's: nothing below may write it (11.2-r6-04)
+    def hold(self):
+        """One engine per run on this host, from its first question on: a second `resume` must neither
+        adopt (11.1-r1-18) nor ask again. False, and said, when another process has it."""
+        if self._held:
+            return True
+        fh = open(os.path.join(self.dir, ".lock"), "a")
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:  # the run's state is the other process's: nothing after this may write it (11.2-r6-04)
+            fh.close()
             self.out(f"STOP {self.run_id}: another ship.py process is driving this run — let it finish "
                      "or stop it first")
+            return False
+        self._held = fh
+        return True
+
+    def run(self):
+        if not self.hold():
             return 1
         try:
             self.journal(event="start", host=socket.gethostname())
@@ -836,6 +850,7 @@ class Engine:
         summary = ", ".join(f"{r} {sorted(p)}" for r, p in sorted(self.plan["intent"]["prs"].items()))
         then = (self.cfg["after"].get(self.cfg["ladder"][-1]) or {}).get("script")
         summary += f"; then runs {then}" if then else ""
+        prod_yes.settle(self)  # a "not now" of an earlier try whose card does not say so yet
         card = prod_yes.start(self, cur) if self.ask is tty_ask else None
         ans = (card or self).ask(f"PROD {self.cfg['ladder'][-1]}: scopes {', '.join(self.spec['scopes'])}; PRs {summary}; "
                        f"migrations {self.plan['intent']['migrations'] or 'none'}; intent {cur[:12]}. Type yes: ")
@@ -843,18 +858,24 @@ class Engine:
             raise Stop("prod merge needs Alex's yes on the engine's TTY — run it in a herdr pane, not headless")
         if ans.strip() != "yes":
             if card:
-                card.close(prod_yes.NOT_NOW)
+                card.decline(prod_yes.NOT_NOW)
             raise Stop("prod merge declined")
         try:
             self.intent_still(cur)  # the block can change while the prompt waits
         except Exception:
             if card:
-                card.close(prod_yes.CHANGED)
+                card.decline(prod_yes.CHANGED)
             raise
         self._prod_yes = cur
-        self.journal(event="prod-confirm", hash=cur, **(card.confirm() if card else {}))
+        self.journal(event="prod-confirm", hash=cur, **(card.result(prod_yes.APPROVED) if card else {}))
         if card:
-            card.close(prod_yes.APPROVED)
+            card.close()
+
+    def unlisted(self):
+        """Why the list does not say all that this run brings to production, or None. Such a run gets no card."""
+        own = [r for r in sorted(self.plan["intent"]["prs"]) if (self.cfg["repos"].get(r) or {}).get("script")]
+        return "--whole-tip merges whole branches, more than the list says" if self.spec.get("whole_tip") else \
+            f"{', '.join(own)} goes out by its own script, which is not given the list" if own else None
 
     def titles(self):
         """{(repo, pr): title}, for the production card."""
@@ -903,7 +924,7 @@ class Engine:
         p = g.run("show", f"{b}:{wf}", check=False)
         if p.returncode:  # configured but unreadable is never "no deploy" (11.1-r1-10)
             raise Stop(f"{repo}: cd_workflow {wf} is not readable at {b[:10]} — fix ship.toml (ship.py init)")
-        files = g.run("diff", "--name-only", a, b).split()
+        files = changed(g, a, b)
         if sl.deploy_expected(sl.cd_filters(p.stdout), lv, files):
             return True
         if not files:
@@ -1276,7 +1297,7 @@ def pick(g, u, lv, cfg, plan):
     parents = g.run("rev-list", "--parents", "-n1", m).split()[1:]
     p = g.run("cherry-pick", "--no-commit", *(["-m", "1"] if len(parents) > 1 else []), m, check=False)
     if p.returncode:
-        files = g.run("diff", "--name-only", "--diff-filter=U").split()
+        files = changed(g, "--diff-filter=U")
         g.run("reset", "-q", "--hard", "HEAD")
         g.run("cherry-pick", "--quit", check=False)
         raise Stop(prereq_reason(g, u, lv, files, cfg, plan, "-x -m 1" if len(parents) > 1 else "-x"))
@@ -1296,7 +1317,7 @@ def cherry(g, c, *opts):
     p = g.run("-c", "core.hooksPath=/dev/null", "cherry-pick", "-x", *opts, c, check=False)
     if not p.returncode:
         return True
-    files = [f for f in g.run("diff", "--name-only", "--diff-filter=U").split("\n") if f]
+    files = changed(g, "--diff-filter=U")
     if not files and g.ok("diff", "--quiet", "HEAD"):
         g.run("cherry-pick", "--skip")
         return False
@@ -1354,8 +1375,13 @@ def subject(g, c):
     return g.run("log", "-1", "--format=%s", c)[:60]
 
 
+def changed(g, *args):
+    """The paths of a `git diff`, each as it is: names may hold spaces, and without -z git quotes some."""
+    return [f for f in g.run("diff", "--name-only", "-z", *args).split("\0") if f]
+
+
 def files_of(g, c):
-    return g.run("diff", "--name-only", f"{c}^1", c).split("\n")
+    return changed(g, f"{c}^1", c)
 
 
 def lost_reason(g, lost):
@@ -1524,7 +1550,7 @@ def make_plan(cfg, gh, spec, rows, gitf, out=None):
         for u in units.get(r, []):
             if u["merge"] not in pos:
                 raise Stop(f"{r} #{u['pr']}: merge commit {u['merge'][:10]} is not on {first}'s first-parent line")
-            for f in g.run("diff", "--name-only", f"{u['merge']}^1", u["merge"]).split():
+            for f in changed(g, f"{u['merge']}^1", u["merge"]):
                 if sl.MIGRATION.search(f):
                     migrations.add(f"{r}:{f}")
         units.get(r, []).sort(key=lambda u: -pos[u["merge"]])
@@ -1979,6 +2005,11 @@ def main(argv=None, gh=None, host=None, ask=None, out=say):
         if a.cmd == "resume":
             spec = json.load(open(os.path.join(home(), "runs", a.run, "run.json")))
             cfg = load_config(spec["config"])
+            for r, was in sorted((spec.get("slugs") or {}).items()):  # an older record has none, and resumes as it always did
+                now = (cfg["repos"].get(r) or {}).get("slug")
+                if now != was:  # PR numbers mean another PR in another repo, and a kept yes would cover it
+                    raise Stop(f"{r} was {was} when this run was planned and is {now} in {cfg['_path']} now — "
+                               "start a new run, or put it back and resume")
             validate(cfg, gh, sorted({row["repo"] for _, _, row in scope_rows(cfg, gh, spec["scopes"])}))
         else:
             cfg = load_config(a.config)
@@ -2027,6 +2058,7 @@ def main(argv=None, gh=None, host=None, ask=None, out=say):
                 out(f"plan develop {row['repo']} #{row['pr']} needs its {cfg['ladder'][0]} merge — "
                     "merge it with driver-merge (promote SKILL §3) first")
             spec["hash"], spec["migrations"] = plan["hash"], plan["intent"]["migrations"]
+            spec["slugs"] = {r: cfg["repos"][r]["slug"] for r in plan["repos"]}
             out(f"plan tiers {' > '.join(','.join(t) for t in cfg['tiers'] if set(t) & set(plan['repos'])) or '-'}")
             out(f"plan intent {spec['hash'][:12]} scopes {' '.join(spec['scopes'])} migrations "
                 f"{' '.join(spec['migrations']) or 'none'}")
@@ -2040,6 +2072,8 @@ def main(argv=None, gh=None, host=None, ask=None, out=say):
         eng = Engine(cfg, spec, gh, host, ask=ask, out=out)
         if a.cmd == "run" and spec["to"] == cfg["ladder"][-1]:
             eng.plan = plan  # Alex 2026-12-29: the yes comes first, before preflight and the develop merges
+            if not eng.hold():
+                return 1
             try:
                 eng.prod_gate(spec["hash"])
             except Stop as e:

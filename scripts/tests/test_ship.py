@@ -1465,6 +1465,57 @@ class ProdGate(Fixture):
         self.assertIn("needs Alex's yes", self.out[-1])
         self.assertNotIn("main", [b for _, b, _ in self.gh.merges])
 
+    def test_the_run_is_locked_while_it_asks(self):  # 13.3-ship-r1-04
+        """A resume of it in another terminal neither asks nor takes it over: here it gets in while the prompt stands."""
+        inner = []
+
+        def ask(prompt):
+            rid = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+            if not inner:
+                inner.append(None)
+                inner[0] = ship.main(["resume", rid], gh=self.gh, host=self.host, ask=ask, out=self.out.append)
+            self.asked.append(prompt)
+            return "no"
+        self.assertEqual(ship.main(["run", "--config", self.cfg, "--to", "main", "s1"], gh=self.gh, host=self.host, ask=ask, out=self.out.append), 1)
+        self.assertEqual((inner, len(self.asked)), ([1], 1))
+        self.assertIn("another ship.py process is driving this run", self.stop())
+
+    def test_a_resume_refuses_another_repo_under_the_same_name(self):  # 13.3-ship-r1-06
+        self.answer = None
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        rid = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+        with open(self.cfg) as fh:
+            was = fh.read()
+        with open(self.cfg, "w") as fh:
+            fh.write(was.replace('slug = "org/svc"', 'slug = "org/else"'))
+        self.assertEqual(self.ship("resume", rid), 1)
+        self.assertIn("svc was org/svc when this run was planned and is org/else", self.out[-1])
+        self.assertEqual(self.gh.merges, [])
+        path = os.path.join(self.t, "ship", "runs", rid, "run.json")
+        with open(path) as fh:
+            spec = json.load(fh)
+        del spec["slugs"]  # a run planned before this was kept: nothing to compare, it resumes as it always did
+        with open(path, "w") as fh:
+            json.dump(spec, fh)
+        with open(self.cfg, "w") as fh:
+            fh.write(was)
+        self.answer = "yes"
+        self.assertEqual(self.ship("resume", rid), 0, self.out)
+
+    def test_two_scopes_that_name_one_pr_name_it_once(self):  # 13.3-ship-r1-19
+        self.scope("s2", [("svc", 1), ("svc", 2)])
+        self.answer = "no"
+        self.assertEqual(self.run_to("main", "s1", "s2"), 1)
+        self.assertIn("svc [1, 2]", self.asked[0])
+
+    def test_a_migration_whose_name_holds_a_space_or_an_accent(self):  # 13.3-ship-r1-07
+        for n, name in ((3, "migrations/2 add é.sql"), (4, "migrations/3 plain.sql")):
+            self.feature("svc", n, [(name, "", "select 1;\n")])
+        self.scope("s3", [("svc", 3), ("svc", 4)])
+        self.answer = "no"
+        self.assertEqual(self.run_to("main", "s3"), 1)
+        self.assertIn("migrations ['svc:migrations/2 add é.sql', 'svc:migrations/3 plain.sql']", self.asked[0])
+
     def test_a_stop_and_a_done_notify(self):  # Alex 2026-12-29
         calls = []
 

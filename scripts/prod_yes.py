@@ -1,14 +1,18 @@
 """Alex's one yes for production (scope 13.3): a press on the queue's card, or typed where ship.py waits. The first counts.
 
 Approach: ship.py's prod_gate makes one Ask per question, only when a queue address is set and it would ask in the terminal.
-The main thread reads the terminal. One other thread does all the talking to the queue: it raises the card, says every few
-seconds that this run waits, and looks in the reply for a press. So a queue that is down, slow or talking nonsense costs a
-line on the terminal and never the typing. The store decides which came first: before a typed line counts, the run tells it
-to stop taking presses, and a press in that reply wins. The rules are the queue's contract, section 13.
+The main thread reads the terminal. A second thread talks to the queue: it raises the card, says every few seconds that this
+run waits, and looks in the reply for a press. A third one closes earlier cards, so that they never hold up the second. A
+queue that is down, slow or talking nonsense costs a line on the terminal and never the typing. The store decides which came
+first: before a typed line counts, the run tells it to stop taking presses, and a press in that reply wins. Only when it gives
+no proper answer does the typed line count by itself. The rules are the queue's contract, section 13.
 
-A yes is only what `press` accepts: this card, this list, pressed by Alex, in the reply to this run's own wait.
+A yes is only what `press` accepts: this card, this list, pressed by Alex, in the reply to this run's own wait. The main thread
+alone decides what counted, once. What it writes to the queue about that is in the journal first, then in the outbox, then
+sent, each time with the same id: a run that dies anywhere in between says it later, and once.
 """
 import contextlib
+import fcntl
 import glob
 import importlib.util
 import json
@@ -24,7 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 TTY = "/dev/tty"
 EVERY = 5         # seconds between two "this run waits"; the store forgets a run after 30
 LAST = 4          # seconds for each of the two tries to stop the presses
-SAVE = 20         # seconds for what became of the card; after that the outbox has it
+SAVE = 5          # seconds for what became of the card to arrive; it is in the outbox before
 PRESSED = {"promote": "yes", "not_now": "not now"}
 STANDS = ("open", "carried")
 
@@ -42,25 +46,37 @@ def plain(text, limit):
     return text if len(text) <= limit else text[:limit - 3] + "..."
 
 
+def said(reply, card_id, promotion):
+    """The store's proper reply to this run's wait, or None: an empty, foreign or half one says nothing."""
+    status, r = reply
+    if status != 200 or r.get("id") != card_id or r.get("promotion") != promotion or not isinstance(r.get("waited"), bool):
+        return None
+    return r if r.get("state") in ("open", "carried", "decided", "expired") or press(reply, card_id, promotion) else None
+
+
 def press(reply, card_id, promotion):
     """Alex's press in the reply to this run's own wait, or None. Anything not exactly that is no press."""
     status, r = reply
     a = r.get("answer")
     if status != 200 or r.get("id") != card_id or r.get("promotion") != promotion or r.get("state") != "answered" or not isinstance(a, dict):
         return None
-    good = {"id": r"ev-[0-9a-f]+", "option": "promote|not_now", "from": "inbox|page|phone", "at": r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z"}
-    return {k: a[k] for k in good} if all(isinstance(a.get(k), str) and re.fullmatch(p, a[k], re.ASCII) for k, p in good.items()) else None
+    lint = load_card().card_lint
+    schema = lint.schema_check.load_schema(lint.SCHEMA)
+    good = {"id": "event_id", "at": "timestamp", "from": "place"}
+    if any(lint.schema_check.validate(a.get(k), name, schema) for k, name in good.items()) or not lint.exists(a["at"]):
+        return None
+    return {k: a[k] for k in (*good, "option")} if isinstance(a.get("option"), str) and a["option"] in PRESSED else None
 
 
 def place(docs, scope):
-    """(business, <plans repo>/<number>) of a scope folder's name, from the repo ship.toml lies in."""
+    """(business, <plans repo>/<number>) of a scope folder's name, from the repo ship.toml lies in. From a worktree it is the
+    main checkout's: a guess would put the card in a scope nobody looks at, so without git's answer there is no card."""
     try:
         out = subprocess.run(["git", "-C", docs, "rev-parse", "--path-format=absolute", "--git-common-dir"], check=True, capture_output=True,
                              text=True, timeout=30).stdout.strip()
-        docs = os.path.dirname(out)
-    except (OSError, subprocess.SubprocessError):
-        pass
-    docs = os.path.realpath(docs)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"git does not say which repo {docs} is") from exc
+    docs = os.path.realpath(os.path.dirname(out))
     inside = os.path.relpath(docs, os.path.realpath(os.path.expanduser("~/Projects")))
     number = re.match(r"\d+", scope)
     return "" if inside.startswith("..") else inside.split(os.sep)[0], f"{os.path.basename(docs)}/{int(number.group()) if number else 0}"
@@ -70,14 +86,14 @@ def many(n, one):
     return f"{n} {one}" + ("" if n == 1 else "s")
 
 
-def content(intent, promotion, docs, titles):
-    """What the card says. `titles` is {(repo, pr): its title}."""
+def content(intent, promotion, docs, titles, slugs):
+    """What the card says. `titles` is {(repo, pr): its title}, `slugs` {repo: its name on GitHub}."""
     prs = sum(len(p) for p in intent["prs"].values())
     business, scope = place(docs, intent["scopes"][0])
     does = f"{many(prs, 'pull request')} in {many(len(intent['prs']), 'repo')} go live"
     does += f", with {many(len(intent['migrations']), 'database change')}" if intent["migrations"] else ""
     does += ", then a script runs" if intent["after"] else ""
-    story = "\n".join(f"{r} #{n} {plain(titles.get((r, n), ''), 200)}".rstrip() for r, p in sorted(intent["prs"].items()) for n in sorted(p))
+    story = "\n".join(f"{slugs.get(r, r)} #{n} {plain(titles.get((r, n), ''), 200)}".rstrip() for r, p in sorted(intent["prs"].items()) for n in sorted(p))
     return {"business": business, "scope": scope, "environment": "production", "kind": "promotion", "door": "one-way", "blocks_phase": False,
             "question": "Promote this release to production?", "consequence": does + ".", "promotion": promotion,
             "release": {"scopes": sorted(intent["scopes"]), "repos": [{"repo": r, "prs": sorted(p)} for r, p in sorted(intent["prs"].items())],
@@ -85,24 +101,42 @@ def content(intent, promotion, docs, titles):
             "detail": {"story": story[:8000]}}
 
 
+def history(path):
+    """(the journal's lines that can be read, whether that is all of them)."""
+    out, all_of_it = [], True
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    e = None
+                if isinstance(e, dict):
+                    out.append(e)
+                else:
+                    all_of_it = False
+    except (OSError, ValueError):                            # ValueError: not UTF-8
+        all_of_it = False
+    return out, all_of_it
+
+
 def events(path):
-    """The journal's lines that can be read."""
-    out = []
-    with contextlib.suppress(OSError), open(path, encoding="utf-8") as fh:
-        for line in fh:
-            with contextlib.suppress(ValueError):
-                e = json.loads(line)
-                out += [e] if isinstance(e, dict) else []
-    return out
+    return history(path)[0]
 
 
-def approved(path):
-    """{card: its prod-confirm} of a journal: the yes was taken, whatever the card shows."""
-    return {e["card"]: e for e in events(path) if e.get("event") == "prod-confirm" and e.get("card")}
+def closing(es):
+    """{card: (its scope, the write that says what became of it)} for what a journal decided."""
+    return {e["card"]: (e["scope"], e["close"]) for e in es if e.get("event") in ("prod-confirm", "prod-declined") and e.get("close")}
 
 
-def proof_of(confirm):
-    return {"promotion": confirm["hash"], **({"pressed": confirm["pressed"]} if confirm.get("pressed") else {"typed_at": confirm["typed_at"]})}
+def ended(jpath):
+    """Whether no ship.py drives this journal's run now. A shared lock, held for an instant: runs take it exclusively."""
+    try:
+        with open(os.path.join(os.path.dirname(jpath), ".lock")) as fh:
+            fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
 
 
 APPROVED = "Production approved, the run goes on"
@@ -111,55 +145,60 @@ CHANGED = "Nothing went out: the list changed or could not be checked again"
 
 
 class Ask:
-    """One question. `ask` returns the line that counts, as ship.py's tty_ask does; `confirm` is what the journal keeps of it;
+    """One question. `ask` returns the line that counts, as ship.py's tty_ask does; `result` is what the journal keeps of it;
     `close` says on the card what became of it."""
 
     def __init__(self, card, promotion, make, journal, jpath, out):
         self.card, self.promotion, self.make, self.journal, self.jpath, self.out = card, promotion, make, journal, jpath, out
         self.id, self.me, self.scope = card.new_id("cd-"), None, None
-        self.over, self.notes, self.taken = threading.Event(), queue.Queue(), None
-        self.raised = self.waited = False
-        self.older, self.typed_at, self.last = None, None, None
+        self.over, self.gate, self.notes = threading.Event(), threading.Lock(), queue.Queue()
+        self.sent = self.raised = self.waited = False
+        self.heard = None                                    # a press the queue thread saw
+        self.proof = self.took = None                        # what counted: set once, by the main thread
+        self.older, self.tidy, self.last, self.told = None, None, None, set()
 
     # ---- the terminal
 
     def ask(self, prompt):
-        try:
-            inp = open(TTY)
-        except OSError:
-            return None                                      # no terminal: ship.py stops, and no card is raised
-        with inp, open(TTY, "w") as out:
-            out.write(prompt)
-            out.flush()
-            self.talk = threading.Thread(target=self.work, daemon=True)
-            self.talk.start()
+        with contextlib.ExitStack() as files:
+            try:
+                inp = files.enter_context(open(TTY))
+                out = files.enter_context(open(TTY, "w"))
+                out.write(prompt)
+                out.flush()
+            except OSError:
+                return None                                  # no terminal: ship.py stops, and no card is raised
+            threading.Thread(target=self.work, name="prod-yes wait", daemon=True).start()
             try:
                 line = self.listen(inp, out)
             except OSError:                                  # the terminal went away: nobody answers here any more
-                self.stop()
-                return None
+                line = ""
             except BaseException:                            # Ctrl-C, a closed pane: the card must not look pressable
                 self.stop()
                 raise
-            if line is not None:
-                self.typed_at = self.card.utc()
-                got = self.stop()
-                if not got:
-                    return line
-                self.taken = got                             # it was pressed before the line was typed
-            self.typed_at = None
-            self.over.set()
+            if line == "":                                   # its end, not an empty line: nobody typed
+                self.stop()
+                return None
+            if self.tidy:
+                self.tidy.join(LAST)                         # the earlier cards go while this one still waits
+            typed_at = self.card.utc()
+            took = self.heard if line is None else self.stop()
+            if not took:
+                self.proof = {"promotion": self.promotion, "typed_at": typed_at}
+                return line
+            self.took, self.proof = took, {"promotion": self.promotion, "pressed": took["id"]}
+            self.end()
             with contextlib.suppress(OSError, termios.error):
                 termios.tcflush(inp, termios.TCIFLUSH)       # half a word typed meanwhile is not for the shell
             with contextlib.suppress(OSError):
-                out.write(f"\nPressed on the card: {'Promote' if self.taken['option'] == 'promote' else 'Not now'}\n")
+                out.write(f"\nPressed on the card: {'Promote' if took['option'] == 'promote' else 'Not now'}\n")
                 out.flush()
-            return PRESSED[self.taken["option"]] + "\n"
+            return PRESSED[took["option"]] + "\n"
 
     def listen(self, inp, out):
-        """The typed line, or None once a press is there."""
+        """The typed line, "" at the terminal's end, or None once a press is there."""
         while True:
-            if self.taken:
+            if self.heard:
                 return None
             with contextlib.suppress(queue.Empty):
                 while True:
@@ -169,16 +208,24 @@ class Ask:
             if select.select([inp], [], [], 0.2)[0]:
                 return inp.readline()
 
+    def end(self):
+        with self.gate:                                      # after this no card is raised and no wait begins
+            self.over.set()
+
     def stop(self):
         """This run waits no longer. The press the store took before it heard so, or None."""
-        self.over.set()
+        self.end()
         if not self.waited:
             return None                                      # it was never told that a run waits, so it takes no press
         for _ in range(2):
             reply = self.say_waits(False, LAST)
-            if reply[0] in (200, 404, 409):
+            got = press(reply, self.id, self.promotion)
+            if got:
+                return got
+            r = said(reply, self.id, self.promotion)
+            if r and not r["waited"] or self.no_more(reply):
                 break
-        return self.taken or press(reply, self.id, self.promotion)
+        return self.heard                                    # looked at once: what the other thread hears later counts for nothing
 
     # ---- the queue
 
@@ -187,8 +234,16 @@ class Ask:
             self.last = line
             self.notes.put(plain(line, 300))
 
+    def once(self, line):
+        if line not in self.told:
+            self.told.add(line)
+            self.notes.put(plain(line, 300))
+
     def say_waits(self, waits, timeout):
         return self.card.call("POST", f"/api/cards/{self.id}/wait", {"by": self.me, "promotion": self.promotion, "waits": waits}, timeout)
+
+    def no_more(self, reply):
+        return reply[0] in (404, 409) and self.card.verdict("/wait", *reply) in ("refused", "card")
 
     def work(self):
         try:
@@ -198,41 +253,50 @@ class Ask:
             if errs:
                 return self.note(f"No card for this release, so type here: {'; '.join(errs)}")
             self.scope = doc["scope"]
-            self.journal(event="prod-card", card=self.id, hash=self.promotion, by=self.me, scope=self.scope)
-            while not self.over.is_set() and self.turn(doc):
+            with self.gate:
+                if self.over.is_set():
+                    return
+                self.journal(event="prod-card", card=self.id, hash=self.promotion, by=self.me, scope=self.scope)
+                self.card.keep(self.card.item("/api/cards", doc, self.scope, self.id, self.me))
+                self.sent = True
+            while not self.over.is_set() and self.turn():
                 self.over.wait(EVERY)
         except (Exception, SystemExit) as exc:               # nothing here may keep the typed yes from counting
             self.note(f"No card for this release, so type here: {type(exc).__name__}: {exc}")
 
-    def turn(self, doc):
+    def turn(self):
         """One round. False when there is nothing more to wait for."""
         if not self.raised:
-            how, reply = self.card.send("/api/cards", doc)
+            how, reply = self.card.kept(self.id)
             if how == "refused":
                 self.note(f"The queue refused the card, so type here: {self.card.explain(reply)}")
                 return False
             if how != "ok":
                 return self.down()
             self.raised = True
-        self.waited = True                                   # before the look at `over`: `ask` sets that first and reads this after
-        if self.over.is_set():
-            return False
+        with self.gate:
+            if self.over.is_set():
+                return False
+            self.waited = True
         reply = self.say_waits(True, EVERY)
-        got = press(reply, self.id, self.promotion)
-        if got:
-            self.taken = self.taken or got
+        if self.no_more(reply):
+            self.note(f"The card takes no press, so type here: {self.card.explain(reply[1])}")
             return False
-        status, r = reply
-        if status in (404, 409) and r.get("error"):
-            self.note(f"The card takes no press, so type here: {self.card.explain(r)}")
-            return False
-        if status != 200 or r.get("id") != self.id or r.get("promotion") != self.promotion or not isinstance(r.get("waited"), bool):
+        r = said(reply, self.id, self.promotion)
+        if not r:
             return self.down()
-        if r.get("state") not in STANDS or not r["waited"]:
+        got = press(reply, self.id, self.promotion)
+        if (got or r["waited"]) and not (self.tidy and self.tidy.is_alive()) and self.older != []:
+            tidy = threading.Thread(target=self.clear_older, name="prod-yes tidy", daemon=True)
+            tidy.start()
+            self.tidy = tidy                                 # before the press is told: `ask` waits for it, as only a card that waits replaces
+        if got:
+            self.heard = got
+            return False
+        if r["state"] not in STANDS or not r["waited"]:
             self.note("The card takes no press any more, so type here")
             return False
         self.note("Or press on the card in the queue")
-        self.clear_older()
         return True
 
     def down(self):
@@ -240,69 +304,92 @@ class Ask:
         return True
 
     def clear_older(self):
-        """This run's or terminal's earlier questions of the scope: this card replaces them. One whose yes was taken says so instead."""
-        if self.older is None:
-            got = self.card.get("/api/cards", EVERY, scope=self.scope, state=self.card.WAITING)
-            if not got:
-                return
-            mine = {e.get("card") for e in events(self.jpath) if e.get("event") == "prod-card"}
-            self.older = [v for v in got["cards"] if v["kind"] == "promotion" and v["id"] != self.id and (v["asked_by"] == self.me or v["id"] in mine)]
-        left, yes = [], None
-        for v in self.older:
-            if self.over.is_set():
-                return
-            if yes is None:
-                yes = {}
-                for path in glob.glob(os.path.join(glob.escape(os.path.dirname(os.path.dirname(self.jpath))), "*", "journal.jsonl")):
-                    yes.update(approved(path))
-            if v["id"] in yes:                               # by the outbox, which may hold the same word already and sends that first
-                self.card.post("decide", f"/api/cards/{v['id']}/decide", self.scope, v["id"], by=v["asked_by"], decision=APPROVED, proof=proof_of(yes[v["id"]]))
+        """The scope's earlier questions whose run is over, or was this one or this terminal's: this card replaces them."""
+        try:
+            if self.older is None:
+                got = self.card.get("/api/cards", EVERY, scope=self.scope, state=self.card.WAITING)
+                if not got:
+                    return
+                self.older = self.earlier([v for v in got["cards"] if v["kind"] == "promotion" and v["id"] != self.id])
+            left = []
+            for it in self.older:
+                if self.over.is_set():
+                    return
+                how, reply = self.card.deliver(it).get(it["body"]["id"], ("queued", {}))
+                if how == "refused" and reply.get("error") == "wrong_state" and reply.get("state") in (*STANDS, "answered"):
+                    left.append(it)                          # the store still counts its run as waiting: next round, the same write
+            self.older = left
+        except (Exception, SystemExit) as exc:
+            self.once(f"Earlier cards of this scope may still stand: {type(exc).__name__}: {exc}")
+
+    def earlier(self, cards):
+        """The write that closes each of `cards` that is ours to close. By the journal of the run that asked: one that decided
+        says so again; one that cannot be read whole may have been a yes, so its card stays and is named."""
+        runs = os.path.dirname(os.path.dirname(self.jpath))
+        known = {p: history(p) for p in glob.glob(os.path.join(glob.escape(runs), "*", "journal.jsonl"))} if cards else {}
+        torn, out = sorted(p for p, (_, whole) in known.items() if not whole), []
+        for v in cards:
+            path = next((p for p, (es, _) in known.items() if any(e.get("event") == "prod-card" and e.get("card") == v["id"] for e in es)), None)
+            if path is None:                                 # another machine's, or its line is lost
+                if v["asked_by"] == self.me or torn:
+                    self.once(f"Card {v['id']} of this scope stays: no record of its run here{', and cannot be read: ' + ', '.join(torn) if torn else ''}")
                 continue
-            how, reply = self.card.send(f"/api/cards/{v['id']}/expire", {"id": self.card.new_id("ev-"), "by": self.me,
-                                                                        "why": "Asked again on a newer card", "replaced_by": self.id})
-            if how != "ok" and (how != "refused" or reply.get("error") == "wrong_state" and reply.get("state") in (*STANDS, "answered")):
-                left.append(v)                               # another terminal may still wait on it: next round
-        self.older = left
+            es, whole = known[path]
+            if v["id"] in closing(es):
+                scope, body = closing(es)[v["id"]]
+                out.append(self.card.item(f"/api/cards/{v['id']}/decide", body, scope, v["id"], body["by"]))
+            elif not whole:
+                self.once(f"Card {v['id']} of this scope stays: whether it was approved cannot be read in {path}")
+            elif path == self.jpath or v["asked_by"] == self.me or ended(path):
+                body = {"id": self.card.new_id("ev-"), "by": self.me, "why": "Asked again on a newer card", "replaced_by": self.id}
+                out.append(self.card.item(f"/api/cards/{v['id']}/expire", body, self.scope, v["id"], self.me))
+        return out
 
     # ---- afterwards
 
-    def confirm(self):
-        """For the journal's prod-confirm: which card, and what closes it."""
-        if self.taken:
-            return {"card": self.id, "pressed": self.taken["id"], "from": self.taken["from"], "at": self.taken["at"]}
-        return {"card": self.id, "typed_at": self.typed_at} if self.raised else {}
+    def result(self, decision):
+        """For the journal, before anything is sent: what counted, and the write that closes the card."""
+        if not self.sent:
+            return {}
+        self.body = {"id": self.card.new_id("ev-"), "by": self.me, "decision": decision, "proof": self.proof}
+        how = {"pressed": self.took["id"], "from": self.took["from"], "at": self.took["at"]} if self.took else {"typed_at": self.proof["typed_at"]}
+        return {"card": self.id, "scope": self.scope, **how, "close": self.body}
 
-    def close(self, decision):
-        """Never stops the run: what fails is one line, and the outbox tries again."""
-        if self.taken is None and self.me:
-            self.talk.join(LAST)                             # a raise on its way decides whether there is a card to close
-        if not self.me or not self.scope:
-            return
-        proof = {"promotion": self.promotion, **({"pressed": self.taken["id"]} if self.taken else {"typed_at": self.typed_at})}
-        if self.raised:
-            finish(self.card, self.id, self.me, self.scope, decision, proof, self.journal, self.out)
-        else:                                                # it may not be there, and an outbox would wait for it: one try
-            self.card.call("POST", f"/api/cards/{self.id}/decide", {"id": self.card.new_id("ev-"), "by": self.me, "decision": decision, "proof": proof}, LAST)
+    def close(self):
+        if self.sent:
+            finish(self.card, self.id, self.scope, self.body, self.journal, self.out)
+
+    def decline(self, decision):
+        """The run ends here, with nothing gone out."""
+        if self.sent:
+            self.journal(event="prod-declined", hash=self.promotion, **self.result(decision))
+            self.close()
 
 
-def finish(card, cid, by, scope, decision, proof, journal, out):
+def finish(card, cid, scope, body, journal, out):
+    """Never stops the run: what fails is one line. The write is in the outbox before anybody waits, so `queued` is true."""
     end = []
 
     def save():
         try:
-            end.append(card.post("decide", f"/api/cards/{cid}/decide", scope, cid, by=by, decision=decision, proof=proof))
+            end.append(card.kept(body["id"]))
         except (Exception, SystemExit) as exc:
-            end.append(("failed", {"why": f"{type(exc).__name__}: {exc}"}))
-    t = threading.Thread(target=save, daemon=True)
+            end.append(("queued", {"why": f"{type(exc).__name__}: {exc}"}))
+    try:
+        errs = card.card_lint.valid_body("decide", body)
+        if errs:
+            raise ValueError("; ".join(errs))
+        card.keep(card.item(f"/api/cards/{cid}/decide", body, scope, cid, body["by"]))
+    except (Exception, SystemExit) as exc:
+        return out(f"card {cid}: not closed, and not in the outbox ({plain(f'{type(exc).__name__}: {exc}', 200)}); a resume tries again")
+    t = threading.Thread(target=save, name="prod-yes close", daemon=True)
     t.start()
     t.join(SAVE)
     how, reply = end[0] if end else ("queued", {})
-    if how == "refused" and reply.get("state") == "decided":
-        how = "ok"                                           # said before, by an earlier try
-    if how in ("ok", "refused"):
-        journal(event="prod-card-closed", card=cid, how=how)
+    if how != "queued":
+        journal(event="prod-card-closed" if how == "ok" else "prod-card-refused", card=cid)
     if how != "ok":
-        out(f"card {cid}: not closed yet ({how}{': ' + plain(card.explain(reply), 200) if reply else ''}); the run goes on")
+        out(f"card {cid}: not closed ({how}{': ' + plain(card.explain(reply), 200) if reply else ''}); what counted here stays as it is")
 
 
 def start(eng, promotion):
@@ -311,23 +398,26 @@ def start(eng, promotion):
         card = load_card()
         if not card.queue_url():
             return None
+        why = eng.unlisted()
     except Exception as exc:
         eng.out(f"no production card: {type(exc).__name__}: {exc}")
         return None
-    return Ask(card, promotion, lambda: content(eng.plan["intent"], promotion, eng.cfg["_docs"], eng.titles()), eng.journal, eng.jpath, eng.out)
+    if why:                                                  # a press would approve less than what goes out
+        eng.out(f"no production card, so type here: {why}")
+        return None
+    slugs = {r: c["slug"] for r, c in eng.cfg["repos"].items() if c.get("slug")}
+    return Ask(card, promotion, lambda: content(eng.plan["intent"], promotion, eng.cfg["_docs"], eng.titles(), slugs), eng.journal, eng.jpath, eng.out)
 
 
 def settle(eng):
-    """The yes is in the journal, but the run ended before its card said so."""
+    """What this run decided before, and ended before its card said so."""
     try:
-        yes = approved(eng.jpath)
-        for e in events(eng.jpath):
-            if e.get("event") == "prod-card-closed":
-                yes.pop(e.get("card"), None)
-        made = {e["card"]: e for e in events(eng.jpath) if e.get("event") == "prod-card"}
-        card = load_card() if yes else None
-        for cid, e in yes.items():
-            if cid in made and card.queue_url():
-                finish(card, cid, made[cid]["by"], made[cid]["scope"], APPROVED, proof_of(e), eng.journal, eng.out)
+        es = events(eng.jpath)
+        over = {e.get("card") for e in es if e.get("event") in ("prod-card-closed", "prod-card-refused")}
+        left = {cid: c for cid, c in closing(es).items() if cid not in over}
+        card = load_card() if left else None
+        if card and card.queue_url():
+            for cid, (scope, body) in left.items():
+                finish(card, cid, scope, body, eng.journal, eng.out)
     except Exception as exc:
         eng.out(f"production card not closed: {type(exc).__name__}: {exc}")

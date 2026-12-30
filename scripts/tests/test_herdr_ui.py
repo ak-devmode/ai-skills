@@ -320,6 +320,15 @@ else:
         if st["busy"]: tab(opt("--space"), "someone else's", "/theirs")
         out = dict(zip(("tab", "terminal"), tab(opt("--space"), opt("--name"), opt("--folder"))), space=opt("--space"))
         if st["busy"]: tab(opt("--space"), "someone else's", "/theirs")
+    elif a[1] == "tab.move":                    # 1 = first
+        s = next(s for s in S.values() if opt("--id") in s["tabs"])
+        ids = [k for k in s["tabs"] if k != opt("--id")]
+        ids.insert(int(opt("--index")) - 1, opt("--id"))
+        s["tabs"] = {k: s["tabs"][k] for k in ids}
+        out = {"ok": True}
+    elif a[1] == "tab.close":
+        for s in S.values(): s["tabs"].pop(opt("--id"), None)
+        out = {"ok": True}
     elif a[1] == "pane.split":
         sp, k, _ = where(opt("--pane"))
         if opt("--mod"):

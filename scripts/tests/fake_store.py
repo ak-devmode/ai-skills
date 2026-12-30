@@ -254,7 +254,8 @@ class FakeStore(Queue):
                 raise No(409, "wrong_state", state=c["state"])
             if proof["promotion"] != c["content"]["promotion"]:
                 raise No(400, "invalid", why="is not this card's promotion")
-            self.run_of(c, body)
+            if "pressed" in proof or "release" in c["content"]:      # an older ship.py's card has no list: any agent closes it
+                self.run_of(c, body)
             if "pressed" in proof and (c["answer"] or {}).get("id") != proof["pressed"]:
                 raise No(400, "invalid", why="is not the press on this card")
             if "typed_at" in proof:

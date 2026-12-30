@@ -373,6 +373,21 @@ class QueueTrouble(World):
         self.assertIsNone(self.asks(self.pressing("promote")))
         self.assertEqual(len(self.store.cards), 1)
 
+    def test_a_wait_that_was_not_stored_is_sent_again(self):
+        real, failed = self.store.handle, []
+
+        def handle(path, body):
+            if path.endswith("/wait") and body["waits"] not in failed:
+                failed.append(body["waits"])                          # the first "I wait" and the first "no longer"
+                if not body["waits"]:
+                    self.store.press(path.split("/")[3], "not_now")   # and Alex pressed just before it
+                return 503, {"error": "unavailable"}
+            return real(path, body)
+        self.store.handle = handle
+        with mock.patch.object(py, "EVERY", 1):
+            self.assertEqual(self.asks(self.typing("yes\n", lambda: self.waits(self.shown()))), "prod merge declined")
+        self.assertEqual(failed, [True, False])
+
     def test_replies_that_are_no_press(self):
         good = {"id": "ev-" + "a" * 16, "words": "Promote to production", "option": "promote", "at": "2027-01-01T00:00:00Z", "from": "inbox"}
         whole = lambda cid, **more: {"id": cid, "promotion": SAME, "state": "answered", "waited": True, "answer": good, **more}

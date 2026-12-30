@@ -28,6 +28,9 @@ Usage:
   card.py send [--wait SECONDS]                     send the outbox; with --wait until nothing of this terminal's scope is left.
                                                     Exit 0 says only that: a refused write is printed, and stays in `list`
   card.py clear ID                                  drop a refused write, once dealt with
+  card.py selftest --live [--wait SECONDS]          a test card goes to the live inbox, Alex presses, and this terminal is told, reads it and
+                                                    closes it. Exit 0 only then; else the step that failed, and whether the test card
+                                                    is closed. Without --live: the same on a stand-in, nothing leaves this process
   `-` for any text reads it from stdin. Without the queue, --scope REPO/N says whose card it is when you drive several.
 Exit: 0 done, or waiting in the outbox (it says so) · 1 refused or failed · 2 usage · 3 rulings to look at first
       4 this machine has no queue (close_check.no_queue): nothing was written, ask in the terminal.
@@ -41,13 +44,16 @@ import fcntl
 import glob
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
 import secrets
+import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -863,6 +869,173 @@ def cmd_clear(a):
     return 0
 
 
+# ---------- the test of the whole way ------------------------------------------------------
+
+BUTTONS = {"1": "Green", "2": "Blue"}
+TOLD = 90                                                # seconds from his press to the collector's line: it looks at a busy terminal every 30
+
+
+def quietly(*argv):
+    """One command line of this script, as an agent runs it: (exit code, all it printed)."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        code = main(list(argv))
+    return code, out.getvalue().strip()
+
+
+def look(cid, scope):
+    """The queue's view of this very card, or None."""
+    view = get(f"/api/cards/{cid}")
+    if not view or (view.get("id"), view.get("scope")) != (cid, scope) or "state" not in view:
+        return None
+    remember(view, view["asked_by"])
+    return view
+
+
+def close_test(cid, scope, state, said):
+    """End the test card: '' once the queue shows it closed, else why not. `state` is the last one seen, for a queue that is down;
+    `said` what a close already tried has printed. He may press at the same moment, so it is tried again."""
+    for _ in range(3):
+        view = look(cid, scope)
+        state = view["state"] if view else state
+        if view and state in ("decided", "expired"):
+            drop(turn_file(scope))
+            return ""
+        if "QUEUED" in said:
+            break
+        said = quietly(*(("decide", cid, "The test failed") if state == "answered" else ("expire", cid, "The test is over")), "--scope", scope)[1]
+    return said or "the queue does not say so"
+
+
+def round_trip(wait, pause, stop=(), **more):
+    """The steps in order. `pause(card, button)` runs between two looks at the card; `stop` is filled when the run is to end."""
+    cid, step, want, me = None, "reach the queue", secrets.choice(sorted(BUTTONS)), address()
+    question = f"Test only: please press {BUTTONS[want]}"
+    scope = f"card-selftest-{secrets.token_hex(4)}/0"    # of this run only; outside any scope, so who asked owns the card
+    state, closing = "open", ""
+
+    def until(done, seconds, late):
+        nonlocal state
+        end, last = time.monotonic() + seconds, None
+        while True:
+            view = look(cid, scope)
+            last, state = view or last, view["state"] if view else state
+            if stop:
+                raise Refuse("this run was stopped")
+            if view and done(view):
+                return view
+            if time.monotonic() >= end:
+                raise Refuse(late(last) if view else "the queue does not answer, or not about this card")
+            pause(cid, want)
+    try:
+        if get("/api/cards", scope=scope) is None:
+            raise Refuse("it does not answer, or does not take cards yet. Nothing was written")
+        if stop:
+            raise Refuse("this run was stopped. Nothing was written")
+        step = "raise the card"
+        with tempfile.NamedTemporaryFile("w", suffix=".json") as fh:
+            json.dump({"scope": scope, "environment": "none", "kind": "decision", "door": "two-way", "blocks_phase": False, "patient_details": False,
+                       "question": question + ". Will you?", "consequence": "Nothing real waits for this. The test closes the card by itself.",
+                       "options": [{"id": i, "label": b, "consequence": "The test passes." if i == want else "The test fails: it is the wrong button."} for i, b in BUTTONS.items()],
+                       "detail": {"story": "A test of the way from an agent to you and back. Press " + BUTTONS[want] + "."}, **more}, fh)
+            fh.flush()
+            code, said = quietly("raise", fh.name, "--ask")
+        cid = (re.search(r"^(?:RAISED|card) (cd-[0-9a-f]+)", said, re.M) or [None, None])[1]
+        if code or f"RAISED {cid}: open" not in said:
+            raise Refuse(said)
+        print(f'Test card {cid} is raised. In the inbox, {queue_url()}, open "{question}" and do so. '
+              f"This waits {wait:g} seconds.\nWhen this terminal is told \"card {cid} was answered\", leave it: this command reads it.", flush=True)
+        step = "his press"
+        view = until(lambda v: v["state"] != "open", wait, lambda v: f"nobody pressed within {wait:g} seconds")
+        if view["state"] != "answered":
+            raise Refuse(f"the card is {view['state']}: something else closed it")
+        step = "tell this terminal"
+        print("Pressed. Waiting for the collector to tell this terminal", flush=True)
+        view = until(lambda v: any(e.get("kind") == "told" for e in v["events"]), TOLD, lambda v: f"the collector did not within {TOLD} seconds: " + (
+            f"{v['delivery']['result']} {v['delivery']['why'] or ''}".strip() if v["delivery"] else "it reported nothing. Does it run?"))
+        step = "read the answer"
+        got = view["answer"]
+        code, said = quietly("read", cid)
+        if code or f"card {cid}: {question}. Will you?\n" not in said or f", option {want}. His exact words:\n{BUTTONS[want]}\n" not in said \
+                or (got["option"], got["words"], view["asked_by"], view["owner"]) != (want, BUTTONS[want], me, me):
+            raise Refuse(f"not card {cid} with {BUTTONS[want]} for {me}, but for {view['owner']}:\n{said}")
+        step = "close the card"
+        code, closing = quietly("decide", cid, "The test worked", "--scope", scope)
+        if code or f"DECIDED {cid}" not in closing:
+            raise Refuse(closing)
+        step = "read back that it is closed"
+        view = look(cid, scope)
+        if not view or view["state"] != "decided":
+            raise Refuse(f"the queue shows it as {view['state']}" if view else "the queue does not answer")
+    except Exception as exc:                             # whatever it is, a card that is out there must be closed, or named
+        print(f"FAILED at: {step}. {exc if isinstance(exc, (Refuse, OSError)) else repr(exc)}")
+        if step == "raise the card" and not cid:         # the queue may have it although the raise broke before it could say so
+            there = get("/api/cards", scope=scope)
+            if there is None:
+                print("Whether the test card is there is unknown: look in the inbox")
+            cid = next((c["id"] for c in (there or {"cards": []})["cards"]), None)
+        if cid:
+            try:
+                left = close_test(cid, scope, state, closing)
+            except Exception as why:
+                left = str(why) or repr(why)
+            print(f"The test card {cid} is " + (f"NOT known to be closed: {left}" if left else "closed"))
+        return 1
+    drop(turn_file(scope))
+    print(f"PASSED: {cid} was raised by {me}, pressed ({BUTTONS[want]}), told to {me}, read there and closed")
+    return 0
+
+
+def rehearse(wait):
+    """The same on the tests' stand-in queue: a press and a round of the collector at each pause. Its own home, so that nothing here meets the
+    real outbox, and nothing is typed anywhere."""
+    sys.path.insert(0, os.path.join(HERE, "tests"))
+    before = dict(os.environ)
+    try:
+        import fake_store                                # its helpers take the queue out of the environment, too
+        collector, store = load("answer-collector"), fake_store.FakeStore()
+        collector.tell = lambda view: ""
+
+        def pause(cid, want):
+            if store.state(cid) == "open":
+                store.alex(cid, option=want)
+            else:
+                collector.round_({})
+        with tempfile.TemporaryDirectory() as home:
+            for k in [k for k in os.environ if k.startswith(("HERDR_", "HC_"))]:
+                del os.environ[k]
+            os.environ.update(HOME=home, DECISION_QUEUE_URL=store.url, HERDR_PANE_ID="stand-in", CLAUDE_CODE_SESSION_ID="stand-in")
+            try:
+                return round_trip(wait, pause, business="test")
+            finally:
+                store.stop()
+    finally:
+        os.environ.clear()
+        os.environ.update(before)
+
+
+def nap(cid, want):
+    time.sleep(2)
+
+
+def cmd_selftest(a):
+    if not 0 <= a.wait < float("inf"):
+        raise Refuse("--wait is a number of seconds, 0 or more")
+    if not a.live:
+        print("A rehearsal on a stand-in: no real card, no real press. The real one: --live")
+        return rehearse(a.wait)
+    if no_queue():
+        print("card.py: this machine has no decision queue, so there is nothing to test. Nothing was written", file=sys.stderr)
+        return 4
+    stop, ends = [], (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    was = [signal.signal(s, lambda *_: stop.append(1)) for s in ends]       # noted, not raised: a card on its way must still get closed
+    try:
+        return round_trip(a.wait, nap, stop)
+    finally:
+        for s, old in zip(ends, was):
+            signal.signal(s, old)
+
+
 def main(argv):
     ap = argparse.ArgumentParser(prog="card.py", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -888,6 +1061,9 @@ def main(argv):
     add("list", cmd_list).add_argument("scope", nargs="?")
     add("send", cmd_send).add_argument("--wait", type=float, default=0)
     add("clear", cmd_clear, "id")
+    p = add("selftest", cmd_selftest)
+    p.add_argument("--live", action="store_true")
+    p.add_argument("--wait", type=float, default=600)
     a = ap.parse_args(argv)
     try:
         # What every driver runs, queue or not. What is left here from before, readable or not, is no "nothing to do". Looking makes no folder.

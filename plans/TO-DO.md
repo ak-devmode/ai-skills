@@ -633,4 +633,4 @@ Touches: `scripts/dispatch-log.py`, `scripts/packet.py`, `scripts/herdr-ui.py`, 
 - [ ] [review 13.3-close-r2-12] In the terminal version an agent that reports idle while another program is in front counts as idle.
 - [ ] One record would settle most of these: the dispatch record of a lane holds its driver's session, repository, scope, run,
       hand-back and outbox, and closing reads only that.
-- [ ] [review 13.3-close-r1-17] `/concurrency` §8 describes another moment for closing a lane than `herdr` §5. Point it there.
+- [x] [review 13.3-close-r1-17] `/concurrency` §8 describes another moment for closing a lane than `herdr` §5. Point it there.

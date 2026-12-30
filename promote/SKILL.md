@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.9.1
+version: 0.9.2
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -181,7 +181,8 @@ only from a line a person types, so never send `/ship` into a pane yourself (`pa
       --pane <id> --worktree <dir> --pr <n> --scope <scope folder> --unit <unit>`. Its last line is
       `result: …`: `merge` → retry §3.2's call with `--repo <dir>`; `review` → as `next: review`,
       then retry; `alex`, `gave-up` or `timeout` → STOP, taken as §4.1 says.
-- [ ] **After the merge**, close the pane (`~/Projects/ai-skills/scripts/herdr-ui.py close <id>`), then remove `<tmp>` if you made
+- [ ] **After the merge**, close the pane (`~/Projects/ai-skills/scripts/herdr-ui.py close <id> --force`: a helper
+      writes no hand-back and no done signal; uncommitted work still keeps it open), then remove `<tmp>` if you made
       it. `worktree remove` refuses only a dirty tree, not unpushed commits, so check both first:
       `git -C <tmp> status --porcelain` and `git -C <tmp> log --oneline origin/<headRefName>..HEAD` must
       print nothing; anything they print is work /ship did not push, so tell Alex and keep `<tmp>`.

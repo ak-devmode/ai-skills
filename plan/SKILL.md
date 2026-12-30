@@ -1,6 +1,6 @@
 ---
 name: plan
-version: 3.27.1
+version: 3.28.0
 effort: high
 description: |
   Execute tasks from a structured plan document step by step, logging progress and
@@ -381,14 +381,18 @@ scope's **Primary repo (worktree)** field is not "none":
 - In the Herdr app, outside Herdr, or Primary repo "none": skip this — the plain branch
   checkout (§5.8) stands.
 
-5.8.2 **Driver registration (every `/plan` inside a pane of the terminal version)** — if `$HERDR_PANE_ID`
-is set, whatever the scope's Primary repo (Alex 97, 10.3-r6-04): run
-`~/Projects/ai-skills/scripts/dispatch-log.py --scope <scope> --status driver --pane "$HERDR_PANE_ID"`.
+5.8.2 **Driver registration (every `/plan` inside Herdr)**, whatever the scope's Primary repo (Alex 97, 10.3-r6-04):
+- **Terminal version** (`$HERDR_PANE_ID` is set): run
+  `~/Projects/ai-skills/scripts/dispatch-log.py --scope <scope> --status driver --pane "$HERDR_PANE_ID"`.
+- **Herdr app** (`$HC_TERMINAL_ID` is set): the same without `--pane`, before the first lane starts. It puts the scope's
+  plan map in a tab beside this terminal. When `<scope>` is not in this repo's own plans, give the path of its folder.
+  A `no plan map: …` line changes nothing for the driver: go on.
+
 Who may pass `--driver` to `packet.py` and `driver-merge.py` (the one statement of this rule):
 - **Terminal version of Herdr:** only the pane the driver registered, in the session that
   registered it (the record carries `$CLAUDE_CODE_SESSION_ID`; a pane id herdr reuses for a new
   session is not the driver).
-- **Herdr app:** no registration is needed. A terminal a person opened in the window may; one that
+- **Herdr app:** the registration is not needed for this. A terminal a person opened in the window may; one that
   another terminal started, or that was made as a lane, may not.
 - **Either:** never a pane or terminal a lane has. It has it from its claim until
   `herdr-ui.py close`, whatever its task's status is by then. An unreadable
@@ -399,7 +403,7 @@ What the registration itself answers:
 - **Exit 3, the pane is a lane** — `/concurrency` logged this pane as a lane before
   launching it. Carry on with the plan as a lane: never pass `--driver`, never merge or
   post; report by printing in the pane.
-- **Exit 3, any other reason** (no session id, unreadable log) — tell Alex; until it
+- **Exit 3, any other reason** (no session id, unreadable log) — tell Alex; in the terminal version, until it
   registers, this driver's packets stay in its outbox and it cannot merge.
 The registration ends at §11.9. A registration nobody closed is harmless: the session
 binding means no later session in that pane id inherits it.
@@ -1179,11 +1183,14 @@ and hand off to `/scope` Step 8 (post-flight cleanup):
 > All plans in this scope are complete. Run scope post-flight cleanup?
 > (archive scope, update index, update CLAUDE.md, clear context)
 
-### 11.9 Close the driver registration (terminal version)
+### 11.9 Close the driver registration
 
 When this session stops driving — the scope is complete (§11.8.5) or the user stops at
 §11.8.3 — and §5.8.2 registered this pane, close the registration:
-`~/Projects/ai-skills/scripts/dispatch-log.py --scope <scope> --task driver --status done --pane "$HERDR_PANE_ID"`.
+`~/Projects/ai-skills/scripts/dispatch-log.py --scope <scope> --task driver --status done --pane "$HERDR_PANE_ID"`
+(in the Herdr app without `--pane`).
+Leave the registration in place when `/closeout` runs: closing the scope's lanes needs it, and `close-self`, the last
+thing `/closeout` does, ends it (`/closeout` §14.4).
 Skip it when continuing to a sibling plan in this session (its Phase 0 registers again),
 and when §5.8.2 refused this pane (a lane has nothing to close). A missed close is
 harmless — the registration is bound to this session, so no later session in this pane

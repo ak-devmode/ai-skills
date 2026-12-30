@@ -1,6 +1,6 @@
 ---
 name: herdr
-version: 0.10.0
+version: 0.10.1
 description: |
   Alex's herdr WORKFLOW layer — the single source of truth for how we drive
   herdr (terminal workspace manager for AI agents) for agent work: naming, the

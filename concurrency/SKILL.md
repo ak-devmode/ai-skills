@@ -1,6 +1,6 @@
 ---
 name: concurrency
-version: 0.16.1
+version: 0.16.2
 description: |
   ONE responsibility: map what can run in parallel and what cannot, against a
   clear set of rules — re-derived from repo ground truth on every run, never
@@ -400,7 +400,7 @@ A lane's question to Alex is a packet, not prose in a pane. `scripts/README.md` 
   inline, numbered, as it always has. It relays his answer as the card's prefilled
   reply (tag from the lane's own `reply:` line) through the file + argv relay above, so
   the lane still runs `check-reply`
-  and `close`.
+  and `close`. A machine with no queue address has no cards, so its lanes close without any setting (`herdr` §5).
 
 **7.3 Per-partition review gate — a fresh, VISIBLE pane, before close**
 Every partition's work runs through `/review` BEFORE it is accepted or landed —
@@ -507,10 +507,11 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   is the ORCHESTRATOR's to remove, and only after land/abandon (above). Losing
   an unlanded worktree loses work. Default: agents report and go idle; the
   orchestrator tidies panes and worktrees once it has verified and landed.
-- **Teardown is triggered by moving on, not by a separate ask** (`herdr` §3, Alex
-  2026-10-05). Lane, review and fix panes stay open after their markers. When the driver has
-  landed the phase's work and moves on, or Alex closes the wave or scope, the
-  driver closes those lanes from its own pane (`herdr-ui.py close <lane>`, after the last one `close-tabs`: `herdr` §5) and runs (or, if auto mode refuses, hands
+- **Closing terminals: `herdr` §5** has when a lane counts as finished, who may close it and how. Lane, review and fix
+  panes stay open after their markers until the driver closes them from its own pane: a lane once it is landed, a review
+  pane or a helper with `--force`. Nobody has to ask for it (Alex 2026-10-05).
+- **Teardown is triggered by moving on.** When the driver has landed the phase's work and moves on, or Alex closes the
+  wave or scope, it closes what is still open that way and runs (or, if auto mode refuses, hands
   over in that same reply) the teardown script below. Live and unmerged lanes stay.
 - **Wave teardown = one script for Alex**, from `templates/teardown.sh.template` (`/closeout`
   §13.6a): slot releases and fallback worktrees, merged lane branches (local + origin), lane

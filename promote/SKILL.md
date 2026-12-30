@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.9.0
+version: 0.10.0
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -44,9 +44,9 @@ Prod is gated in the engine, not here: a `--to main` run asks for `yes` on its o
 straight after it prints the plan and before any other read, bound to the plan's intent hash
 (scopes, PRs, repos, migrations, the after script), and re-checks that hash before every main merge.
 Where a decision queue is set up, the same question is also a card: Alex presses there or types here.
-A typed line counts only after the run told the queue that it stops waiting: a press the queue took before that
-counts instead, and only a queue that gives no whole answer leaves it to the typed line. A list the card cannot show whole
-(`--whole-tip`, a repo with its own `script` or without a production level) gets no card: he types. The run still needs its terminal, and only the run takes a press: never read,
+Which of the two counts, and every way to a yes, is in the queue's contract (dev-workbench
+`queue/docs/card-contract.md` 13.3, 13.4, 13.7). A list the card cannot show whole
+(`--whole-tip`, a repo with its own `script` or without a production level, a path that is not plain ASCII) gets no card: he types. The run still needs its terminal, and only the run takes a press: never read,
 decide or type for him. The `yes` is
 kept in the run's journal, so a resume of the same intent never asks again; a changed intent
 does (Alex, 2026-12-29). Never write a `prod-confirm` journal line yourself. Everything after the `yes` — staging, main, the deploy proofs,

@@ -22,7 +22,7 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `card_lint.py` | raising a decision card Alex could not read cold: unexplained acronym, internal label, no consequence; also checks `schemas/card.schema.json` | `card.py raise` (scope 13.2) |
 | `card.py` | a decision put to Alex in prose or lost in a terminal: raise, read, decide, close; take a scope over, end a phase; writes wait on this machine while the queue is down | agents (scope 13.2); not yet named by the skills |
 | `answer-collector.py` | an agent finding out by itself that Alex answered: a login item that types `card <id> was answered` at its input line | `login/`, below |
-| `prod_yes.py` | a production run waiting at a terminal Alex is not at — its question is also a card he can press; a press, or a typed line once the queue says that no press came before it, for exactly that list | `ship.py` (scope 13.3); without a queue address nothing changes |
+| `prod_yes.py` | a production run waiting at a terminal Alex is not at — its question is also a card he can press; a press or a typed line, for exactly that list | `ship.py` (scope 13.3); without a queue address nothing changes |
 | `card-hook.py` | an agent forgetting its open cards, a scope it lost or a refused write (SessionStart, UserPromptSubmit, Stop; Claude and Codex) | nothing until it is set up: the lines are in "Decision cards", below |
 | `card_wait.py` | telling the phase's clock how long a card held it up; saves the waits the queue shows as over, never holds up a card | `card.py` (scope 13.2) |
 | `phase-clock.py` | an agent guessing how long a phase takes, or remembering to time it — started by `stamp-executed-by.sh`, stopped by `plans-index.py status` at Done | /scope (`estimate`), /plan §3.1, §6.9, §11.4 (scope 13.0) |
@@ -417,16 +417,16 @@ commit succeeded, and no host is read (the journal's `proof` event says so). It 
 `migrates`, and per level; without it a missing host still STOPs.
 
 A run to the last level asks for one yes, for exactly the planned list (scopes, PRs, migrations, the after script). With a
-queue address set (`DECISION_QUEUE_URL` or `~/.config/decision-queue/url`) `prod_yes.py` also raises the question as a card:
-a press, or a typed line once the run has told the queue that it stops waiting. The first whole reply to that decides: a press
-in it counts, else the line. Without a whole reply a press heard before counts, and then the line. A press counts only in
-the reply to this run's own wait. The first "I wait" also closes the earlier cards of this terminal, and those of the scope
-whose run is gone; a press on one of them did nothing, and the terminal says so. A queue that is down, slow or wrong costs one line, never
-the typed yes; without a terminal there is no card and the run STOPs. A list the card cannot name exactly (a whole-tip repo,
-one with its own `script`, or one without a production level) gets no card: one line says so, and the yes is typed.
+queue address set (`DECISION_QUEUE_URL` or `~/.config/decision-queue/url`) `prod_yes.py` also raises the question as a card,
+and he presses there or types here. Which of the two counts, and every way to a yes, is stated once, in the queue's contract
+(dev-workbench `queue/docs/card-contract.md` 13.3, 13.4 and 13.7). A card belongs to its run and ends with it: no run reads or
+closes another run's. A queue that is down, slow or wrong costs one line, never the typed yes; without a terminal there is no
+card and the run STOPs. A list the card cannot name exactly (a whole-tip repo, one with its own `script` or without a
+production level, a path that is not plain ASCII) gets no card: one line says so, and the yes is typed.
 
-A run keeps each repo's GitHub name from its plan, and `resume` STOPs when `ship.toml` now names another, or when
-a repo's `script` or levels changed since. A run planned before this was kept has no such record and resumes without that check.
+A run keeps the ladder and each repo's GitHub name, `script` and levels from its plan, and `resume` STOPs when `ship.toml`
+now says otherwise. A run planned before this was kept resumes without that check, but a yes from a card is then asked again.
+`resume` first takes the run's lock, reads its journal and tells its card what it decided; a journal it cannot read whole STOPs it.
 
 Exit: 0 done · 1 STOP (or drift under `init --check`) · 2 usage. Runs journal to `$SHIP_HOME/runs/<run>/` (default
 `~/.cache/ship`).

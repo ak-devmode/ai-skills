@@ -1225,6 +1225,10 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
         between()             # after the kill: a lane that is released must not still run. Before the rm: a retry can still find it
         run_json(["hc", "rm", "--json", lane])
 
+    def label_it(self, term, key, value):
+        """One label on a terminal of this machine."""
+        run_json(["hc", "label", "--json", self.at(term), f"{key}={value}"])
+
     @staticmethod
     def label(g):
         """The app shows a pane's name but never reports it, so this tool keeps its own; else the title."""

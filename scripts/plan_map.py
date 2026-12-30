@@ -91,7 +91,7 @@ def show(scope):
     if not space:
         raise UI.Stop("no space of a Herdr window here shows this terminal")
     with UI.slots().Lock():             # two registrations at once make one map
-        UI.run_json(["hc", "label", "--json", me, f"{MOD}={folder}"])       # first: with it the switch makes the tab at a press, should this fail
+        ui.label_it(me, MOD, folder)       # first: with it the switch makes the tab at a press, should this fail
         there, at = maps(ui, space["id"])
         if any((driver, of) == (me, folder) for _, driver, of in there):
             return

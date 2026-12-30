@@ -1,6 +1,6 @@
 ---
 name: herdr
-version: 0.10.1
+version: 0.10.2
 description: |
   Alex's herdr WORKFLOW layer — the single source of truth for how we drive
   herdr (terminal workspace manager for AI agents) for agent work: naming, the
@@ -354,7 +354,7 @@ curl both endpoint styles before touching account settings.
   (`DONE` / `BLOCKED` / `IDLE-NO-SIGNAL` / `TIMEOUT`). A regex on a printed done-marker missed
   paraphrased endings and fired on markers quoted in prompts. `herdr-ui.py wait <lane> --regex
   "<pattern>"` (`--output` takes plain text) is for content markers only. Which states a finished agent reports: `/concurrency` §7.1.
-  A lane parked on a decision packet prints `PARKED <id>` and never reaches its
+  A lane parked on a card prints `PARKED <id>` and never reaches its
   done-marker until answered, so wait on both: `--regex "PARTITION-DONE|PARKED "`
   (`/concurrency` §7.2.1). The `blocked` state does not cover a parked lane.
 - `pane.report_agent` states: `idle | working | blocked | done | unknown`.

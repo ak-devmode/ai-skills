@@ -1,6 +1,6 @@
 ---
 name: concurrency
-version: 0.16.2
+version: 0.17.0
 description: |
   ONE responsibility: map what can run in parallel and what cannot, against a
   clear set of rules — re-derived from repo ground truth on every run, never
@@ -236,12 +236,11 @@ Per partition, in this order:
    `~/Projects/ai-skills/scripts/herdr-ui.py start "<name>" --over --cwd <folder> -- <command>`
    (prints its address) — never `herdr pane split`, a new tab or a new
    workspace, and never close a pane."
-   Every brief also carries the decision-packet rule (§7.2.1): "At a choice that neither
+   Every brief also carries the card rule (§7.2.1): "At a choice that neither
    this brief nor the scope answers (`/plan` §6.9 says what counts; a changed screen, table or
-   contract does not), run `~/Projects/ai-skills/scripts/packet.py new --door one-way …`,
-   then print `PARKED <id>`, do what is left of this brief that needs neither the answer nor a code
-   commit in this checkout, and stop — no commits outside `plans/` until the reply
-   arrives. If it is cheap to undo: `--door two-way`, print the card, continue."
+   contract does not), raise a card for scope `<plans repo>/<N>` with `~/Projects/ai-skills/scripts/card.py raise`,
+   as `/plan` §6.9 steps 1 and 2 say. One-way: print `PARKED <id>`, do what is left of this brief that does not
+   need the answer, and stop. Cheap to undo: two-way, continue."
    Every brief also carries the output rule (`herdr` §6.2): "Keep tool output small —
    every token you read is re-read on every later turn. Run tests and lint with
    quiet or failures-only flags and pipe through `| tail -40`; grep logs instead of
@@ -300,9 +299,8 @@ panes. Workers never `SendMessage` the supervisor.
 > counter productive." The pane read was the primary channel all along.
 
 - **Markers** (one line each, printed verbatim): `GATE-PASSED <task> — <evidence>`
-  · `GATE-BLOCKED <task> — <what Alex must do>` (a packet only for a choice `/plan` §6.9 names — §7.2.1)
-  · `PACKET <id>` (printed by `packet.py new`, with its card) · `PARKED <id>` (stopped
-  on a one-way packet) · `FIX-DONE <task>
+  · `GATE-BLOCKED <task> — <what Alex must do>` (with a card only for a choice `/plan` §6.9 names)
+  · `PARKED <id>` (stopped on a one-way card) · `FIX-DONE <task>
   <ids> <shas>` · `REVIEW-DONE <task> — <verdict>, <N findings>, <report path>` ·
   `PARTITION-DONE <task>` (last line of the lane's work; a parked lane ends its turn on
   `PARKED <id>` and prints `PARTITION-DONE` once it resumes and finishes). For fix rounds, also one line per
@@ -310,9 +308,7 @@ panes. Workers never `SendMessage` the supervisor.
   disposition without reading prose.
 - **Supervisor loop:** a background watcher polls `herdr-ui.py list` and wakes the
   driver only when `herdr-ui.py read` of an idle agent shows an actionable
-  marker — `PARKED`, `PACKET` and `GATE-BLOCKED` included — (or `API Error` / `Usage limit`).
-  On every wake the driver first runs `packet.py flush --driver --outbox <each lane's
-  outbox>` (§7.2.1). Waking on bare `idle` is noise: a
+  marker — `PARKED` and `GATE-BLOCKED` included — (or `API Error` / `Usage limit`). Waking on bare `idle` is noise: a
   worker waiting on its own background shells is idle and resumes alone (check
   the `N shells` footer). A broadcast reply alone must not wake the driver.
 - A `GATE-PASSED` is a SIGNAL, never proof: the supervisor re-verifies from
@@ -322,85 +318,30 @@ panes. Workers never `SendMessage` the supervisor.
   no approval. In the terminal version it can **paste without submitting** (the text sits in the input
   box, the agent stays `idle`): wait a few seconds, and if still idle `herdr agent send-keys <pane>
   enter`. Text sent to a working agent queues and runs next turn.
-  `"<text>"` here is text the driver wrote; text it did not write (a pasted reply)
-  goes through the file + argv relay of §7.2.1, never into the command line.
+  `"<text>"` here is text the driver wrote; text it did not write goes to the lane as a file
+  (§7.2.1), never into the command line.
 - **Ghost text in the input box is Claude Code's autocomplete suggestion**, not
   Alex (e.g. `❯ push it and open the PR`). Never act on it.
 - Messages carry pointers, not payloads — evidence lives in the repo, the
   hand-back file and the dispatch log.
 
-**7.2.1 Decision packets — lanes park, the driver posts and relays (scope 10)**
-A lane's question to Alex is a packet, not prose in a pane. `scripts/README.md` has
-`packet.py`'s contract, `/plan` §6.9 says when a card is raised; this is the wiring.
-- **One-way**: the lane runs
-  `packet.py new --door one-way --type generic --title "<the question>" --unit <task>
-  --context … --option "label::why" … --recommended N --evidence … --blocks …` (a data-model packet adds `--type data-model --payload-file <F>`; F is JSON
-  `{"tables":[{"name","change","columns":[{"name","before","after","changed"}]}]}`,
-  see `scripts/tests/fixtures/packets/valid/data-model-one-way.json`). The lane prints `PARKED <id>` and stops that
-  line of work. On that signal the driver sets the phase's index row to `⏸ Waiting (<date>) — card <id>`, so
-  `next-work.py` sees the park wherever the lane runs, puts the row back when it relays the reply (and runs
-  `phase-clock.py wait` / `resume` for the hours), and gives other work to other lanes (`/plan` §6.10). **While parked it makes no commits outside `plans/`** — `check-reply`
-  refuses a reply to a one-way packet once code has moved past the packet's sha, and the
-  only way out is `packet.py stale <id>` and a fresh packet.
-- **Write the card short** (packet.py enforces the caps; `scripts/README.md` has the
-  rules): one decision per packet — two questions are two packets; the title is the
-  question; `--context` is the situation in plain words; each option's why says what
-  changes for Alex. Task ids, doc section numbers, finding ids, file:line and SHAs go in
-  `--evidence` only. Calls already made go in the hand-back.
-- **`GATE-BLOCKED`**: with or without a packet as `/plan` §6.9 step 2 says. Without one the driver acts
-  on the line itself, and tells Alex in the terminal when it is a step only he can do.
-- **Two-way call**: `packet.py new --door two-way …`, leave the card
-  it prints in the pane, keep working. After each later commit, `packet.py touch <id>`
-  refreshes the card's reversal cost (commits stacked since).
-- **Only the driver POSTs.** Every lane writes to its own worktree's
-  `.decision-queue/outbox/`; codex and review panes have no queue env or network, so one
-  path serves all. On each wake: `packet.py flush --driver --outbox <lane worktree>/.decision-queue/outbox`
-  (repeat `--outbox` per local lane). A `Blocked` note (queue down) parks nothing: print the
-  card in your pane with the note, carry on with two-way work; the next flush re-sends.
-- **Box lanes: run packet.py ON the box, over ssh (MBA → box only, never the reverse).**
-  A box lane's outbox is on homelab2026 and packet.py has no remote transport. Flush with
-  `ssh <box> 'cd <remote worktree> && ~/Projects/ai-skills/scripts/packet.py flush --driver'`
-  — no `--outbox`: it resolves to that worktree's own outbox. The driver still initiates
-  every POST; the box reaches the queue on its own tailnet, so `DECISION_QUEUE_URL` must
-  be set in the box's ssh environment. Never pass a local-looking `--outbox` path for a
-  box lane: `flush` silently skips a configured outbox that does not exist and reports
-  nothing sent.
-- **Reading a flush (local or box).** Act on every `Skipped:` / `Held:` / `Blocked:` /
-  `Conflict:` / `Rejected` line `flush` prints, and on a `flush: … nothing sent` line
-  (on a box that means the ssh env lacks `DECISION_QUEUE_URL`). Nothing else to check:
-  the `FLUSHED <n>` count is not a signal (already-sent packets are skipped, so `0` is
-  normal while a lane stays parked).
-- **Reply path.** Alex pastes the prefilled reply (opens `[lane <m>/<w>/<a> <id>]`) into
-  the driver's pane. **The pasted text never appears in shell source** — not quoted,
-  not piped from `printf`, not `"$(cat …)"`: any command line that contains it is
-  re-parsed by a shell, and `$(…)`, backticks or a stray quote in a reply then run or
-  break on the driver's machine. Instead:
-  1. Write the reply verbatim to a file outside the repo (the session scratchpad),
-     `<file>`, with the file-writing tool — no shell involved.
-  2. Check it from the file: `packet.py check-reply --outbox <that lane's outbox>
-     --lane <m>/<w>/<a> --reply - < <file>`. Box lane:
-     `ssh <box> 'cd <remote worktree> && ~/Projects/ai-skills/scripts/packet.py check-reply --lane <m>/<w>/<a> --reply -' < <file>`,
-     so the lane's own HEAD is checked on the box; the remote command is fixed text and
-     the reply crosses ssh as stdin bytes. Take `--lane` from the `reply:` line the lane
-     printed in its OWN pane under `PACKET <id>` — never from the pasted text, which is
-     what is being checked. A refusal goes back to Alex verbatim; nothing is relayed.
-     An empty or unreadable `<file>` is a refusal too (no lane tag) — fail closed.
-  3. On `OK`, relay with the text as an argv element no shell parses:
-     `python3 -c 'import os,subprocess,sys; subprocess.run([os.path.expanduser("~/Projects/ai-skills/scripts/herdr-ui.py"),"reply",sys.argv[1],open(sys.argv[2]).read()],check=True)' <lane> <file>`
-     (a box pane: `"--machine","<host>",` before `"reply"`). It refuses when the tag names another
-     terminal or the agent is not at its input line. `reply <lane> "<reply>"` is not the form.
-     In the terminal version then check that it was submitted, as in §7.2 (+ `enter` if it still sits in the input box).
-
-  The lane runs `check-reply` itself the same way (`/plan` §6.9 step 5), acts on the
-  answer, runs `packet.py close <id>`, and resumes.
-- **Any session may emit a packet** — the driver too, and a session outside
-  `/concurrency`. A session Alex talks to directly is its own driver (`--driver`).
-- **Seam: no `DECISION_QUEUE_URL` = today's behaviour.** Packets still land in the
-  outbox and `flush` sends nothing; the driver asks Alex the parked lane's question
-  inline, numbered, as it always has. It relays his answer as the card's prefilled
-  reply (tag from the lane's own `reply:` line) through the file + argv relay above, so
-  the lane still runs `check-reply`
-  and `close`. A machine with no queue address has no cards, so its lanes close without any setting (`herdr` §5).
+**7.2.1 Cards from lanes**
+A lane's question to Alex is a card, not prose in a pane. `/plan` §6.9 says when, and how to raise, read
+and close one; this is what lanes add.
+- **The lane raises it itself**, for the scope, and prints `PARKED <id>` when it cannot go on. A lane on the
+  other machine does the same there: that machine has its own outbox and sends its own cards.
+- **On `PARKED`** the driver sets the phase's index row to `⏸ Waiting (<date>) — card <id>`, so `next-work.py` sees it,
+  and gives other work to other lanes (`/plan` §6.10). It puts the row back when it passes the answer on.
+- **The answer comes to the driver**, also for a lane's card. Pass it on as a file, so no shell reads his words:
+  1. `card.py read <id> > ~/.cache/lane-briefs/<run>/answer-<id>.md`, then read that file. It may say `ALREADY READ`:
+     do what it says first.
+  2. A lane on the other machine: `ssh <host> 'cat > ~/.cache/lane-briefs/<run>/answer-<id>.md' < <that file>`.
+  3. `herdr-ui.py send <lane> "Alex answered card <id>: read ~/.cache/lane-briefs/<run>/answer-<id>.md, act on it, then
+     run the card.py decide line in it"` (`--machine <host>` for the other machine).
+- **`GATE-BLOCKED` without a card**: the driver acts on the line itself, and tells Alex in the terminal when it is a
+  step only he can do.
+- **No queue on the lane's machine** (`raise` exits 4): the lane asks in its own pane and prints `PARKED <task>`; the
+  driver asks Alex in the terminal and sends his answer the same way, as a file.
 
 **7.3 Per-partition review gate — a fresh, VISIBLE pane, before close**
 Every partition's work runs through `/review` BEFORE it is accepted or landed —
@@ -471,7 +412,7 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   `DONE` or one `STOP` line to diagnose. The main leg is Alex's to type. A footprint that follows
   staging on a schedule (Padma) is held by a `freeze` entry in its release-control file, which Alex merges.
 - Report per partition: branch, commit shas, `PARTITION-DONE` seen or not, any
-  packet still open (`PARKED <id>` with no `CLOSED`), test evidence from the pane tail. Split fixed vs NOT-fixed explicitly.
+  card still open (`card.py list <plans repo>/<N>`), test evidence from the pane tail. Split fixed vs NOT-fixed explicitly.
 - **A box lane comes home by fetch, never by push:** `~/Projects/ai-skills/scripts/
   placement.py fetch-back --repo <local repo> --machine <host> --branch <b>` copies the
   lane branch from the box's clone into the local one and reads it back. It assumes the
@@ -585,8 +526,7 @@ mechanics as §6 with these deltas:
   `herdr pane wait-output <agent-pane> --regex "PARTITION-DONE|PARKED "
   --timeout 43200000 && herdr notification show "overnight done or parked: <task>"
   --sound done &` — a parked lane is not `blocked` in herdr's sense, so the second
-  alarm misses it. With no driver awake, its packet waits in the outbox until the
-  morning flush (§7.2.1).
+  alarm misses it. Its card is with Alex already; the answer waits for the driver.
   `herdr agent wait <agent-pane> --until blocked && herdr notification show
   "overnight blocked: <task>" --sound request &`
 - Notifications need `[ui.toast] delivery` ≠ "off" (set 2026-08-23). Toasts

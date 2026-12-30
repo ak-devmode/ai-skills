@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.9.2
+version: 0.9.3
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -136,11 +136,8 @@ PR-block row whose PR is still OPEN.
      → STOP: `#<n> (<repo>): no checkout at <headRefOid[:12]> and none could be made — <the
      error>`. Do not merge it, do not launch the run.
 
-      Every call pins the outbox to `<primary>`, so a `merged` event outlives a
-      removed worktree (the 11.1-r6-02 loss):
-
 ```
-PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <checkout at the PR head> --pr <n> --scope <scope folder> --unit <unit> --driver --method merge
+python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <checkout at the PR head> --pr <n> --scope <scope folder> --unit <unit> --driver --method merge
 ```
 
 - [ ] **A refusal follows its `next:` line** — driver-merge classifies it; never re-judge it from
@@ -154,7 +151,7 @@ PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scri
   - `next: review` → the head has commits no review saw (a /ship fix is one). Run `/review` for
     the unit at the PR head, and `/verify` if the verdict gate then asks for it; retry the call.
   - `next: alex` (or no `next:` line) → STOP, and take it as §4.1 says: find the cause first. Only what
-    is Alex's to do goes to him, with the `[FAIL]` lines and the `NOT MERGED` / `PACKET` line.
+    is Alex's to do goes to him, with the `[FAIL]` lines and the `NOT MERGED` line.
 - [ ] **Never work around driver-merge's rules** (the App approval, and the narrow `--admin`
       case where no App is installed). A refusal naming the App config is a setup step for
       Alex, never a reason to merge by hand with `--admin`.

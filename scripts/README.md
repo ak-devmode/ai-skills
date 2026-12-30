@@ -20,7 +20,7 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `context-gather.sh` | Step-0 bash blocks copied into two skills — /prd's cat'ed both indexes whole | /scope Step 0, /prd Step 0 |
 | `stamp-executed-by.sh` | "derive the name, write the header" prose | /plan §3.1 |
 | `card_lint.py` | raising a decision card Alex could not read cold: unexplained acronym, internal label, no consequence; also checks `schemas/card.schema.json` | `card.py raise` (scope 13.2) |
-| `card.py` | a decision put to Alex in prose or lost in a terminal: raise, read, decide, close; take a scope over, end a phase; writes wait on this machine while the queue is down | agents (scope 13.2); not yet named by the skills |
+| `card.py` | a decision put to Alex in prose or lost in a terminal: raise, read, decide, close; take a scope over, end a phase; writes wait on this machine while the queue is down | /plan §6.9, /concurrency §7.2.1, /review §5.2, /promote §4.1 (scope 13.2) |
 | `answer-collector.py` | an agent finding out by itself that Alex answered: a login item that types `card <id> was answered` at its input line | `login/`, below |
 | `card-hook.py` | an agent forgetting its open cards, a scope it lost or a refused write (SessionStart, UserPromptSubmit, Stop; Claude and Codex) | nothing until it is set up: the lines are in "Decision cards", below |
 | `card_wait.py` | telling the phase's clock how long a card held it up; saves the waits the queue shows as over, never holds up a card | `card.py` (scope 13.2) |
@@ -74,37 +74,17 @@ by `test_entrypoint.py`'s compile check.
       Not atomic — nothing short of a server write is — but closes every gap that
       has bitten. Read the stderr note when local and origin disagree.
 
-    packet.py new --door {one-way|two-way|info} [--type data-model|generic|ui] --title QUESTION --unit
-              --context S --option "LABEL::WHY"... [--recommended N] [--evidence S|--evidence-file F]
-              [--payload-file F] [--blocks] [--continues-on] [--range BASE..HEAD] [--id ID] [--driver]
-              (--schema-version 1 --option LABEL --body|--body-file: the legacy card)
+    packet.py      the questions from before the cards, until the last is closed; `new` is refused: `card.py raise`
     packet.py close|touch ID · stale ID [--force] · event --kind K [--body] [--packet-id ID]
     packet.py check-reply (--reply TEXT|--file F|-) [--lane M/W/A] · flush [--driver]   (all: --outbox DIR…)
-      stdout: `PACKET <id>` + the card · exit: 0 ok (a blocked POST is ok) · 1 refused / error · 2 usage
-      Every packet lands in `<worktree>/.decision-queue/outbox/` (self-ignoring); only a driver
+      exit: 0 ok (a blocked POST is ok) · 1 refused / error · 2 usage
+      A packet lies in `<worktree>/.decision-queue/outbox/` (self-ignoring); only a driver
       (`--driver`; who counts as one is /plan §5.8.2; refused when the dispatch log is
       unreadable — `flush --driver` then exits 1 with the reason) POSTs, and only with $DECISION_QUEUE_URL set (hard 3 s
       deadline, redirects refused, /packets and /events, idempotent on id; "sent" is a `<id>.sent` marker). A dead queue prints a `Blocked` note and exits 0;
       `flush` re-sends. Only 400/409/413/415/422 are permanent (`<id>.rejected` / `.conflict`); every other 4xx is Blocked and retried. Events of a refused packet are marked `evt-<id>.rejected`, never POSTed. To clear a marker, delete the `<id>.rejected` / `.conflict` file (and its events' `evt-*.rejected`) from the outbox. `flush --outbox DIR` on a missing DIR prints `Skipped: outbox DIR does not exist` (exit 0). check-reply refuses a missing/other-lane tag, an unknown, closed, stale or
       other lane's packet, two different tags, unreadable state, and a one-way packet whose HEAD moved. Lane identity: machine/workspace/agent from herdr env, else
       machine/repo-hash/session id ($CLAUDE_CODE_SESSION_ID); with none, check-reply needs --lane. Schema: schemas/packet.schema.json, checked by schema_check.py.
-      Schema v2 is the default: title (the question) <= 100 chars, --context <= 400 (required), each
-      option label <= 60 + why <= 140, --evidence <= 4000; over a cap packet.py refuses with
-      "cut <field> to N chars (now M)". --body on v2 is refused; "(recommended)" in a label is refused
-      (--recommended marks it). v1 still validates and renders (packet_emit pins it).
-      **Writing a card** — it must read faster than the terminal (Alex, on the first live v1 card):
-      - One decision per packet. Two questions are two packets.
-      - The title is the question. Lead with it; no repo, branch, sha or unit in it (the card shows them).
-      - Plain words. No document-internal labels — task ids, doc section numbers, finding ids — outside
-        --evidence. file:line, ADR refs and SHAs go in --evidence too (collapsed on the card).
-      - Each option's why is what changes for Alex if he picks it, not how it is built.
-      - Every sentence carries a fact or a judgment; cut set-up sentences.
-      - Calls already made go in the hand-back or the phase report, never on a card.
-
-    packet_emit.py (importable)   emit(repo, unit, title, options, body, door, blocks, pid) -> id | None
-      /review's packet writer (scope 10 §4.2): runs `packet.py new` with cwd = the repo under review,
-      prints packet.py's output (`PACKET <id>` and the card), and on ANY failure warns on stderr and returns None — a harness error never
-      stops the caller, which keeps its inline question. `stable_id(*parts)` makes re-emitting idempotent.
 
     ship-handoff.py steward|open --config SHIP.toml --repo NAME --pr N [--worktree DIR] [--launcher CMD]
     ship-handoff.py wait --pane ID --worktree DIR --pr N --scope DIR --unit N.P [--timeout MIN]
@@ -118,9 +98,9 @@ by `test_entrypoint.py`'s compile check.
     driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P [--driver --method squash|merge|rebase]
       stdout: one `[ok]`/`[FAIL]` line per condition, `verdict: ELIGIBLE|REFUSED …`, and who acts next:
       `next: merge|alex|ship|wait|review — <why>` (unclassified = alex); merge adds
-      `MERGED <owner/repo>#N <sha>` + `EVENT … merged`, or `NOT MERGED — <why>`, or
+      `MERGED <owner/repo>#N <sha> · <flags>`, or `NOT MERGED — <why>`, or
       `MERGED-ELSEWHERE <owner/repo>#N <sha>` (merged, but not at the checked head). It raises no card.
-      exit: 0 eligible / merged + event written · 1 refused / not merged · 2 usage · 4 merged, event not written
+      exit: 0 eligible / merged · 1 refused / not merged · 2 usage
       /plan §6.8 step 3 (scope 10 §4.3). Merges only when ALL hold: caller is a driver
       (packet.py's driver_identity, /plan §5.8.2; an unreadable log refuses — `merge` refuses a non-driver before any
       gh call), PR open + not draft, base = `main` for kalpa-docs /
@@ -144,7 +124,7 @@ by `test_entrypoint.py`'s compile check.
       integration_id, by a check run from that app) with EVERY entry of its name SUCCESS or SKIPPED/NEUTRAL —
       head check-runs unreadable is no --admin; unreadable protection is no merge; any other BLOCKED refused).
       `gh pr merge --match-head-commit`, never `--auto`; the merge is read back as MERGED at the checked
-      head before the `merged` event (MERGED at another head is someone else's merge: no event) (repo, PR, base, sha; degraded review / admin / gate marker flagged). What the PR changes is never a condition (/plan §6.9).
+      head (MERGED at another head is someone else's merge); a degraded review, `--admin` or a gate marker is flagged on the `MERGED` line. What the PR changes is never a condition (/plan §6.9).
       Fails closed on every gh/git error, unreadable verdict, or unknown check/merge state. A transport error
       (timeout, reset, EOF, 5xx) is not one yet: reads retry after 2, 5 and 15 s, and the approval, branch update
       and merge repeat only after a read-back shows the lost one did not land.
@@ -190,7 +170,7 @@ by `test_entrypoint.py`'s compile check.
       exit: 0 ok · 1 a move refused (destination exists) or failed to land · 2 usage
     context-gather.sh [repo-dir]          always exit 0; `== section ==` blocks on stdout
     plan-ready.py <plan-file> [--check]     # 0 may run · 1 may not, reason on stdout · 2 usage
-    next-work.py --scope DIR [--outbox DIR]... [--json]     reads records only: plan index, `**Depends on:**` lines, times.jsonl, packets (own outbox + each named)
+    next-work.py --scope DIR [--outbox DIR]... [--json]     reads records only: plan index, `**Depends on:**` lines, times.jsonl, old packets (own outbox + each named; cards: `card.py list`)
       exit: 0 something to take · 1 nothing left without Alex, or only running/stuck work · 2 usage/unreadable · 3 every phase Done
     scope-end.py <scope.md>                 # 0 names its end · 1 REFUSED, reason on stdout · 2 usage/unreadable
     stamp-executed-by.sh <plan-file> [--repo DIR]
@@ -293,6 +273,7 @@ The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent si
             (another terminal's may); a refused one is printed and stays in `list`
       State: ~/.local/state/decision-queue/ (mode 700): outbox/, refused/, unshown/ (words fetched, not yet printed), turns/,
              claims/ (a take-over not yet confirmed), asked/ (the turn an asker saw), lock
+      4 (raise) this machine has no queue: nothing was written, ask in the terminal
       Queue address: $DECISION_QUEUE_URL, else ~/.config/decision-queue/url. With neither (or the one word `none` in
       that file) this machine has no queue, so `herdr-ui.py close` asks for no cards. A queue that is older than the cards has none:
       one line. An address that is wrong or does not answer, or none here after a take-over was granted here: it refuses
@@ -302,6 +283,24 @@ The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent si
       Claude, settings.json  {"type":"command","command":"f=~/Projects/ai-skills/scripts/card-hook.py; [ ! -f $f ] || python3 $f","timeout":10}
       Codex, ~/.codex/hooks.json, then `/hooks` once to trust it
                              {"hooks":[{"type":"command","command":"python3 ~/Projects/ai-skills/scripts/card-hook.py","timeout":10}]}
+
+A card is one JSON object, `schemas/card.schema.json`. The agent writes these; `card.py` fills in the rest:
+
+    scope        <plans repo>/<N>; /0 = work outside any scope. With phase and task where there are any
+    environment  where the choice lands · kind  decision | merge | promotion | alarm · door  one-way | two-way
+    question     <= 100 characters · consequence  <= 160: what happens until he answers
+    options      2 to 5 of {id, label <= 60, consequence <= 140} · recommended  an option's id
+    blocks_phase true = the phase cannot go on without the answer, and the wait counts as his, not as work
+    detail       {story, considered, data, images}: story is required; images are {caption, png}, png a file's path
+    alert        only for production broken, data at risk or a promotion half-way · patient_details  false only if sure
+                 there are none; missing counts as yes · pattern · pr  the pull request of a merge card
+
+It must read faster than the terminal:
+- One decision a card. The question is the question: no repo, branch, commit or phase number in it.
+- Plain words. Task, finding and section numbers, file names and commits go in `detail` only; `card_lint.py` refuses them above it.
+- Each option's consequence is what changes for Alex if he picks it, not how it is built.
+- Calls already made go in the hand-back or the phase report, never on a card.
+- Screens: the old and the new, same page and size, taken on a demo tenant, never one with real patients.
 
 Only Alex closes a one-way card. A two-way merge card also closes when GitHub says that its pull request is merged.
 Answers are read with `card.py read`, never taken from terminal text.
@@ -322,33 +321,6 @@ address). Restart it after an update of these scripts: it keeps the code it star
       again  systemctl --user restart answer-collector
       undo   systemctl --user disable --now answer-collector
       log    journalctl --user -u answer-collector
-
-## UI packets (`--type ui`, plan 10.4 task 4.1)
-
-For an open choice about a screen (/plan §6.9; a changed screen by itself asks nothing): both shots go in the packet. Payload
-(`schemas/packet.schema.json` `$defs/payload_ui`, example `scripts/tests/fixtures/packets/valid/ui-two-way.json`):
-`old` and `new` (`{image, label}`), `route`, `viewport {width,height}`, `callouts` (one string per
-behaviour change), `tenant`. Pass it with `packet.py new --type ui --payload-file F`.
-
-Producing one:
-
-1. **Pick the demo tenant from the environment** — `$DQ_UI_DEMO_TENANT` (the lane's shell / FE dev
-   config). Never hardcode a tenant in a skill, plan or fixture; never use a real-patient tenant.
-   If the variable is unset, stop and ask (a numbered question) — do not guess a tenant.
-2. **Old shot** = deployed `develop`, **new shot** = the lane's FE dev server against the dev
-   gateway, same route, same viewport, same tenant. With gstack `/browse`
-   (`~/.claude/skills/gstack/browse`): `$B goto <url>` then `$B screenshot <file>.png` — PNG only.
-3. **Embed, don't link.** The queue runs on another machine and cannot read lane paths:
-   `"data:image/png;base64," + base64(file)`. Cap: 2,000,000 base64 chars (1.5 MB of PNG) per image,
-   in the schema and again in the queue. Over the cap -> shrink the viewport or crop, never JPEG/SVG
-   (both refused). Scrub the shot of real names/IDs first — no PHI in a packet.
-4. Write callouts for what *behaves* differently, not what looks different.
-
-`DQ_UI_DEMO_TENANT` must be set (declared in `.env.example`). `packet.py new --type ui` refuses when it is
-unset or when the payload's `tenant` differs from it, and refuses any image that is not strict base64 of a
-PNG within the cap. The tenant check is a **declaration** check: the author attests the shots come from the
-demo tenant; nothing ties the pixels to it. The protection against real patient data (WellMed dev and
-staging hold it) is taking the shots on the demo tenant in the first place, and scrubbing them (step 3).
 
 ## harness-scorecard/
 

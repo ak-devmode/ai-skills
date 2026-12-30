@@ -1,6 +1,6 @@
 ---
 name: review
-version: 3.11.1
+version: 3.12.0
 description: |
   Pre-landing code review with codex as the gate: the opposing model family, headless
   and read-only, reviews an explicit revision range against gstack's review checklist,
@@ -181,8 +181,7 @@ this schema's three, so map its output: CRITICAL → `blocking`, INFORMATIONAL �
 `should-fix`, and a finding that is only process (a comment, a stale table, doc wording) →
 `note`. Read §2.1's prompt for the round and the earlier findings, and set `reopens` and
 `reframe` the same way. A fallback's `local-maxima` finding is **advisory**: `record` tags it
-and it is disposed like any other, but it is never a stop and never a packet. 120 such flags
-in 178 fallback reviews would have flooded the queue.
+and it is disposed like any other, but it is never a stop and never a card.
 
 ---
 
@@ -397,8 +396,10 @@ verdict is a `reframe-verdict` record with a one-line reason. What each verdict 
 - **Accepted:** build it. Then record each finding it replaced with `dispose --reframed
   "<what changed>" --commit <sha> --by judge` (§5.1), and review the replacing commit as a
   new lineage.
-- **Accepted, but it overturns a recorded decision** (`overturns`): bring it to the user
-  before anything is built.
+- **Accepted, but it overturns a recorded decision** (`overturns`): it is the user's call. `reframe-record`
+  prints "do not build until answered" in place of "build it", and writes nothing else: ask it as `/plan` §6.9 says,
+  with the finding ids and the lineage in the card's `detail`. `dispose --reframed --by judge` refuses it: it is
+  `--by user`.
 - **Rejected:** keep fixing the findings. The same reframe proposed again after a
   rejection stays rejected (≥ 0.85 similarity within the lineage): `record` says so, `reframe-prepare`
   refuses a re-judge (exit 1), and an accept recorded anyway is not taken.
@@ -407,14 +408,6 @@ verdict is a `reframe-verdict` record with a one-line reason. What each verdict 
 
 The same judge lists findings that re-open a recorded decision (`[DECISION] <id> re-opens
 …`). Handle each as stop 1 (a design decision), not as a fix.
-
-**The one packet from review: an accepted reframe that overturns a recorded decision.**
-`reframe-record` prints "do not build until answered" in place of "build it", then writes one one-way
-`generic` packet (`scripts/packet_emit.py`, outbox in the repo under review; the driver POSTs it; a
-re-run re-sends it) with the finding ids, the lineage, the options and a recommendation, and prints
-the card. While Alex is working with you in this session, add `--inline`: no card, ask here. With
-`DECISION_QUEUE_URL` unset, or when the packet cannot be written (a warning on stderr), ask the
-printed question inline. `dispose --reframed --by judge` refuses it: it is `--by user`.
 
 Whether a reframe is the user's call is decided in one place, `verify_lib.reframe_call`, and every
 consumer (the `[REFRAME]` lines, `reframe-prepare`, `dispose --by judge`, the gate) asks it. It reads

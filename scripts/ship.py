@@ -2016,7 +2016,7 @@ def main(argv=None, gh=None, host=None, ask=None, out=say):
                 return 1
             cfg = eng.cfg = load_config(spec["config"])
             eng.host = host or sl.Host(cfg["deploy"])
-            if spec.get("ladder", cfg["ladder"]) != cfg["ladder"]:  # its last level is production
+            if "ladder" in spec and spec["ladder"] != cfg["ladder"]:  # its last level is production
                 raise Stop(f"the ladder was {' > '.join(spec['ladder'])} when this run was planned and is {' > '.join(cfg['ladder'])} "
                            f"in {cfg['_path']} now — start a new run, or put it back and resume")
             for r, was in sorted((spec.get("slugs") or {}).items()):  # an older record has none, and resumes as it always did

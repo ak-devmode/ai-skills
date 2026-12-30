@@ -470,13 +470,13 @@ class QueueTrouble(World):
             return real(path, body)
         call = self.card_tool().call
 
-        def slow(method, path, body=None, timeout=15):
+        def slow(method, path, body=None, timeout=15, url=None):
             if path.endswith("/wait") and body["waits"] and go.is_set():
                 until(lambda: self.journal(event="prod-confirm"))
                 late.append(1)
                 return 200, {"id": path.split("/")[3], "promotion": SAME, "state": "answered", "waited": True,
                              "answer": {"id": "ev-" + "a" * 16, "option": "not_now", "at": "2027-01-01T00:00:00Z", "from": "inbox"}}
-            return call(method, path, body, timeout)
+            return call(method, path, body, timeout, url)
         self.store.handle = handle
         with self.loaded(call=slow):
             self.assertIsNone(self.asks(lambda: (until(lambda: self.posts("/wait")), go.set(), time.sleep(0.3), self.tty.type("yes\n"))))

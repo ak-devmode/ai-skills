@@ -153,7 +153,7 @@ class FakeStore(Queue):
         return c["id"] if c["scope"].endswith("/0") else self.scope(c["scope"])["turn"]
 
     def wanted(self, c, ask):
-        unread = c["state"] == "answered" and c["content"]["kind"] != "promotion" and not any(r["turn"] == self.turn(c) for r in c["reads"])
+        unread = c["state"] == "answered" and c["content"].get("kind") != "promotion" and not any(r["turn"] == self.turn(c) for r in c["reads"])
         return ("state" not in ask or self.shown(c) in ask["state"].split(",")) and ask.get("scope", c["scope"]) == c["scope"] \
             and ("machine" not in ask or (c["owner"] or "").startswith(ask["machine"] + "/")) and ("unread" not in ask or unread)
 
@@ -205,7 +205,7 @@ class FakeStore(Queue):
             self.waits_at[c["id"]] = self.clock()
 
     def undecided(self, c):
-        return c["content"]["kind"] == "promotion" and c["state"] in (*WAITS, "answered")
+        return c["content"].get("kind") == "promotion" and c["state"] in (*WAITS, "answered")
 
     def waited(self, c):
         at = self.waits_at.get(c["id"])

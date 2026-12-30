@@ -1549,7 +1549,7 @@ class ProdGate(Fixture):
         for name in ("validate", "scope_rows"):
             told = []
             gc.collect()                                              # the run before let go of its lock, as its process would
-            with self.subTest(name), mock.patch.object(ship.prod_yes, "settle", lambda eng: told.append(eng._held is not None)), \
+            with self.subTest(name), mock.patch.object(ship.prod_yes, "settle", lambda eng, es: told.append(eng._held is not None)), \
                     mock.patch.object(ship, name, side_effect=Stop("GitHub is away")):
                 self.assertEqual(self.ship("resume", rid), 1)
                 self.assertEqual(told, [True])

@@ -1,0 +1,501 @@
+"""Tests for scripts/prod_yes.py and ship.py's production question (scope 13.3, Task 3.8).
+
+Approach: the real prod_gate of an Engine whose GitHub answers are given (`self.now` is the list's hash as GitHub shows it now),
+on test_card.py's throwaway machine and store (the fake one, or the queue itself with CARD_STORE_QUEUE), and on a real terminal
+device: a pty whose far end the test types on. EndToEnd runs whole promotions over test_ship.py's repos.
+"""
+import os
+import select
+import subprocess
+import threading
+import time
+import unittest
+from unittest import mock
+
+import test_card
+import test_ship
+from real_store import QUEUE
+from test_card import AT, DRIVER, LANE, CardBase
+
+ship, sl = test_ship.ship, test_ship.sl
+py = ship.prod_yes
+INTENT = {"scopes": ["9-thing"], "prs": {"app": [12, 7], "web": [3]}, "migrations": ["app:migrations/1.sql"], "after": []}
+SAME = sl.intent_hash(INTENT)
+OTHER = sl.intent_hash({**INTENT, "scopes": ["9-other"]})
+
+
+class Terminal:
+    """A terminal the test types on: `name` is the device the code opens."""
+
+    def __init__(self):
+        self.far, self.near = os.openpty()
+        self.name, self.seen, self.end = os.ttyname(self.near), "", False
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        while not self.end:
+            if select.select([self.far], [], [], 0.05)[0]:
+                try:
+                    self.seen += os.read(self.far, 4096).decode()
+                except OSError:
+                    return
+
+    def type(self, text):
+        os.write(self.far, text.encode())
+
+    def close(self):
+        self.end = True
+        time.sleep(0.06)
+        os.close(self.near)
+        os.close(self.far)
+
+
+def until(what, seconds=15):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        got = what()
+        if got:
+            return got
+        time.sleep(0.02)
+    raise AssertionError("it did not happen in time")
+
+
+class World(CardBase):
+    """CardBase plus a terminal and runs that ask."""
+
+    def setUp(self):
+        super().setUp()
+        self.tty = Terminal()
+        self.addCleanup(self.tty.close)
+        self.now, self.out, self.n = SAME, [], 0
+        docs = self.tmp + "/Projects/acme/docs"
+        subprocess.run(["git", "init", "-q", docs], check=True)
+        self.docs = docs
+        rows = [("9-thing", "", {"repo": r, "pr": n, "title": f"feature: number {n} \x1b[31m"}) for r, p in INTENT["prs"].items() for n in p]
+        for patch in (mock.patch.object(py, "TTY", self.tty.name), mock.patch.object(py, "EVERY", 0.1), mock.patch.object(py, "LAST", 1),
+                      mock.patch.object(ship, "make_intent_hash", self.look), mock.patch.object(ship, "scope_rows", lambda *a: rows)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def look(self, *a):
+        if isinstance(self.now, Exception):
+            raise self.now
+        return self.now
+
+    def engine(self, run="r1", intent=INTENT, ask=None):
+        cfg = {"ladder": ["develop", "main"], "envs": {}, "repos": {}, "after": {}, "_docs": self.docs}
+        eng = ship.Engine(cfg, {"run": run, "scopes": intent["scopes"], "to": "main", "hash": sl.intent_hash(intent)}, None, None, ask=ask, out=self.out.append)
+        eng.plan = {"intent": intent}
+        return eng
+
+    def journal(self, run="r1", event=None):
+        return [e for e in py.events(f"{self.tmp}/ship/runs/{run}/journal.jsonl") if event in (None, e.get("event"))]
+
+    def asks(self, act=None, at=DRIVER, **run):
+        """prod_gate, with `act` done by Alex once it asks. None when the yes counted, else why the run stopped."""
+        wrong = []
+
+        def alex():
+            try:
+                until(lambda: "Type yes: " in self.tty.seen)
+                act()
+            except BaseException as exc:
+                wrong.append(exc)
+                self.tty.type("the test failed\n")
+        self.tty.seen = ""
+        self.env["SHIP_HOME"] = self.tmp + "/ship"
+        with self.as_(at):
+            eng = self.engine(**run)
+            t = threading.Thread(target=alex if act else str, daemon=True)
+            t.start()
+            try:
+                eng.prod_gate(eng.spec["hash"])
+                said = None
+            except ship.Stop as exc:
+                said = str(exc)
+            t.join(20)
+        if wrong:
+            raise wrong[0]
+        return said
+
+    def shown(self):
+        """The newest card, once it can be pressed."""
+        return until(lambda: next((c for c, v in reversed(list(self.store.cards.items())) if self.waits(c)), None))
+
+    def waits(self, cid):
+        with self.as_(DRIVER):
+            return test_card.CARD.call("GET", f"/api/cards/{cid}")[1].get("waited")
+
+    def pressing(self, option, **more):
+        return lambda: self.store.press(self.shown(), option, **more)
+
+    def typing(self, text, when=lambda: None):
+        return lambda: (when(), self.tty.type(text))
+
+    def only(self):
+        (cid, card), = self.store.cards.items()
+        return cid, card
+
+
+class OneYes(World):
+    """The hand-back's path audit, as far as ship.py takes part."""
+
+    def test_a_press_starts_exactly_what_the_card_shows(self):
+        self.assertIsNone(self.asks(self.pressing("promote")))
+        cid, card = self.only()
+        self.assertEqual((card["state"], card["decision"]), ("decided", py.APPROVED))
+        self.assertEqual((card["content"]["promotion"], card["content"]["asked_by"], card["scope"]), (SAME, AT[DRIVER], "docs/9"))
+        self.assertEqual(card["content"]["release"], {"scopes": ["9-thing"], "repos": [{"repo": "app", "prs": [7, 12]}, {"repo": "web", "prs": [3]}],
+                                                      "migrations": ["app:migrations/1.sql"], "after": []})
+        yes, = self.journal(event="prod-confirm")
+        self.assertEqual((yes["hash"], yes["card"], yes["pressed"], yes["from"]), (SAME, cid, card["answer"]["id"], "inbox"))
+        self.assertEqual(self.posts("/decide")[-1]["proof"], {"promotion": SAME, "pressed": yes["pressed"]})
+        self.assertNotIn(False, [b["waits"] for b in self.posts("/wait")])
+        self.assertIn("Pressed on the card: Promote", self.tty.seen)
+        self.assertEqual(self.posts("/cards")[0]["detail"]["story"].split("\n")[0], "app #7 feature: number 7 [31m")
+        self.assertEqual((self.out, self.box()), ([], []))
+
+    def test_a_resume_asks_nobody_again(self):
+        self.asks(self.pressing("promote"))
+        n = len(self.store.calls)
+        self.assertIsNone(self.asks())
+        self.assertEqual((len(self.store.calls), len(self.store.cards)), (n, 1))
+
+    def test_typed_first(self):
+        self.assertIsNone(self.asks(self.typing("yes\n", self.shown)))
+        cid, card = self.only()
+        self.assertEqual((card["state"], card["decision"], card["answer"]), ("decided", py.APPROVED, None))
+        self.assertEqual([p.rsplit("/", 1)[1] for m, p, b in self.store.calls if b and (p.endswith("/decide") or b.get("waits") is False)], ["wait", "decide"])
+        self.assertIn("typed_at", self.journal(event="prod-confirm")[0])
+
+    def test_not_now(self):
+        for act in (self.pressing("not_now"), self.typing("no\n", self.shown), self.typing("\n", self.shown)):
+            with self.subTest(act):
+                self.assertEqual(self.asks(act), "prod merge declined")
+                card = list(self.store.cards.values())[-1]
+                self.assertEqual((card["state"], card["decision"]), ("decided", py.NOT_NOW))
+        self.assertEqual(self.journal(event="prod-confirm"), [])
+
+    def test_a_press_and_a_typed_line_at_once(self):
+        """The press got in just before the run said it stops: the press counts, whatever was typed."""
+        for option, line, said in (("promote", "no\n", None), ("not_now", "yes\n", "prod merge declined")):
+            with self.subTest(option), mock.patch.object(py, "EVERY", 60):      # the run has not seen the press when he types
+                run = option
+                self.assertEqual(self.asks(lambda: (self.pressing(option)(), self.tty.type(line)), run=run), said)
+                card = list(self.store.cards.values())[-1]
+                self.assertEqual(card["state"], "decided")
+                self.assertIn("pressed", self.posts("/decide")[-1]["proof"])
+
+    def test_a_press_after_the_typed_line_is_refused(self):
+        from fake_store import No
+        late = []
+        real = py.Ask.stop
+
+        def stop(card):
+            got = real(card)
+            try:
+                self.store.press(card.id, "promote")
+            except No as exc:
+                late.append(exc.args)
+            return got
+        with mock.patch.object(py.Ask, "stop", stop):
+            self.assertEqual(self.asks(self.typing("no\n", self.shown)), "prod merge declined")
+        self.assertIn("not_waiting", str(late))
+
+    def test_a_press_for_another_list_is_none(self):
+        from fake_store import No
+
+        def act():
+            with self.assertRaises(No):
+                self.store.press(self.shown(), "promote", promotion=OTHER)
+            time.sleep(0.4)
+            self.tty.type("no\n")
+        self.assertEqual(self.asks(act), "prod merge declined")
+
+    def test_the_list_changes_after_the_yes(self):
+        for change, why in ((OTHER, "this run cannot resume"), (ship.Stop("GitHub is away"), "GitHub is away")):
+            for n, act in enumerate((self.pressing("promote"), self.typing("yes\n", self.shown))):
+                with self.subTest(why, n=n):
+                    self.now = SAME
+                    self.assertIn(why, self.asks(lambda: (setattr(self, "now", change), act()), run=f"r{n}"))
+                    card = list(self.store.cards.values())[-1]
+                    self.assertEqual((card["state"], card["decision"]), ("decided", py.CHANGED))
+                    self.assertEqual(self.journal(f"r{n}", "prod-confirm"), [])
+
+    def test_an_agent_and_a_ruling_give_no_yes(self):
+        def act():
+            cid = self.shown()
+            for args in (("decide", cid, "Done"), ("decide", cid, "Done", "--words", "yes"), ("said", cid, "yes"), ("read", cid), ("expire", cid, "x")):
+                self.card(*args, rc=1)
+            time.sleep(0.3)
+            self.tty.type("no\n")
+        self.owned()
+        self.assertEqual(self.asks(act), "prod merge declined")
+
+    def test_no_terminal_no_card(self):
+        with mock.patch.object(py, "TTY", self.tmp + "/none/tty"), self.as_(DRIVER):
+            with self.assertRaisesRegex(ship.Stop, "needs Alex's yes on the engine's TTY"):
+                self.engine().prod_gate(SAME)
+        self.assertEqual(self.store.calls, [])
+
+
+class Replaced(World):
+    """A later question of the same run, terminal or scope."""
+
+    def crash(self, act=lambda: None, **run):
+        """A run that dies while it asks, after `act`: nothing of it says goodbye."""
+        with mock.patch.object(py.Ask, "stop", lambda card: card.over.set()), self.assertRaises(KeyboardInterrupt):
+            def listen(card, inp, out):
+                act()
+                raise KeyboardInterrupt
+            with mock.patch.object(py.Ask, "listen", listen):
+                self.asks(**run)
+        return list(self.store.cards)[-1]
+
+    def test_a_crash_without_a_press(self):
+        old = self.crash(self.shown)
+        self.assertIsNone(self.asks(lambda: (until(lambda: self.stands(old) == "expired"), self.pressing("promote")())))
+        self.assertEqual(sorted(c["state"] for c in self.store.cards.values()), ["decided", "expired"])
+
+    @unittest.skipIf(QUEUE, "the real store forgets a run only after 30 seconds")
+    def test_a_resume_in_another_terminal(self):
+        """Its card can be pressed at once; the old one goes when its run counts as gone."""
+        old = self.crash(self.shown)
+
+        def act():
+            until(lambda: len(self.store.cards) == 2 and self.posts("/expire"))
+            self.assertEqual(self.stands(old), "open")
+            self.store.forget()
+            until(lambda: self.stands(old) == "expired")
+            self.pressing("promote")()
+        self.assertIsNone(self.asks(act, at=LANE))
+        self.assertEqual(self.posts("/expire")[-1]["by"], AT[LANE])
+
+    def test_a_crash_after_the_press_asks_again(self):
+        with mock.patch.object(py, "EVERY", 60):
+            old = self.crash(self.pressing("promote"))
+        self.assertEqual(self.stands(old), "answered")
+        self.assertEqual(self.asks(lambda: (until(lambda: self.stands(old) == "expired"), self.tty.type("no\n"))), "prod merge declined")
+
+    def test_a_crash_between_the_yes_and_the_card(self):
+        with mock.patch.object(py.Ask, "close", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.asks(self.pressing("promote"))
+        cid, card = self.only()
+        self.assertEqual(card["state"], "answered")
+        self.assertIsNone(self.asks(at=LANE))                         # resumed elsewhere: the yes is kept, the card says so
+        self.assertEqual((self.stands(cid), len(self.store.cards)), ("decided", 1))
+        n = len(self.store.calls)
+        self.asks()
+        self.assertEqual(len(self.store.calls), n)
+
+    def test_another_run_finds_a_yes_that_was_taken(self):
+        with mock.patch.object(py.Ask, "close", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.asks(self.pressing("promote"))
+        old = self.only()[0]
+        self.asks(lambda: (until(lambda: self.stands(old) == "decided"), self.tty.type("no\n")), run="r2")
+        self.assertEqual(self.store.cards[old]["decision"], py.APPROVED)
+
+    def test_another_list_replaces_the_card(self):
+        old = self.crash(self.shown)
+        other = {**INTENT, "migrations": []}
+        self.now = sl.intent_hash(other)
+        self.asks(lambda: (until(lambda: self.stands(old) == "expired"), self.pressing("promote")()), run="r2", intent=other)
+        self.assertEqual(self.journal("r2", "prod-confirm")[0]["hash"], self.now)
+
+    def test_cards_of_others_stay(self):
+        self.owned()
+        theirs, plain = self.promotion(at=LANE), self.raised()
+        self.asks(lambda: (self.shown(), time.sleep(0.4), self.tty.type("no\n")))
+        self.assertEqual((self.stands(theirs), self.stands(plain)), ("open", "open"))
+
+
+class Stopped(World):
+    def test_ctrl_c_and_a_closed_pane_end_the_presses(self):
+        for exc in (KeyboardInterrupt, SystemExit):
+            with self.subTest(exc), self.assertRaises(exc):
+                real = py.Ask.listen
+
+                def listen(card, inp, out):
+                    self.shown()
+                    raise exc
+                with mock.patch.object(py.Ask, "listen", listen):
+                    self.asks()
+            self.assertIs(self.posts("/wait")[-1]["waits"], False)
+            self.assertFalse(self.waits(list(self.store.cards)[-1]))
+            self.assertEqual(self.journal(event="prod-confirm"), [])
+
+    def test_the_terminal_goes_away(self):
+        def listen(card, inp, out):
+            self.shown()
+            raise OSError("gone")
+        with mock.patch.object(py.Ask, "listen", listen):
+            self.assertIn("needs Alex's yes", self.asks())
+        self.assertIs(self.posts("/wait")[-1]["waits"], False)
+
+
+class QueueTrouble(World):
+    """No yes from it, one line, and the typed yes counts."""
+
+    def types(self, act=lambda: None, line="yes\n", needle="so type here"):
+        def do():
+            act()
+            until(lambda: needle in self.tty.seen)
+            time.sleep(0.4)
+            self.assertEqual(self.tty.seen.count(needle), 1, self.tty.seen)
+            self.tty.type(line)
+        return self.asks(do)
+
+    def test_down_from_the_start(self):
+        self.store.down = True
+        self.assertIsNone(self.types())
+        self.assertEqual(self.store.cards, {})
+        self.assertEqual(self.box(), [])
+
+    def test_down_then_back(self):
+        self.store.down = True
+
+        def act():
+            until(lambda: "so type here" in self.tty.seen)
+            self.store.down = False
+            self.pressing("promote")()
+        self.assertIsNone(self.asks(act))
+        self.assertEqual(self.only()[1]["state"], "decided")
+
+    def test_down_while_it_waits(self):
+        self.assertIsNone(self.types(lambda: (self.shown(), setattr(self.store, "down", True))))
+        self.assertEqual(len(self.box()), 1)                          # what became of the card goes out later
+        self.store.down = False
+        self.card("send")
+        self.assertEqual(self.only()[1]["state"], "decided")
+
+    def test_the_first_reply_is_lost(self):
+        self.store.lose = 1
+        self.assertIsNone(self.asks(self.pressing("promote")))
+        self.assertEqual(len(self.store.cards), 1)
+
+    def test_replies_that_are_no_press(self):
+        good = {"id": "ev-" + "a" * 16, "words": "Promote to production", "option": "promote", "at": "2027-01-01T00:00:00Z", "from": "inbox"}
+        whole = lambda cid, **more: {"id": cid, "promotion": SAME, "state": "answered", "waited": True, "answer": good, **more}
+        bad = [lambda c: (200, whole("cd-" + "0" * 16)), lambda c: (200, whole(c, promotion=OTHER)), lambda c: (200, whole(c, state="open", waited=0)),
+               lambda c: (500, whole(c)), lambda c: (200, {}), lambda c: (200, whole(c, state="decided")), lambda c: (201, whole(c))]
+        bad += [lambda c, k=k, v=v: (200, whole(c, answer={**good, k: v})) for k, v in
+                (("option", "yes"), ("option", None), ("option", "promote\n"), ("from", "terminal"), ("from", "ruling"), ("id", "ru-1"), ("at", "now"), ("at", 5))]
+        bad += [lambda c: (200, whole(c, answer=None)), lambda c: (200, whole(c, answer="promote")), lambda c: (200, whole(c, answer=[]))]
+        for n, reply in enumerate(bad):
+            with self.subTest(n):
+                self.assertIsNone(py.press(reply("cd-1"), "cd-1", SAME))
+        self.assertTrue(py.press((200, whole("cd-1")), "cd-1", SAME))
+        real = self.store.handle
+        for n in (0, 4, 8):                                           # and through the whole prompt
+            self.store.handle = lambda path, body: bad[n](path.split("/")[3]) if path.endswith("/wait") else real(path, body)
+            with self.subTest(whole=n):
+                self.assertEqual(self.types(line="no\n"), "prod merge declined")
+
+    def test_a_slow_queue(self):
+        real = self.store.handle
+        self.store.handle = lambda path, body: (time.sleep(3), real(path, body))[1]
+        with mock.patch.object(py, "LAST", 0.5):
+            at = []
+            self.assertIsNone(self.asks(lambda: (time.sleep(0.3), at.append(time.monotonic()), self.tty.type("yes\n"))))
+            self.assertLess(time.monotonic() - at[0], 4)
+
+    def test_a_card_that_cannot_be_raised(self):
+        for wrong in ({**INTENT, "scopes": ["9-thing", "9-thing"]}, {**INTENT, "migrations": ["app:\u202e.sql"]}):
+            self.now = sl.intent_hash(wrong)
+            self.tty.seen = ""
+            with self.subTest(wrong):
+                self.assertIsNone(self.asks(lambda: (until(lambda: "No card" in self.tty.seen), self.tty.type("yes\n")), run=self.now[:8], intent=wrong))
+        self.assertEqual(self.store.cards, {})
+
+    def test_outside_herdr(self):
+        self.env["HERDR_PANE_ID"] = ""
+        with mock.patch.object(test_card, "DRIVER", ""):
+            self.assertIsNone(self.asks(lambda: (until(lambda: "No card" in self.tty.seen), self.tty.type("yes\n")), at=""))
+        self.assertEqual(self.store.calls, [])
+
+
+class WithoutAQueue(World):
+    def test_the_same_bytes_as_ever(self):
+        """No address: tty_ask itself, on the same prompt, and nothing of the card in the journal."""
+        self.env["DECISION_QUEUE_URL"] = ""
+        asked = []
+        with mock.patch.object(ship, "tty_ask", lambda prompt: asked.append(prompt) or "yes\n"):
+            with self.as_(DRIVER):
+                os.environ["SHIP_HOME"] = self.tmp + "/ship"
+                self.engine().prod_gate(SAME)
+        self.assertEqual(asked, [f"PROD main: scopes 9-thing; PRs app [7, 12], web [3]; migrations ['app:migrations/1.sql']; intent {SAME[:12]}. Type yes: "])
+        self.assertEqual([sorted(e) for e in self.journal()], [["event", "hash", "t"]])
+        self.assertEqual((self.store.calls, self.out), ([], []))
+
+    def test_an_address_that_cannot_be_read(self):
+        self.env["DECISION_QUEUE_URL"] = ""
+        os.makedirs(self.tmp + "/.config/decision-queue/url")
+        with mock.patch.object(ship, "tty_ask", lambda prompt: "yes\n"), self.as_(DRIVER):
+            os.environ["SHIP_HOME"] = self.tmp + "/ship"
+            self.engine().prod_gate(SAME)
+        self.assertEqual(len(self.out), 1)
+
+
+class EndToEnd(test_ship.Fixture):
+    """Whole promotions over real repos (test_ship.py's), with the prompt on a pty and the fake store."""
+
+    def setUp(self):
+        super().setUp()
+        from fake_store import FakeStore
+        self.repo("svc")
+        self.config({"svc": ""})
+        self.feature("svc", 1, [("b.txt", "", "pr1\n")])
+        self.p = self.scope("1-first", [("svc", 1)])
+        self.store = FakeStore()
+        self.tty = Terminal()
+        for end in (self.store.stop, self.tty.close):
+            self.addCleanup(end)
+        os.makedirs(self.t + "/home")
+        os.symlink(self.t, self.t + "/home/Projects")
+        for patch in (mock.patch.object(py, "TTY", self.tty.name), mock.patch.object(py, "EVERY", 0.1),
+                      mock.patch.dict(os.environ, DECISION_QUEUE_URL=self.store.url, HOME=self.t + "/home", HERDR_PANE_ID=DRIVER)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        real = py.load_card
+
+        def load_card():
+            card = real()
+            card.address = lambda: AT[DRIVER]
+            return card
+        patch = mock.patch.object(py, "load_card", load_card)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def promote(self, to, option=None):
+        def alex():
+            try:
+                cid = until(lambda: next(iter(self.store.runs.values()), (None,))[0], 60)
+            except AssertionError:
+                self.tty.type("the test failed\n")
+                raise
+            self.merged_before = list(self.gh.merges)
+            self.store.press(cid, option)
+        t = threading.Thread(target=alex if option else str, daemon=True)
+        t.start()
+        rc = ship.main(["run", "--config", self.cfg, "--to", to, "1-first"], gh=self.gh, host=test_ship.FakeHost(self.gh), out=self.out.append)
+        t.join(5)
+        return rc
+
+    def test_a_press_promotes(self):
+        self.assertEqual(self.promote("main", "promote"), 0, self.out)
+        self.assertEqual(self.merged_before, [])
+        self.assertIn("main", [b for _, b, _ in self.gh.merges])
+        self.assertEqual([c["state"] for c in self.store.cards.values()], ["decided"])
+
+    def test_not_now_merges_nothing(self):
+        self.assertEqual(self.promote("main", "not_now"), 1)
+        self.assertEqual(self.gh.merges, [])
+        self.assertIn("STOP: prod merge declined", self.out)
+
+    def test_staging_raises_no_card(self):
+        self.assertEqual(self.promote("staging"), 0, self.out)
+        self.assertEqual((self.store.calls, self.tty.seen), ([], ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

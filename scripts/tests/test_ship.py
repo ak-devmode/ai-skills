@@ -1614,6 +1614,9 @@ class ProdGate(Fixture):
         a = sl.intent_hash({"scopes": ["s1"], "prs": {"svc": [2, 1]}, "migrations": []})
         b = sl.intent_hash({"scopes": ["s1"], "prs": {"svc": [1, 2]}, "migrations": []})
         c = sl.intent_hash({"scopes": ["s1"], "prs": {"svc": [1, 2]}, "migrations": ["svc:migrations/1.sql"]})
+        none, script = (sl.intent_hash({"scopes": ["s1"], "prs": {"svc": [1, 2]}, "migrations": [], "after": x}) for x in ([], ["a.sh"]))
+        self.assertEqual(a, none)
+        self.assertNotEqual(a, script)
         self.assertEqual(a, b)
         self.assertNotEqual(b, c)
 

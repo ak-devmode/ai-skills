@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.8.0
+version: 0.9.0
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -42,7 +42,10 @@ moved, re-waits the required checks and merges without `--admin`. Only an owner 
 
 Prod is gated in the engine, not here: a `--to main` run asks for `yes` on its own TTY ONCE,
 straight after it prints the plan and before any other read, bound to the plan's intent hash
-(scopes, PRs, repos, migrations), and re-checks that hash before every main merge. The `yes` is
+(scopes, PRs, repos, migrations, the after script), and re-checks that hash before every main merge.
+Where a decision queue is set up, the same question is also a card: Alex presses there or types here,
+and the first counts. The run still needs its terminal, and only the run takes a press: never read,
+decide or type for him. The `yes` is
 kept in the run's journal, so a resume of the same intent never asks again; a changed intent
 does (Alex, 2026-12-29). Never write a `prod-confirm` journal line yourself. Everything after the `yes` — staging, main, the deploy proofs,
 the `[after.main]` script — runs unattended (Alex, 2026-12-25: a run that waits for him halfway
@@ -193,8 +196,8 @@ does staging, main and the after script with nobody present —
 python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --to main <scope>...
 ```
 
-— never through `herdr-ui.py start` or `send`, `send-keys` or this skill's Bash tool. Its TTY intent-hash
-`yes` is the prod gate. Reading that pane to relay events (§3.4) is fine; writing to it is not.
+— never through `herdr-ui.py start` or `send`, `send-keys` or this skill's Bash tool. The `yes` it takes,
+typed or pressed on its card, is the prod gate. Reading that pane to relay events (§3.4) is fine; writing to it is not.
 Watch it with the `wait` line below and report its `DONE` or `STOP`. A staging-only run:
 
 ```
@@ -261,7 +264,7 @@ Quote the STOP line, name the cause in one sentence, and give the one fix. The u
 | `#N does not pick cleanly onto <level> (<files>)` | Add the scope it names, or resolve by hand: Alex runs the `git cherry-pick -x` it prints on a branch off that level and merges it by PR with the `cherry picked from` line kept; then resume, or run it again if the plan itself stopped (no run id). Never pick the PR's own commits instead |
 | `main is done, but its after script … exited N` | Main is live; read the footprint-deploy run it names, fix that, then resume |
 | `needs Alex's yes on the engine's TTY` | Hand Alex the `--to main` line to run himself in a pane (§3.3) |
-| `prod merge declined` | Alex said no; nothing more to do unless Alex re-runs |
+| `prod merge declined` | Alex said no, typed or with "Not now" on the card; nothing more to do unless Alex re-runs |
 | `… still pending after N min` | Check what is pending (CI, CD, mergeability, host); resume once it moves |
 | `deploy not proven within N min` | The host never showed the merge serving; check CD and the host, then resume |
 | `lock state unreadable` / `rulesets unreadable` / `required checks not fully readable` | gh access or an unmodelled ruleset; fix access or the ruleset model — never pass a guess |

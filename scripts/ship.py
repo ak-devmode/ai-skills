@@ -60,6 +60,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import landed_lib as ll  # noqa: E402
+import prod_yes  # noqa: E402
 import rules_lib  # noqa: E402
 import ship_lib as sl  # noqa: E402
 from ship_lib import Stop  # noqa: E402
@@ -73,7 +74,7 @@ class IntentChanged(Stop):
     what already landed. Engine.next_step prints that command."""
 
     def __init__(self, since, effect=""):
-        super().__init__(f"intent (scopes, PRs, repos, migrations) changed since the {since}{effect}; "
+        super().__init__(f"intent (scopes, PRs, repos, migrations, after script) changed since the {since}{effect}; "
                          "this run cannot resume, start a new one")
 
 
@@ -213,11 +214,13 @@ def scope_rows(cfg, gh, scopes):
     return out
 
 
-def intent_of(plan_rows, migrations):
-    prs = {}
+def intent_of(cfg, spec, plan_rows, migrations):
+    """What Alex's yes is for. `after` is production's script as ship.toml writes it, so the same on every machine."""
+    prs, top = {}, cfg["ladder"][-1]
     for scope, _, row in plan_rows:
         prs.setdefault(row["repo"], []).append(row["pr"])
-    return {"scopes": sorted({s for s, _, _ in plan_rows}), "prs": prs, "migrations": migrations}
+    script = (cfg["after"].get(top) or {}).get("script") if spec["to"] == top else None
+    return {"scopes": sorted({s for s, _, _ in plan_rows}), "prs": prs, "migrations": migrations, "after": [script] if script else []}
 
 
 # ---------------------------------------------------------------- engine
@@ -816,12 +819,14 @@ class Engine:
             e = json.loads(ln)
             if e.get("event") == "prod-confirm" and e.get("hash") == cur:
                 self._prod_yes = cur  # the merge's own re-check (intent_still) reads it
+                prod_yes.settle(self)
                 return True
         return False
 
     def prod_gate(self, cur=None):
-        """D42: Alex's `yes` on the TTY for exactly the plan's intent, asked once per run. `cur` is
-        the hash the CLI just planned (the up-front ask); otherwise it is re-observed here."""
+        """D42: Alex's `yes` for exactly the plan's intent, asked once per run: typed on the TTY or, where a decision queue
+        is set up, pressed on its card (prod_yes.py), whichever is first. `cur` is the hash the CLI just planned (the
+        up-front ask); otherwise it is re-observed here."""
         cur = cur or make_intent_hash(self.cfg, self.gh, self.spec["scopes"], self.git, self.spec)
         if cur != self.spec["hash"]:
             raise IntentChanged("plan", " — prod merge refused")
@@ -830,15 +835,29 @@ class Engine:
         summary = ", ".join(f"{r} {sorted(p)}" for r, p in sorted(self.plan["intent"]["prs"].items()))
         then = (self.cfg["after"].get(self.cfg["ladder"][-1]) or {}).get("script")
         summary += f"; then runs {then}" if then else ""
-        ans = self.ask(f"PROD {self.cfg['ladder'][-1]}: scopes {', '.join(self.spec['scopes'])}; PRs {summary}; "
+        card = prod_yes.start(self, cur) if self.ask is tty_ask else None
+        ans = (card or self).ask(f"PROD {self.cfg['ladder'][-1]}: scopes {', '.join(self.spec['scopes'])}; PRs {summary}; "
                        f"migrations {self.plan['intent']['migrations'] or 'none'}; intent {cur[:12]}. Type yes: ")
         if ans is None:
             raise Stop("prod merge needs Alex's yes on the engine's TTY — run it in a herdr pane, not headless")
         if ans.strip() != "yes":
+            if card:
+                card.close(prod_yes.NOT_NOW)
             raise Stop("prod merge declined")
-        self.intent_still(cur)  # the block can change while the prompt waits on the TTY
+        try:
+            self.intent_still(cur)  # the block can change while the prompt waits
+        except Exception:
+            if card:
+                card.close(prod_yes.CHANGED)
+            raise
         self._prod_yes = cur
-        self.journal(event="prod-confirm", hash=cur)
+        self.journal(event="prod-confirm", hash=cur, **(card.confirm() if card else {}))
+        if card:
+            card.close(prod_yes.APPROVED)
+
+    def titles(self):
+        """{(repo, pr): title}, for the production card."""
+        return {(row["repo"], row["pr"]): row.get("title") or "" for _, _, row in scope_rows(self.cfg, self.gh, self.spec["scopes"])}
 
     def after(self, lv):
         """`[after.<lv>] script`: what follows a proven level outside the ladder (Kalpa: the Padma
@@ -1475,8 +1494,8 @@ def go_requires(text, prefix):
 
 def make_intent_hash(cfg, gh, scopes, gitf, spec):
     rows = scope_rows(cfg, gh, scopes)
-    return sl.intent_hash(intent_of(rows, [m for m in spec.get("migrations", [])
-                                           if m.split(":")[0] in {r["repo"] for _, _, r in rows}]))
+    return sl.intent_hash(intent_of(cfg, spec, rows, [m for m in spec.get("migrations", [])
+                                                      if m.split(":")[0] in {r["repo"] for _, _, r in rows}]))
 
 
 def make_plan(cfg, gh, spec, rows, gitf, out=None):
@@ -1509,7 +1528,7 @@ def make_plan(cfg, gh, spec, rows, gitf, out=None):
                     migrations.add(f"{r}:{f}")
         units.get(r, []).sort(key=lambda u: -pos[u["merge"]])
     check_tiers(cfg, repos, gitf)
-    intent = intent_of(rows, sorted(migrations))
+    intent = intent_of(cfg, spec, rows, sorted(migrations))
     plan = {"units": units, "pending": pending, "intent": intent, "hash": sl.intent_hash(intent), "repos": repos}
     levels = cfg["ladder"][1:cfg["ladder"].index(spec["to"]) + 1]
     for lv in levels:

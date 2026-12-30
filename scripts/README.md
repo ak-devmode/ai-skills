@@ -22,6 +22,7 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `card_lint.py` | raising a decision card Alex could not read cold: unexplained acronym, internal label, no consequence; also checks `schemas/card.schema.json` | `card.py raise` (scope 13.2) |
 | `card.py` | a decision put to Alex in prose or lost in a terminal: raise, read, decide, close; take a scope over, end a phase; writes wait on this machine while the queue is down | agents (scope 13.2); not yet named by the skills |
 | `answer-collector.py` | an agent finding out by itself that Alex answered: a login item that types `card <id> was answered` at its input line | `login/`, below |
+| `prod_yes.py` | a production run waiting at a terminal Alex is not at — its question is also a card he can press; press or typed line, the first counts, for exactly that list | `ship.py` (scope 13.3); without a queue address nothing changes |
 | `card-hook.py` | an agent forgetting its open cards, a scope it lost or a refused write (SessionStart, UserPromptSubmit, Stop; Claude and Codex) | nothing until it is set up: the lines are in "Decision cards", below |
 | `card_wait.py` | telling the phase's clock how long a card held it up; saves the waits the queue shows as over, never holds up a card | `card.py` (scope 13.2) |
 | `phase-clock.py` | an agent guessing how long a phase takes, or remembering to time it — started by `stamp-executed-by.sh`, stopped by `plans-index.py status` at Done | /scope (`estimate`), /plan §3.1, §6.9, §11.4 (scope 13.0) |
@@ -413,6 +414,11 @@ commit and files, only when that pick conflicts, would restore an edit the highe
 `proof = "workflow"` on a repo is the opt-in for one with no deploy host: `deploy ok` then means the CD run for the merge
 commit succeeded, and no host is read (the journal's `proof` event says so). It is refused beside any host-proof key or
 `migrates`, and per level; without it a missing host still STOPs.
+
+A run to the last level asks for one yes, for exactly the planned list (scopes, PRs, migrations, the after script). With a
+queue address set (`DECISION_QUEUE_URL` or `~/.config/decision-queue/url`) `prod_yes.py` also raises the question as a card:
+a press or a typed line, whichever the store saw first. The press counts only in the reply to this run's own wait. A queue
+that is down, slow or wrong costs one line, never the typed yes; without a terminal there is no card and the run STOPs.
 
 Exit: 0 done · 1 STOP (or drift under `init --check`) · 2 usage. Runs journal to `$SHIP_HOME/runs/<run>/` (default
 `~/.cache/ship`).

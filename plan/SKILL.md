@@ -227,7 +227,8 @@ Everything except a Resume Context block is append-only.
 
 ## 5. Phase 0: Pre-flight (Runs Once Per Plan)
 
-Before executing any tasks, run Phase 0. If it already appears in PROGRESS.md as ✅ DONE, skip it entirely.
+Before executing any tasks, run Phase 0. If it already appears in PROGRESS.md as ✅ DONE, skip it, except
+§5.8.2: every new session that drives a scope inside Herdr registers and takes it over before it goes on.
 
 5.1 Verify all file paths referenced in the plan's **Input** fields actually exist. List any that don't.
 
@@ -642,8 +643,8 @@ explicitly: on a direct-to-main repo a branch diff is empty by construction.
    --status "✅ Done ({date}) — …"`. A driver that took the scope over (§5.8.2) runs it with `--dry-run` first. If the
    gate lets it through: `card.py phase-end <plans repo>/<N> {N}.{P} <next>`, then the command itself. `phase-end`
    closes or carries over the phase's cards and saves their waiting time, which Done would cut off; deal with an answer
-   it names. `<next>` is the phase §6.10 offers next, else any phase of the scope that is not Done; `none` only when all
-   others are. If it exits 1 the phase is not Done yet: go on elsewhere and run it again.
+   it names. `<next>` is the phase §6.10 offers next, else any that can still run (not Done, cancelled, dropped or
+   superseded); `none` when there is none. If it exits 1 the phase is not Done yet: go on elsewhere and run it again.
    - The mode comes from the index's `**Gate mode:**` line, else `GATE_MODE`
      (`verify-contracts.md` §5.4.2 — kalpa-iris is blocking).
    - **Advisory** (`GATE_MODE`, the default until five clean scopes): a block is

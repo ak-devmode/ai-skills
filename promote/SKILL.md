@@ -252,14 +252,16 @@ included). `--whole-tip` also holds the level below until its PR is open, and a 
 **The driver that started the promotion takes its STOP** (Alex, 2026-12-29); for a run Alex typed, that
 is the driver that handed him the line. Quote the STOP line, name the cause in one sentence, fix it
 through the normal review and checks, and resume (§3.5 says who types it). It becomes a card
-(`/plan` §6.9) only when the driver cannot fix it, or when the fix is itself a one-way door. Never skip
+(`/plan` §6.9) only when the driver cannot fix it, or when the fix is itself a one-way door. Before the first card,
+register and take the scope over (`/plan` §5.8.2); if that fails, ask in the terminal. Never skip
 a failed check, widen the promotion, or give the production yes to get past one.
 
 **Production half-promoted** (some of the run's main merges are in and others are not, or a main deploy
 is not proven) is a card straight away, not at the end of the run, and is said in the terminal; the
 driver works on the fix meanwhile. Raise it as an `alarm` with `card.py raise <card>`: `alert` is `production_broken`
 when the live service fails, else `promotion_half_way`, and the title opens with the same words. Read what
-`raise` prints: a card left in the outbox has reached nobody, so say that in the terminal. A STOP in the heal after every main merge is proven
+`raise` prints: a card left in the outbox has reached nobody, so say that in the terminal. Once production is proven healthy and complete,
+`card.py expire <id> "<what fixed it>"`: nothing else closes an alarm. A STOP in the heal after every main merge is proven
 is neither.
 
 | STOP | What it is | Goes to |

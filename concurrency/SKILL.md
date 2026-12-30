@@ -332,25 +332,23 @@ and close one; this is what lanes add.
   moved. Tasks without a scope: the card's scope is `<plans repo>/0`, the answer comes to the lane that asked, and that
   lane reads and decides it itself.
 - **The lane raises it itself**, for the scope, and prints `PARKED <id>` when it cannot go on. A lane on the
-  other machine does the same there: that machine has its own outbox and sends its own cards. A headless seat ends there.
+  other machine does the same there: that machine has its own outbox and sends its own cards. A lane that may have to ask
+  is never a headless seat: that one ends at `PARKED`, and its signal says it is done.
 - **On `PARKED`** the driver sets the phase's index row to `⏸ Waiting (<date>) — card <id>`, so `next-work.py` sees it,
-  and gives other work to other lanes (`/plan` §6.10). The row goes back at step 4 below, if no other card holds the phase.
-- **The answer comes to the driver**, also for a lane's card, and only the driver can decide it. His words go to the
-  lane as a file nobody else can read, so no shell runs them:
-  1. `(umask 077; card.py read <id> > ~/.cache/lane-briefs/<run>/answer-<id>.md)`, then read that file. Do first what it says
-     under `ALREADY READ`. It names the terminal that asked, and the commit.
-  2. A lane on the other machine: `lane-brief.py put --machine <host> --dir '~/.cache/lane-briefs/<run>' <that file>`. Go on
-     only after its `ok`.
-  3. `herdr-ui.py read <that terminal>` must show an agent that stopped at `PARKED <id>`. Then `herdr-ui.py send <it>
-     "Alex answered card <id>: read ~/.cache/lane-briefs/<run>/answer-<id>.md, act on it, report with your markers"`
-     (both take `--machine <host>`). No such agent (headless, or closed): a fresh lane in the same worktree, with that
-     path in its brief.
-  4. Once you have checked what the lane reports: `card.py decide <id> "<what was decided>"`, the row, and delete the
-     file, on both machines.
+  and gives other work to other lanes (`/plan` §6.10). The row goes back once the work can really go on: not after a no
+  that leaves the lane stuck, nor while anything else holds the phase.
+- **The answer comes to the driver**, also for a lane's card, and stays there: his words go into no file, brief or message.
+  1. `card.py read <id>`. Do first what it says under `ALREADY READ`.
+  2. A yes about code holds for the commit it names. `git -C <the lane's worktree> rev-parse HEAD` must give that one; moved
+     or not readable: ask again.
+  3. Do yourself what cannot be undone or touches personal data. If the lane has something to do or to change, write
+     that, in your own words, as an ordinary task brief. Hand it over as any brief (§6 step 2) once the lane's turn has
+     ended, or to a fresh lane in the same worktree once the old one is closed. Never two writers in one worktree.
+  4. Once you have checked the outcome: `card.py decide <id> "<what was decided>"`.
 - **`GATE-BLOCKED` without a card**: the driver acts on the line itself, and tells Alex in the terminal when it is a
   step only he can do.
 - **No queue on the lane's machine** (`raise` exits 4): the lane asks in its own pane and prints `PARKED <task>`; the
-  driver asks Alex in the terminal, writes his answer to such a file and goes on from step 2, with no card to decide.
+  driver asks Alex in the terminal and goes on from step 2, with no card to decide.
 
 **7.3 Per-partition review gate — a fresh, VISIBLE pane, before close**
 Every partition's work runs through `/review` BEFORE it is accepted or landed —

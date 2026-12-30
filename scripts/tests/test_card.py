@@ -28,6 +28,7 @@ from test_herdr_ui import Base as HerdrBase
 from test_phase_clock import Base as ClockBase, H, T0
 
 wait = load("card_wait.py")
+ship_lib = load("ship_lib.py")
 ID, OTHER = "cd-0123456789ab", "cd-0123456789ac"
 
 
@@ -208,11 +209,23 @@ class CardBase(HerdrBase):
     def raised(self, *args, at=DRIVER, **more):
         return re.search(r"cd-[0-9a-f]+", self.card("raise", self.file(**more), *args, at=at)).group()
 
+    RELEASE = {"scopes": ["9-thing"], "repos": [{"repo": "app", "prs": [7]}], "migrations": [], "after": []}
+
+    def promotion(self, at=DRIVER, waits=True):
+        """A production card as ship.py raises it, with a run waiting on it."""
+        made = ship_lib.intent_hash({**self.RELEASE, "prs": {"app": [7]}})
+        cid = self.raised(at=at, kind="promotion", promotion=made, release=self.RELEASE, environment="production", door="one-way", options=None, phase=None,
+                          question="Promote this release to production?", consequence="One pull request goes out.")
+        if waits:
+            with self.as_(at):
+                self.assertEqual(CARD.call("POST", f"/api/cards/{cid}/wait", {"by": AT[at], "promotion": made, "waits": True})[0], 200)
+        return cid
+
     def owned(self, at=DRIVER, session=None):
         self.card("take-over", self.SCOPE, at=at, session=session)
 
     def stands(self, cid):
-        return self.store.cards[cid]["state"]
+        return self.store.state(cid)
 
     def posts(self, end=""):
         return [b for m, p, b in self.store.calls if m == "POST" and p.endswith(end)]
@@ -313,7 +326,7 @@ class OneWayDoor(CardBase):
                 with self.subTest(args=args, more=more):
                     self.card(*args, rc=1)
                     self.assertEqual(self.stands(cid), "open")
-            if "environment" in more:                              # production: only his confirmed terminal words count
+            if "environment" in more:                              # his confirmed terminal words
                 self.card("said", cid, "go ahead")
                 self.store.alex(cid, said=True)
             else:

@@ -9,6 +9,7 @@ Test names carry the finish-table selectors: output_format, prod_gate, pr_block,
 """
 import contextlib
 import io
+import gc
 import json
 import time
 import os
@@ -1465,6 +1466,145 @@ class ProdGate(Fixture):
         self.assertIn("needs Alex's yes", self.out[-1])
         self.assertNotIn("main", [b for _, b, _ in self.gh.merges])
 
+    def test_the_run_is_locked_while_it_asks(self):  # 13.3-ship-r1-04
+        """A resume of it in another terminal neither asks nor takes it over: here it gets in while the prompt stands."""
+        inner = []
+
+        def ask(prompt):
+            rid = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+            if not inner:
+                inner.append(None)
+                inner[0] = ship.main(["resume", rid], gh=self.gh, host=self.host, ask=ask, out=self.out.append)
+            self.asked.append(prompt)
+            return "no"
+        self.assertEqual(ship.main(["run", "--config", self.cfg, "--to", "main", "s1"], gh=self.gh, host=self.host, ask=ask, out=self.out.append), 1)
+        self.assertEqual((inner, len(self.asked)), ([1], 1))
+        self.assertIn("another ship.py process is driving this run", self.stop())
+
+    def test_a_resume_refuses_another_repo_under_the_same_name(self):  # 13.3-ship-r1-06
+        self.answer = None
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        rid = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+        with open(self.cfg) as fh:
+            was = fh.read()
+        with open(self.cfg, "w") as fh:
+            fh.write(was.replace('slug = "org/svc"', 'slug = "org/else"'))
+        self.assertEqual(self.ship("resume", rid), 1)
+        self.assertIn("svc was org/svc when this run was planned and is org/else", self.out[-1])
+        self.assertEqual(self.gh.merges, [])
+        path = os.path.join(self.t, "ship", "runs", rid, "run.json")
+        with open(path) as fh:
+            spec = json.load(fh)
+        del spec["slugs"]  # a run planned before this was kept: nothing to compare, it resumes as it always did
+        with open(path, "w") as fh:
+            json.dump(spec, fh)
+        with open(self.cfg, "w") as fh:
+            fh.write(was)
+        self.answer = "yes"
+        self.assertEqual(self.ship("resume", rid), 0, self.out)
+
+    def test_a_resume_refuses_a_repo_that_goes_out_another_way(self):  # 13.3-ship-r2-01
+        """After the yes the repo gets a script of its own, or loses a level: the kept yes was not for that."""
+        def boom(eng, lv):
+            raise Stop("simulated")
+        with mock.patch.object(ship.Engine, "level", boom):
+            self.assertEqual(self.run_to("main", "s1"), 1)
+        rid = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+        real = ship.load_config
+
+        def scripted(path):
+            cfg = real(path)
+            cfg["repos"]["svc"]["script"] = "/bin/echo"
+            return cfg
+
+        def short(path):
+            cfg = real(path)
+            del cfg["repos"]["svc"]["levels"]["main"]
+            return cfg
+        for changed in (scripted, short):
+            with self.subTest(changed.__name__), mock.patch.object(ship, "load_config", changed), \
+                    mock.patch.object(ship.Engine, "run", side_effect=AssertionError("it went on")):
+                self.assertEqual(self.ship("resume", rid), 1)
+                self.assertIn("svc is promoted another way", self.out[-1])
+        self.assertEqual(self.ship("resume", rid), 0, self.out)
+        self.assertEqual(len(self.asked), 1)
+
+    def test_the_after_script_is_in_the_hash_with_the_card_way_on(self):  # 13.1; off, the hash and the words are the ones before
+        gh, spec, seen = self.gh, {"scopes": ["s1"], "to": "main"}, {}
+        for on in ("", "1"):
+            for script in ("", "/bin/echo"):
+                self.config({"svc": ""}, extra="")
+                if script:
+                    with open(self.cfg, "a") as fh:
+                        fh.write(f'[after.main]\nscript = "{script}"\n')
+                with mock.patch.dict(os.environ, SHIP_PROD_CARD=on):
+                    seen[on, script] = ship.make_intent_hash(ship.load_config(self.cfg), gh, spec["scopes"], None, spec)
+                    self.assertEqual("after script" in str(ship.IntentChanged("yes")), bool(on))
+        self.assertEqual(seen["", "/bin/echo"], seen["", ""])
+        self.assertEqual(seen["1", ""], seen["", ""])
+        self.assertNotEqual(seen["1", "/bin/echo"], seen["1", ""])
+
+    def test_a_run_is_locked_before_its_id_can_be_seen(self):  # 13.3-ship-r2-11
+        inner = []
+
+        def out(line):
+            self.out.append(line)
+            if line.startswith("run ") and not inner:
+                inner.append(None)
+                inner[0] = self.ship("resume", line.split()[1])
+        self.answer = "no"
+        self.assertEqual(ship.main(["run", "--config", self.cfg, "--to", "main", "s1"], gh=self.gh, host=self.host, ask=lambda p: self.asked.append(p) or "no", out=out), 1)
+        self.assertEqual((inner, len(self.asked)), ([1], 1))
+        self.assertIn("another ship.py process is driving this run", self.stop())
+
+    def test_a_resume_says_what_was_decided_before_it_can_stop(self):  # 13.3-ship-r2-10
+        self.answer = "no"
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        rid = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+        for name in ("validate", "scope_rows"):
+            told = []
+            gc.collect()                                              # the run before let go of its lock, as its process would
+            with self.subTest(name), mock.patch.object(ship.prod_yes, "settle", lambda eng, es: told.append(eng._held is not None)), \
+                    mock.patch.object(ship, name, side_effect=Stop("GitHub is away")):
+                self.assertEqual(self.ship("resume", rid), 1)
+                self.assertEqual(told, [True])
+
+    def test_a_path_that_starts_with_a_space(self):  # 13.3-ship-r2-03
+        """The first of the list, so nothing but the raw output has its space."""
+        self.feature("svc", 5, [(" a/migrations/1.sql", "", "select 1;\n")])
+        g = ship.sl.Git(ship.load_config(self.cfg)["repos"]["svc"]["path"])
+        g.run("fetch", "-q", "origin")
+        tip = g.run("log", "--all", "-1", "--no-merges", "--format=%H", "--", " a/migrations/1.sql")
+        self.assertEqual(ship.changed(g, f"{tip}^1", tip), [" a/migrations/1.sql"])
+
+    def test_two_scopes_that_name_one_pr_name_it_once(self):  # 13.3-ship-r1-19
+        self.scope("s2", [("svc", 1), ("svc", 2)])
+        self.answer = "no"
+        self.assertEqual(self.run_to("main", "s1", "s2"), 1)
+        self.assertIn("svc [1, 2]", self.asked[0])
+
+    def test_a_migration_whose_name_holds_a_space_or_an_accent(self):  # 13.3-ship-r1-07
+        for n, name in ((3, "migrations/2 add é.sql"), (4, "migrations/3 plain.sql")):
+            self.feature("svc", n, [(name, "", "select 1;\n")])
+        self.scope("s3", [("svc", 3), ("svc", 4)])
+        self.answer = "no"
+        self.assertEqual(self.run_to("main", "s3"), 1)
+        self.assertIn("migrations ['svc:migrations/2 add é.sql', 'svc:migrations/3 plain.sql']", self.asked[0])
+
+    def test_a_path_that_is_no_text_stays_the_same_bytes(self):  # 13.3-yes-r1-18, r2-10
+        g = ship.sl.Git(ship.load_config(self.cfg)["repos"]["svc"]["path"])
+        put = lambda *a, inp: subprocess.run(["git", "-C", g.path, *a], input=inp, check=True, capture_output=True).stdout.decode().strip()
+        names = [b"a\rb.sql", b"\xff.sql"]
+        blob = put("hash-object", "-w", "--stdin", inp=b"select 1;\n")
+        tree = put("mktree", "-z", inp=b"".join(b"100644 blob %s\t%s\0" % (blob.encode(), n) for n in names))
+        empty = put("mktree", inp=b"")
+        self.assertEqual(ship.changed(g, empty, tree), ["a\rb.sql", "\udcff.sql"])
+        self.assertEqual(g.run("rev-parse", tree + ":\udcff.sql"), blob)          # and git finds it again by that name
+        ship.sl.intent_hash({"scopes": ["s1"], "prs": {"svc": [1]}, "migrations": ["svc:\udcff.sql"], "after": []})
+        with open(self.t + "/out", "w", encoding="utf-8") as fh, contextlib.redirect_stdout(fh):
+            ship.say("plan: migrations svc:\udcff.sql")
+        self.assertEqual(open(self.t + "/out").read(), "plan: migrations svc:\\udcff.sql\n")
+
     def test_a_stop_and_a_done_notify(self):  # Alex 2026-12-29
         calls = []
 
@@ -1614,6 +1754,9 @@ class ProdGate(Fixture):
         a = sl.intent_hash({"scopes": ["s1"], "prs": {"svc": [2, 1]}, "migrations": []})
         b = sl.intent_hash({"scopes": ["s1"], "prs": {"svc": [1, 2]}, "migrations": []})
         c = sl.intent_hash({"scopes": ["s1"], "prs": {"svc": [1, 2]}, "migrations": ["svc:migrations/1.sql"]})
+        none, script = (sl.intent_hash({"scopes": ["s1"], "prs": {"svc": [1, 2]}, "migrations": [], "after": x}) for x in ([], ["a.sh"]))
+        self.assertEqual(a, none)
+        self.assertNotEqual(a, script)
         self.assertEqual(a, b)
         self.assertNotEqual(b, c)
 
@@ -2049,8 +2192,11 @@ class LockQueue(LockFixture):
     def test_a_killed_wait_keeps_its_clock_and_its_line(self):
         oid = sl.lock_take(self.g, "staging", "other", "bob", 12)
         eng = self.engine()
+        self.assertTrue(eng.hold())
         self.wants(eng, "staging")
-        again = self.engine()  # SIGKILL: no release ran
+        eng._held.close()  # SIGKILL: no release ran
+        again = self.engine()
+        self.assertTrue(again.hold())  # it reads what is left of the run under its lock
         self.now += 300
         self.assertEqual(self.wants(again, "staging"), "wait")
         self.assertEqual((again.deadline, self.out), (eng.deadline, ["staging svc wait other"]))

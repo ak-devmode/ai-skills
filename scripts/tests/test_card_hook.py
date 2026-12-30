@@ -41,6 +41,37 @@ class Turn(Hook):
         self.card("decide", cid, "Done")
         self.assertNotIn(cid, self.hook())
 
+    def test_a_pressed_promotion_is_the_runs_not_the_drivers(self):
+        self.owned()
+        cid = self.promotion()
+        self.store.press(cid, "promote")
+        text = self.hook()
+        self.assertRegex(text, rf"(?s)Alex pressed.*Wait: the ship.py run.*{cid}")
+        self.assertNotIn("Alex answered", text)
+        self.assertIn("the ship.py run takes it", self.card("list", self.SCOPE))
+
+    def test_a_production_card_no_run_waits_at(self):
+        self.owned()
+        open_, pressed = self.promotion(), self.promotion(at=LANE)
+        self.store.press(pressed, "promote")
+        self.assertNotIn("No ship.py run waits", self.hook())
+        self.card("expire", open_, "gone", rc=1)                      # its run is there: nobody else ends it
+        for cid, at in ((open_, DRIVER), (pressed, LANE)):
+            with self.as_(at):
+                CARD.call("POST", f"/api/cards/{cid}/wait", {"by": AT[at], "promotion": self.store.cards[cid]["content"]["promotion"], "waits": False})
+        text = self.hook()
+        for told in ("ship.py resume", "card.py decide", "card.py expire"):      # 13.3-yes-r2-11: nobody starts a release from here
+            self.assertNotIn(told, text)
+        self.assertRegex(text, rf"(?s)No ship.py run waits at these.*({open_}.*{pressed}|{pressed}.*{open_})")
+        self.assertNotIn("Alex pressed", text)
+        self.assertNotIn("wait for Alex", text)
+        self.assertEqual(self.card("list", self.SCOPE).count("no run waits at it any more"), 2)
+        for cid in (open_, pressed):
+            self.card("expire", cid, "its run is gone", rc=1)
+            self.card("decide", cid, "Production approved, as its journal says", rc=1)
+        self.store.later()
+        self.assertEqual((self.stands(open_), self.stands(pressed), self.hook()), ("expired", "expired", ""))
+
     def test_no_longer_the_owner(self):
         self.owned()
         self.raised()

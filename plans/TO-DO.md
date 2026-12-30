@@ -645,3 +645,37 @@ Touches: `scripts/dispatch-log.py`, `scripts/packet.py`, `scripts/herdr-ui.py`, 
 - [ ] [review 13-skills-r2-03] `close --force` looks at the helper's folder first and ends its program after. What the program writes in
       between is in the folder, uncommitted and unsaid. End the program first, then look, then close.
 - [ ] [review 13-skills-r2-13] Replacing the map of a driver that ended leaves two maps when the old terminal does not close.
+
+## The production yes of ship.py — found by the last review of scope 13's Task 3.8
+
+Source: plans/13-herdr-cockpit in dev-workbench, artifacts/review-13.3-yes-r3.md and -r4.md
+Touches: scripts/ship.py · scripts/prod_yes.py · scripts/card.py · scripts/card-hook.py · scripts/tests/test_ship.py
+
+These hit the **typed** yes as it was before scope 13 too, card or no card. The first four were reproduced on that code, the other two read in it:
+
+- [ ] **13.3-yes-r3-03: a commit somebody pushes onto the run's open `ship/<run>/main` PR goes to production unlisted.** The new head is
+      judged for CI and merged; the list's hash does not see it. The likeliest of the four: resolving a conflict by hand on that branch is
+      normal work. Smallest fix: right before the merge into the last level, compare the branch's commits with the planned picks (the
+      `cherry picked from` lines, merges of the level aside) and STOP naming any other.
+- [ ] **13.3-yes-r3-04: two runs waiting at one terminal share its input.** One typed `yes` went to the first run, 8 of 8 times, though
+      the second had asked last. Unlikely: it takes two `ship.py run … --to main` in the foreground of one terminal, by a pipe or a script.
+      Smallest fix: a non-blocking `flock` on the terminal device for as long as the prompt stands; the second run STOPs.
+- [ ] **13.3-yes-r3-01: a level added above `main` in `ship.toml` after a "no" lets `resume` merge into `main` without asking.**
+      `main` is then a level like any other. Rare: a ladder change between a "no" and a resume. The run now records its ladder and refuses
+      a changed one; still open for a run planned before that. Smallest fix: `resume` refuses a run to production without a recorded `ladder`.
+- [ ] **13.3-yes-r3-02: a new run that draws the id of an older one reads that run's journal, and its yes.** Very rare: the same second,
+      the same four hex digits and the same list. Smallest fix: create the run folder with `exist_ok=False` and draw again if it exists.
+- [ ] **13.3-yes-r4-03: the prompt and the hash name a repo as `ship.toml` does, not by its GitHub name.** Two configs that map one name to
+      different repositories ask the same question. Very rare: it takes such a second config, and the same PR number and scope in both.
+      (A `resume` after a repo's `slug` changed now refuses.) Smallest fix: print the slug in the prompt and put it in the hash.
+- [ ] **The `[after.<level>]` script can change between the yes and its run, and the yes does not see it** (found while building the switch).
+      Low: `ship.toml` edited in the 5 to 40 minutes of a run. With the card way on it is in the hash. Smallest fix: do that always.
+
+These need the card, which is off unless `SHIP_PROD_CARD=1`. Close them, and the open ones in the card contract's 13.8, before turning it on:
+
+- [ ] 13.3-yes-r3-05: a "Not now" that arrives in the last reply after Ctrl-C or end of input is not journaled or said. Nothing is released.
+- [ ] 13.3-yes-r3-06, r4-01: the queue's address is read anew for each request; if it changes while a run waits, a "Not now" on the old
+      queue is not seen and a typed yes counts. Bind the address when the card is raised.
+- [ ] 13.3-yes-r3-07, r3-08: a production card's writes share the outbox with all others: one run can send or hold back another's, and an
+      undelivered one blocks an unrelated lane's Stop hook. The review's reframe: each production card its own stream, bound to its queue.
+- [ ] 13.3-yes-r3-09: the prompt can wait for a disk write of the card's thread before it counts a typed line.

@@ -31,7 +31,6 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `repo-graph-check.py` | a four-way SHA/branch classification written as steps | /plan §5.6.1 |
 | `ledger-init.sh` | "copy the template, append a phase header" prose; `--repo` records the unit's base SHA for the gate | /plan §5.13 |
 | `dispatch-log.py` | hand-written JSONL lines | /concurrency §6, §7.1 |
-| `plan_map.py` | opening the plan map by hand for every driver: its tab in the Herdr app, made once | `dispatch-log.py --status driver` |
 | `herdr-ui.py` | the only script that runs Herdr, in the app or the terminal version, picked from the environment. `reply` is refused unless that agent is at its input line; `close` and `name` need the terminal's own id. In the app it keeps the lanes grid itself: empty places are notices, and `close-tabs` closes the tabs without a lane. Known gap: in the app a text can reach a shell when the agent ends just before the typing; that is always reported | `port-driver.py`, `herdr-pane.sh`, `herdr-slot.py`, `lane-signal.py`, `placement.py`, `ship-handoff.py` |
 | `herdr-slot.py` | the terminal version's 3x2 lanes grid, behind `herdr-ui.py start` and `close`; and the limit on working agents for both Herdrs | herdr §5, /concurrency §6 |
 | `port-driver.py` | move a Claude driver, its lanes and their unsaved work to another machine and back: `plan`, `stop-lanes`, `go`; both Herdrs; never copies project memory or secret-looking files | /port-to-homelab |
@@ -228,13 +227,12 @@ by `test_entrypoint.py`'s compile check.
       a missing record says so, never zero. exit: 0 printed · 2 usage (no scope folder, or no such plan or earlier phase) · 3 not saved.
       Reads merges-<unit>.jsonl beside the verify report, which driver-merge.py appends on a merge (never another repo's merge in a public folder).
     dispatch-log.py --scope --task --status {dispatched,done,blocked,failed} (--pane | --terminal, a terminal in the app) [--machine --seat --branch --worktree --tail --log]
-    dispatch-log.py --scope --status driver --pane "$HERDR_PANE_ID"   (/plan §5.8.2: the driver registers itself; in the app without --pane,
-      and it runs plan_map.py: its failure is one line on stderr and never changes the exit code)
-    plan_map.py --scope S    in a driver's own terminal of the Herdr app: the label `planmap` and one map tab beside it.
-      S: a number, a name, `<repo>/<number>` or a path. exit: 0 there · 1 not, or not in its place (one line on stderr)
+    dispatch-log.py --scope --status driver --pane "$HERDR_PANE_ID"   (/plan §5.8.2: the driver registers itself; in the app without --pane)
+      [--map FOLDER]: in the app, the label `planmap` and one map tab of that scope's folder beside the terminal, within 30 s.
+      Run again it puts right what is missing. A failure is one line on stderr and never changes the exit code. Without it: the log only
     dispatch-log.py --scope --task driver --status done --pane "$HERDR_PANE_ID"   (/plan §11.9: closes it)
       exit: 0 written + read back · 1 did not land · 2 usage · 3 driver registration refused.
-      --pane is required; machine defaults to this host. Who is a driver, and when a pane stops being a lane's,
+      --pane or --terminal is required, except for a driver's own two lines in the app; machine defaults to this host. Who is a driver, and when a pane stops being a lane's,
       is /plan §5.8.2. `--status driver` refuses (exit 3) a pane a lane has, no session id, and an
       unreadable log. The driver writes a lane's record BEFORE launching it.
     herdr-ui.py [--ui app|tui] [--machine HOST] start NAME [--cwd --scope --workspace --over] -- CMD  |  name | read | send | reply | wait [--output TEXT | --regex PATTERN] | list | finished LANE [--handback FILE] [--force] | close LANE [--handback FILE] [--force]  |  close-self --scope S --report FILE  |  close-tabs [--scope --workspace]  |  terminal ARGS  |  selftest

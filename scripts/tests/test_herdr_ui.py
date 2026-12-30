@@ -314,6 +314,7 @@ else:
         del S[opt("--id")]
         out = {"ok": True}
     elif a[1] == st["breaks"] and not st.update(skip=st["skip"] - 1) and st["skip"] < 0: fail(1, "", a[1] + " refused")
+    elif a[1] == st.get("noop"): out = {"ok": True}         # it says yes and does nothing
     elif a[1] == "tab.new" and opt("--mod"):
         k, p = "tb%d" % number(), "pn%d" % number()
         S[opt("--space")]["tabs"][k] = {"name": opt("--name"), "terminals": [], "root": block(p, {"mod": opt("--mod"), "props": json.loads(opt("--props"))})}

@@ -72,6 +72,7 @@ sys.path.insert(0, HERE)
 from snapshot_lib import Host, Stop  # noqa: E402
 
 TERMINAL = re.compile(r"(?:([\w.-]+)/)?(t[0-9a-z]{1,8})")
+MAP = "planmap"          # the app's mod that shows a plan as a map, and the label by which its switch finds the scope's folder
 LANE_LABEL = "lane"      # on every terminal of the app made for a lane; packet.lane_refusal looks for it
 PLACES = 6               # a lanes tab is three columns of two
 SHOW_WAIT = 10           # seconds the app gets to show in its layout what was done; it answers a command before that
@@ -1251,6 +1252,79 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
     def label_it(self, term, key, value):
         """One label on a terminal of this machine."""
         run_json(["hc", "label", "--json", self.at(term), f"{key}={value}"])
+
+    # A driver's plan map: a pane with the mod MAP, whose props say whose it is ({"driver": terminal, "scope": folder}), whatever its
+    # tab is called and however a person divided it.
+
+    def maps(self, ws):
+        """[(pane, props)] of every map in a space, or (None) in all of them."""
+        return [(pane, c.get("props") or {}) for _, panes in self.layout(ws) for pane, c in panes if c.get("mod") == MAP]
+
+    def ended(self, term):
+        """Whether a map's driver is known to have ended: gone, finished, or back at its shell. No answer is not that."""
+        with contextlib.suppress(Stop):
+            if isinstance(term, str) and TERMINAL.fullmatch(term):
+                if self.gone(term):
+                    return True
+                g = self.get(term)
+                return g["state"] != "live" or self.shell(g)
+        return False
+
+    def beside(self, ws, me, pane):
+        """Put the map's tab right behind the driver's, and see it there. One that shares its tab stays where a person put it."""
+        end, moved = time.time() + SHOW_WAIT, False
+        while True:
+            tabs = self.layout(ws)
+            own = next((n for n, (_, ps) in enumerate(tabs) if any(c.get("terminal") and self.same(c["terminal"], me) for _, c in ps)), None)
+            at = next((n for n, (_, ps) in enumerate(tabs) if any(p == pane for p, _ in ps)), None)
+            if None not in (own, at):
+                if at == own + 1 or len(tabs[at][1]) > 1:
+                    return
+                if not moved:                           # the place counts from 1, without the tab itself
+                    self.do("tab.move", "--id", tabs[at][0]["id"], "--index", str(own + 2 - (at < own)))
+                    moved = True
+                    continue
+            if time.time() >= end:
+                raise Stop("it is not beside this terminal" if at is not None else "the window does not show it")
+            time.sleep(0.1)
+
+    def plan_map(self, folder):
+        """The plan map of a scope beside the driver's own terminal, made once and without changing what is in front. Run again, it
+        puts right what is missing. A map of the same scope whose driver has ended goes: its pane only, as a person may have opened
+        something beside it."""
+        me = (os.environ.get("HC_TERMINAL_ID") or "").strip()
+        if clash() or not me:
+            raise Stop(clash() or "this is no terminal of the Herdr app")
+        folder = os.path.abspath(os.path.expanduser(folder))
+        if not os.path.isdir(folder):
+            raise Stop(f"no folder {folder}")
+        if not os.path.isdir(os.path.join(os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app"), "mods", MAP)):
+            raise Stop(f"the Herdr app here has no mod {MAP}")
+        if (self.get(me).get("labels") or {}).get(LANE_LABEL):
+            raise Stop(f"{me} is a lane, and only a driver has a map")
+        space = self.space(None, full(me))
+        if not space:
+            raise Stop("no space of a Herdr window here shows this terminal")
+        mine = {"driver": me, "scope": folder}
+        with slots().Lock():                    # two registrations at once make one map
+            self.label_it(me, MAP, folder)      # first: with it the switch makes the map at a press, should the rest fail
+            if (self.get(me).get("labels") or {}).get(MAP) != folder:
+                raise Stop(f"the label {MAP} is not on {me}")
+            there = self.maps(space["id"])
+            pane = next((p for p, props in there if props == mine), None)
+            if not pane and any(props == mine for _, props in self.maps(None)):
+                raise Stop("the plan map is there, but in another space")
+            old = [p for p, props in there if props.get("scope") == folder and props.get("driver") != me and self.ended(props.get("driver"))]
+            pane = pane or self.made("tab.new", ("tab", "pane"), "--name", f"Plan map {me} {os.path.basename(folder)}", "--space", space["id"],
+                                     "--mod", MAP, "--props", json.dumps(mine), "--focus", "false")["pane"]
+            wrong = []
+            for step in (lambda: self.beside(space["id"], me, pane), *(lambda p=p: self.do("pane.close", "--pane", p) for p in old)):
+                try:
+                    step()
+                except Stop as exc:
+                    wrong.append(str(exc))
+            if wrong:
+                raise Stop("the plan map is there, but " + "; ".join(wrong))
 
     @staticmethod
     def label(g):

@@ -16,7 +16,7 @@ Usage:  ship-handoff.py steward --config SHIP.toml --repo NAME --pr N
         ship-handoff.py wait    --pane ID --worktree DIR --pr N --scope DIR --unit N.P [--timeout MIN]
 Output: open: `PANE <id>` then `TYPE /ship <n>`; wait: `result: merge|review|alex|gave-up|timeout — why`
 Exit:   0 pane ready / retry (merge or review) · 1 for Alex (alex, gave-up, timeout) ·
-        2 usage or unknown repo · 3 refused, nothing opened
+        2 usage or unknown repo · 3 refused: nothing opened, or the line names the terminal that is open
 """
 import argparse
 import contextlib
@@ -192,6 +192,13 @@ def cmd_open(a, cfg):
             raise Refused(f"Claude may be running in a terminal that is still open; look there before a retry, which is another handoff: {exc}")
         count_handoff(wt, a.pr, -1)  # nothing was launched
         raise Refused(f"Claude was not started: {exc}")
+    try:             # a fresh worktree first asks whether to trust the folder: /ship typed now would answer that
+        why = ui.ready(pane)
+    except adapter.Stop as exc:
+        why = str(exc)
+    if why:          # it runs, so the attempt stays spent
+        raise Refused(f"Claude is open in {pane} but not ready for a line: {why}. Look there; once it is at its input line, type "
+                      f"/ship {a.pr} there. Another `open` is another handoff")
     print(f"PANE {pane}")
     print(f"TYPE /ship {a.pr}")
     return 0
@@ -215,7 +222,7 @@ def herdr_ui():
 
 
 def pane_state(pane):
-    """`gone`, `stopped` (the watch ended: /ship prints a `Stopped watching` line), `live`, or `unknown` after a failed look."""
+    """`gone`, `stopped` (the watch ended: /ship prints a `Stopped watching` line), `live`, or `unknown` after a look that failed or did not say."""
     mod = herdr_ui()
     ui = mod.for_address(pane, run=sh)
     try:
@@ -223,7 +230,7 @@ def pane_state(pane):
     except mod.Stop as exc:
         return "gone" if "not_found" in str(exc) else "unknown"
     if ui.kind == "app" and got.get("state") != "live":      # the app keeps a terminal whose program has ended
-        return "stopped"
+        return "stopped" if got.get("state") == "finished" else "unknown"
     _, out, _ = ui.look(pane, "--lines", "200") if ui.kind == "tui" else ui.look(pane, 200)
     return "stopped" if re.search(r"^\W*Stopped watching", out, re.M) else "live"
 

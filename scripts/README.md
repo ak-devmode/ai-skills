@@ -117,7 +117,8 @@ by `test_entrypoint.py`'s compile check.
       ship.toml, starts Claude (auto mode) in a helper pane and prints `PANE <id>` + `TYPE /ship <n>`; it
       never types /ship. At most 2 handoffs per PR, counted in `<git common dir>/ship-handoff.json`.
       wait polls driver-merge check and prints `result: merge|review|alex|gave-up|timeout — <why>`
-      exit: 0 ready / retry · 1 for Alex · 2 usage or unknown repo · 3 refused, nothing opened
+      exit: 0 ready / retry · 1 for Alex · 2 usage or unknown repo · 3 refused: nothing opened, or the
+      line names the terminal that is open (Claude asks something first)
 
     driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P [--driver --method squash|merge|rebase] [--handoff]
       stdout: one `[ok]`/`[FAIL]` line per condition, `verdict: ELIGIBLE|REFUSED …`, and who acts next:

@@ -160,6 +160,8 @@ only from a line a person types, so never send `/ship` into a pane yourself (`pa
       <config> --repo <repo> --pr <n> --worktree <dir> --scope <scope folder>`. It writes the repo's checks, trunks and
       limits from ship.toml to the checkout's `.claude/skills/steward/SKILL.md` (which /ship reads)
       and starts Claude there in auto mode. Exit 3 is a STOP, including a third handoff of one PR.
+      When its line says Claude `is open in <id> but not ready`, quote it to Alex and go on with the wait
+      on that `<id>`; do not run `open` again.
 - [ ] **Give Alex the lines in one block**, one per PR: `<repo> #<n>: pane <id>, type /ship <n>`.
 - [ ] **Wait** as a background command: `python3 ~/Projects/ai-skills/scripts/ship-handoff.py wait
       --pane <id> --worktree <dir> --pr <n> --scope <scope folder> --unit <unit>`. Its last line is

@@ -58,6 +58,7 @@ class Base(unittest.TestCase):
         git(self.wt, "commit", "-q", "--allow-empty", "-m", "base")
         git(self.wt, "checkout", "-q", "-b", "feature/x")
         self.version, self.calls, self.front = "2.1.355 (Claude Code)", [], {"pid": 1, "name": "zsh"}
+        self.agent, self.screen = None, "❯ \n"      # what runs in the pane once a line was typed there, and what it shows
 
     def fake_sh(self, cmd, cwd=None, timeout=120):
         if cmd[0] == "git":
@@ -66,7 +67,11 @@ class Base(unittest.TestCase):
         if cmd[0] == "claude":
             return 0, self.version, ""
         if cmd[:2] == ["herdr", "pane"] and cmd[2] in ("get", "process-info"):
-            return 0, json.dumps({"result": {"pane": {"pane_id": "w1:p9"}, "process_info": {"shell_pid": 1, "foreground_processes": [self.front]}}}), ""
+            return 0, json.dumps({"result": {"pane": {"pane_id": "w1:p9", "agent": self.agent}, "process_info": {"shell_pid": 1, "foreground_processes": [self.front]}}}), ""
+        if cmd[:3] == ["herdr", "pane", "read"]:
+            return 0, self.screen, ""
+        if "claim" in cmd or cmd[:3] == ["herdr", "pane", "run"]:
+            self.agent = None if "claim" in cmd else "claude"
         return 0, "w1:p9 a1 app lanes\n" if "claim" in cmd else "", ""
 
     def main(self, *argv):
@@ -120,7 +125,7 @@ class OpenTest(Base):
     def test_in_the_app_it_opens_a_terminal_of_the_app(self):
         ui, started = sho.herdr_ui(), []
         with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1"}), mock.patch.object(sho, "herdr_ui", lambda: ui), \
-                mock.patch.object(ui.App, "start", lambda _, *a, **k: started.append((a, k)) or "t7"):
+                mock.patch.object(ui.App, "start", lambda _, *a, **k: started.append((a, k)) or "t7"), mock.patch.object(ui.App, "ready", lambda *_: ""):
             os.environ.pop("HERDR_PANE_ID", None)
             for more in (["--scope", "/x/plans/13-herdr-cockpit/"], ["--scope", "~/cc/promote-fix"]):
                 self.assertEqual(self.open(*more), (0, "PANE t7\nTYPE /ship 7\n"))
@@ -135,6 +140,25 @@ class OpenTest(Base):
                 os.environ.pop("HERDR_PANE_ID", None)
                 self.assertEqual(self.open()[0], 3)
             self.assertEqual(self.count(), want, exc)
+
+    def test_no_line_to_type_before_claude_is_ready(self):  # 13.1-app-lanes-r4-04
+        """A fresh worktree asks whether to trust the folder, and /ship typed there would answer it."""
+        self.screen = "Do you trust the files in this folder?\n❯ 1. Yes, proceed\n  2. No, exit\nEnter to confirm · Esc to exit\n"
+        ui = sho.herdr_ui()
+        for env, pane, ready in (({}, "w1:p9", {}), ({"HC_TERMINAL_ID": "t1"}, "t7", {"return_value": "Claude is asking something"}),
+                                 ({"HC_TERMINAL_ID": "t1"}, "t7", {"side_effect": ui.Stop("timed out")})):
+            with self.subTest(env=env, ready=ready), mock.patch.dict(os.environ, env), mock.patch.object(sho, "herdr_ui", lambda: ui), \
+                    mock.patch.object(ui.App, "start", lambda *a, **k: "t7"), mock.patch.object(ui.App, "ready", **(ready or {"return_value": ""})):
+                if env:
+                    os.environ.pop("HERDR_PANE_ID", None)
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(os.path.join(self.wt, ".git", "ship-handoff.json"))
+                rc, out = self.open()
+                self.assertEqual(rc, 3, out)
+                self.assertNotIn("TYPE", out)
+                self.assertIn(f"open in {pane}", out)
+                self.assertIn("timed out" if "side_effect" in ready else "asking something", out)
+                self.assertEqual(self.count(), {"7": 1}, "Claude runs, so the attempt stays spent")
 
     def test_third_handoff_is_refused(self):
         self.assertEqual([self.open()[0] for _ in range(3)], [0, 0, 3])
@@ -307,8 +331,9 @@ class WaitTest(Base):
         for look, want in (((3, "", '{"error":{"kind":"not_found"}}'), "gone"), ((127, "", "timed out"), "unknown"), ((0, "[]", ""), "unknown")):
             with mock.patch.object(sho, "sh", lambda cmd, **k: look):
                 self.assertEqual(sho.pane_state("t5"), want)
-        for state, want in (("finished", "stopped"), ("live", "live")):      # the app keeps a terminal whose program has crashed
-            got = lambda cmd, **k: (0, json.dumps({"address": "t5", "state": state}) if cmd[1] == "get" else "watching\n", "")
+        for state, want in (({"state": "finished"}, "stopped"), ({"state": "live"}, "live"),      # the app keeps a terminal whose program has crashed
+                            ({}, "unknown"), ({"state": None}, "unknown"), ({"state": ""}, "unknown"), ({"state": "new"}, "unknown")):      # 13.1-app-lanes-r4-06
+            got = lambda cmd, **k: (0, json.dumps({"address": "t5", **state}) if cmd[1] == "get" else "watching\n", "")
             with mock.patch.object(sho, "sh", got):
                 self.assertEqual(sho.pane_state("t5"), want)
 

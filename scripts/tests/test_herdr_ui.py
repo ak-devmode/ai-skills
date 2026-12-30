@@ -745,6 +745,41 @@ class Grid(Base):
                 self.assertEqual(self.now(lane)["state"], now)
                 self.assertFalse([c for c in self.calls("hc") if c[1] in ("kill", "rm")])
 
+    def test_only_the_gates_own_words_say_whether_it_started(self):  # 13.1-app-lanes-r4-05
+        """Anything else in the label is no proof that nothing ran, so it must not be NotStarted: that gives a /ship attempt back."""
+        for label, kind, says in (("yes", None, ""), ("no: x: No such file", UI.NotStarted, "started: x: No such file"), ("pending", UI.Stop, "is not known.*pending"),
+                                  ("no", UI.Stop, "is not known"), ("no: ", UI.Stop, "is not known"), ("nothing", UI.Stop, "is not known"), ("", UI.Stop, "is not known")):
+            with self.subTest(label=label), unittest.mock.patch.dict(os.environ, self.cockpit(mum=True), clear=True), \
+                    unittest.mock.patch.object(UI, "LAUNCH_WAIT", 0.1):
+                self.put("t1", labels={"started": label})
+                ui = UI.App()
+                ui.gates["t1"] = "w0rd"
+                if not kind:
+                    ui.launch("t1", "l0")
+                    continue
+                with self.assertRaisesRegex(UI.Stop, says) as got:
+                    ui.launch("t1", "l0")
+                self.assertIs(type(got.exception), kind)
+
+    def test_the_gates_time_begins_when_its_word_is_sent(self):  # 13.1-app-lanes-r4-07
+        """The send first waits for a person's draft, longer than the gate gets."""
+        env, clock, looks = self.cockpit(), [1000.0], []
+
+        def run(cmd, **kw):
+            if cmd[1] == "send":
+                clock[0] += UI.LAUNCH_WAIT + 1
+            return {}
+
+        def get(ui, lane):
+            looks.append(lane)
+            return {"labels": {"started": "yes"} if len(looks) > 1 else {}}
+        with unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(UI, "run_json", run), unittest.mock.patch.object(UI.App, "get", get), \
+                unittest.mock.patch.object(UI.time, "time", lambda: clock[0]), unittest.mock.patch.object(UI.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)):
+            ui = UI.App()
+            ui.gates["t9"] = "w0rd"
+            ui.launch("t9", "l0")
+        self.assertEqual(len(looks), 2)
+
     def test_one_failed_look_is_not_the_answer(self):
         env, looks, real = self.cockpit(), [], UI.App.get
 
@@ -881,6 +916,8 @@ class Grid(Base):
         for hc, herdr, fits in ((app, tui, True), (gone("hc"), tui, True), (app, gone("herdr"), True), (app, (1, '{"error":{"code":"server_not_running"}}', ""), True),
                                 ((1, "", "timed out"), tui, False), ((0, "{}", ""), tui, False), ((0, '{"terminals": null}', ""), tui, False), ((0, '{"terminals": {}}', ""), tui, False),
                                 (app, (0, '{"result": {"tabs": {}, "panes": {}}}', ""), False), ((0, "[]", ""), tui, False), ((0, '{"terminals": [{"address": "t5", "status": []}]}', ""), tui, False),
+                                ((0, '{"terminals": [{"address": "t5", "status": ""}]}', ""), tui, False), ((0, '{"terminals": [{"address": "t5", "status": " "}]}', ""), tui, False),
+                                ((0, '{"terminals": [{"address": "t5", "status": null}, {"address": "t6"}]}', ""), tui, True),
                                 (app, (1, "", "timed out"), False), (app, (0, "", ""), False), (app, (0, '{"result": {"tabs": null}}', ""), False)):
             with self.subTest(hc=hc, herdr=herdr), unittest.mock.patch.object(slot, "sh", lambda cmd, **kw: hc if cmd[0] == "hc" else herdr), \
                     contextlib.redirect_stderr(io.StringIO()) as err:

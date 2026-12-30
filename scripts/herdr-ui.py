@@ -552,6 +552,14 @@ class Tui(Ui):
             return (p.stderr or p.stdout).strip()[:200]
         return wait_ready(lambda: self.screen(pane))
 
+    def ready(self, pane):
+        """As start_in, for a Claude typed as a shell line behind `env`. Until it is seen there the screen is the shell's, whose prompt can look the same."""
+        for _ in range(180):
+            if self.get(pane).get("agent") == "claude":
+                return wait_ready(lambda: self.screen(pane))
+            time.sleep(0.5)
+        return "did not become ready in 90 s"
+
     def ask(self, pane, text, seconds):
         try:
             self.get(pane)
@@ -713,7 +721,7 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
         rows = run_json(["hc", "ls", "--json", "--label", LANE_LABEL + "=1"], run=self.run)
         try:
             here = [(t["address"].rpartition("/"), t.get("status")) for t in listed(rows, "terminals")]
-            if not all(st is None or isinstance(st, str) for _, st in here):
+            if not all(st is None or isinstance(st, str) and st.strip() for _, st in here):
                 raise TypeError("a status that is no word")
         except (KeyError, TypeError, AttributeError) as exc:
             raise Stop(f"the Herdr app did not list its lanes ({exc!r}): {str(rows)[:80]}")
@@ -818,11 +826,12 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
         line = " ".join([self.gates.pop(lane), *([shlex.join(argv)] if argv else [])])
         if "\n" in line:
             raise NotStarted(f"{what} was not started: its command has more than one line. Its terminal {lane} waits at its gate: close it")
-        unclear, end = "", time.time() + LAUNCH_WAIT
+        unclear = ""
         try:
             run_json(["hc", "send", "--json", lane, line])
         except Stop as exc:         # it may have gone in all the same
             unclear = f"{exc}; "
+        end = time.time() + LAUNCH_WAIT         # only now: the send first waits for a person's draft
         while True:
             try:
                 said, why = (self.get(lane).get("labels") or {}).get("started"), "its gate has not said so"
@@ -830,8 +839,10 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
                 said, why = None, str(exc)
             if said == "yes":
                 return
-            if said:
-                raise NotStarted(f"{what} was not started: {said[4:]}. Its terminal {lane} is still there: look at it, then close it")
+            no = re.fullmatch(r"no: (.*\S.*)", said or "", re.S)
+            if no:
+                raise NotStarted(f"{what} was not started: {no[1]}. Its terminal {lane} is still there: look at it, then close it")
+            why = f"its gate says {said!r}" if said else why        # not its words, so no proof that nothing ran
             if time.time() >= end:
                 raise Stop(f"whether {what} started is not known ({unclear}{why}). Its terminal {lane} is STILL OPEN: look at it, then close it")
             time.sleep(0.2)

@@ -334,7 +334,8 @@ class Ui:
         # Its own files before the queue: what is sent in between is then in the queue's list.
         why += ask(lambda: on_check(there[0], "op_left", address=own, folders=[(rec or {}).get("worktree"), *here],
                                     rec=rec, handback=handback, finished=not force and bool(rec))) or []
-        why += ask(lambda: load("close_check").open_cards(load("card"), [f"{self.host_of(there[0], host or self.m)}/{own}"])) or []
+        why += ask(lambda: load("close_check").open_cards(load("card"), [f"{self.host_of(there[0], host or self.m)}/{own}"],
+                                                             elsewhere=bool(there[0]) and not on_check(there[0], "no_queue"))) or []
         return why
 
     def host_of(self, ssh, machine):
@@ -470,7 +471,8 @@ class Ui:
             elif still is None and self.turn(me) == turn:           # else the turn ended just now: look once more
                 still = time.time()
             time.sleep(poll)
-        if isinstance(turn, int) and turn > began + 1:      # the app counts them: this one's end, and a whole other between two looks
+        # The app counts turns: this one's end, and a whole other between two looks. The terminal version names only the conversation.
+        if turn > began + 1 if isinstance(turn, int) else turn[0] != began[0]:
             raise Stop(f"{me} stays open: it had another turn")
         why = self.self_unfinished(me, scope, report)
         if load("lane-signal").waiting_on_shells(self.read(me, 40)):
@@ -688,9 +690,10 @@ class Tui(Ui):
     def runs(self, g):
         """As App.runs."""
         state = g.get("agent_status") or "unknown"
+        idle = self.front(g["pane_id"])[1]          # Stop when what is in front cannot be read, whatever the agent's status says
         if g.get("agent"):
             return "" if state in ("idle", "done") else f"{g['agent']} ({state})"
-        return "" if self.front(g["pane_id"])[1] else "a program that is no agent"
+        return "" if idle else "a program that is no agent"
 
     def turn(self, pane):
         """What changes whenever its agent begins or ends a turn."""
@@ -1193,6 +1196,7 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
                 raise Stop(f"{lane} still runs {self.runs(g)}; --force to end it")
             return g
         idle(g)
+        turn = self.turn(lane)
         self.may_close(lane, handback, force)
         with slots().Lock():
             spare = None
@@ -1200,7 +1204,10 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
                 spare = App(lane.rpartition("/")[0] or None, self.run).spare(lane, g)       # its own machine's tabs, whichever was named
             try:
                 self.may_close(lane, handback, force)       # it may have begun something since
-                self.end(lane, idle(self.get(lane))["state"] == "live", lambda: self.release([lane]))
+                live = idle(self.get(lane))["state"] == "live"
+                if self.turn(lane) != turn:                 # begun and ended while the checks ran, so they may have looked too early
+                    raise Stop(f"{lane} stays open: it had another turn meanwhile. Try again")
+                self.end(lane, live, lambda: self.release([lane]))
             except Stop as exc:
                 try:
                     if spare:

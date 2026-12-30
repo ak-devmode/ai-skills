@@ -33,7 +33,7 @@ class Server:
     def pane(self, tab, rect):
         p = f"w1:p{next(self.ids)}"
         self.panes[p] = {"pane_id": p, "tab_id": tab, "workspace_id": tab.split(":")[0], "rect": rect,
-                         "agent_status": "unknown", "cwd": "/old", "foreground_cwd": "/old", "busy": False, "terminal_id": f"term_{p}", "meta": {}}
+                         "agent_status": "unknown", "agent_session": {"value": "s"}, "revision": 1, "cwd": "/old", "foreground_cwd": "/old", "busy": False, "terminal_id": f"term_{p}", "meta": {}}
         return p
 
     def split(self, pane, direction, ratio):
@@ -461,6 +461,7 @@ class TestGate(unittest.TestCase):
         for cmd in ("herdr pane close w1:p2", "herdr --machine homelab2026 workspace close w3", "cd /x && hc kill t9", "hc rm --json t9", "x=$(hc --json kill t9)",
                     "herdr-app do space.close --id sp1", "herdr-app do pane.close --pane pn1", "~/Projects/ai-skills/scripts/herdr-ui.py terminal pane close w1:p2",
                     "herdr-ui.py --ui tui terminal --machine box pane close w1:p2", "herdr tab close w1:t3", "herdr pane close w1:p2; ls --help",
+                    "herdr --session side pane close w1:p2", "herdr --session=side --machine box tab close w1:t3",
                     "herdr pane close --help; hc kill t9"):
             self.assertIn("herdr-ui.py close", d(cmd) or "", cmd)
         for cmd in ("herdr-ui.py close t9", "herdr-slot.py free w1:p2", "herdr pane close --help", "hc get t9", "docker rm -fv x", "echo 'hc kill t9'", "herdr-app do pane.rename --pane x"):

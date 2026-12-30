@@ -795,7 +795,8 @@ written" and the "Edits in working tree" section becomes "Edits that WOULD be ap
 with the same content.
 
 14.4 **The driver then closes its own terminal** (inside Herdr, not under `--dry-run`, and only when 14.0 passed). A `/closeout`
-run by a lane or for one plan of a running scope skips this. First close the lanes (`herdr` §5), have the edits of this
+run by a lane, for one plan of a running scope, or inside another workflow (`/closeout-extended`) skips this: the workflow that
+started it does it as its own last step. First close the lanes (`herdr` §5), have the edits of this
 run committed (§17.2: by the user, or by the caller that has their word), and print the whole summary. Then, as the last
 command of the turn:
 
@@ -804,8 +805,9 @@ command of the turn:
 ```
 
 `<file>` holds the scope's end report, in the scope's own folder; with no report of its own, the archived `progress.md`. In the
-terminal version the command needs this pane's driver registration: if archiving ended it (`/plan` §11.9), register again first
-(`/plan` §5.8.2). The command refuses, with each
+terminal version closing the lanes and this command need the pane's driver registration, so leave out `/plan` §11.9 in the
+archive step: `close-self` ends the registration itself. If it was ended all the same, leave the terminals open and say so: a new
+registration is later than the report, which is then refused. The command refuses, with each
 reason, while the report is not saved and committed, the terminal's folder holds uncommitted work, a lane of the scope is
 open, or a card or an answer waits, and when any of that cannot be read. Do what it names and run it again; if that is not
 yours to do (the user's commit is still pending), leave the terminal open and say why in one line. It never has a `--force`.

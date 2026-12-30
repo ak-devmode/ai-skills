@@ -621,4 +621,12 @@ Touches: `scripts/dispatch-log.py`, `scripts/packet.py`, `scripts/herdr-ui.py`, 
       Have `packet.py` record where it wrote.
 - [ ] [review 13.3-close-r1-13] In the terminal version a dispatch log that is missing on another machine reads as "no lanes there"
       when a driver closes itself. Tell a missing log from an empty one in `dispatch-log.py lanes`.
+- [ ] [review 13.3-close-r2-05] The report check compares the scope's number only, and any committed file of that folder passes.
+- [ ] [review 13.3-close-r2-07] The done signal is looked for under the scope's name and number, not under a run named otherwise
+      (`/concurrency` `<run>`); `/promote` §3.2.1 closes a helper that writes neither file and needs `--force`.
+- [ ] [review 13.3-close-r2-08] Where no queue is used, `/concurrency` §7.2.1 does not yet say to put `none` in
+      `~/.config/decision-queue/url`. Without it every lane stays open.
+- [ ] [review 13.3-close-r2-12] In the terminal version an agent that reports idle while another program is in front counts as idle.
+- [ ] One record would settle most of these: the dispatch record of a lane holds its driver's session, repository, scope, run,
+      hand-back and outbox, and closing reads only that.
 - [ ] [review 13.3-close-r1-17] `/concurrency` §8 describes another moment for closing a lane than `herdr` §5. Point it there.

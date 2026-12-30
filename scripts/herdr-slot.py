@@ -436,7 +436,10 @@ def let_go(a, h):
     ui = herdr_ui()
     tui = ui.Tui(a.machine, run=sh)
     try:
+        turn = None if a.force or not p.get("agent") else tui.turn(a.pane)
         tui.may_close(a.pane, a.handback, a.force)
+        if turn and tui.turn(a.pane) != turn:
+            raise ui.Stop(f"{a.pane} stays open: something else began in it meanwhile. Try again")
     except ui.Stop as exc:
         raise Refused(str(exc))
     p = next((p for p in h.panes() if p["pane_id"] == a.pane), p)       # that took a while

@@ -16,10 +16,10 @@ import sys
 
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?^\s*\2$", re.M | re.S)
 QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\$`]|\\.)*\"")
-RAW = re.compile(r"(?:^|[;&|(\n`]|\bdo\b|\bthen\b)\s*(?:\w+=\S*\s+)*(?:\S*/)?herdr(?:\s+--machine[ =]\S+)?\s+"
+RAW = re.compile(r"(?:^|[;&|(\n`]|\bdo\b|\bthen\b)\s*(?:\w+=\S*\s+)*(?:\S*/)?herdr(?:\s+--(?:machine|session|remote)[ =]\S+)*\s+"
                  r"(pane\s+split|tab\s+create|workspace\s+create)\b")
 CLOSE = re.compile(r"(?:^|[;&|(\n`]|\bdo\b|\bthen\b)\s*(?:\w+=\S*\s+)*(?:\S*/)?"
-                   r"((?:herdr|herdr-ui\.py(?:\s+--ui[ =]\S+)?\s+terminal)(?:\s+--machine[ =]\S+)?\s+(?:pane|tab|workspace)\s+close"
+                   r"((?:herdr|herdr-ui\.py(?:\s+--ui[ =]\S+)?\s+terminal)(?:\s+--(?:machine|session|remote)[ =]\S+)*\s+(?:pane|tab|workspace)\s+close"
                    r"|hc(?:\s+--json)?\s+(?:kill|rm)|herdr-app\s+do\s+(?:pane|tab|space)\.close)\b")
 ENDS = re.compile(r"\b(?:pane|tab|workspace|space)[\s.]+close\b|\bhc\s[^;&|]*\b(?:kill|rm)\b")
 WHY_CLOSE = ("herdr-grid-gate: `{}` ends a terminal without looking at what is lost by it. Use "

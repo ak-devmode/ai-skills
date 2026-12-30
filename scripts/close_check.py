@@ -44,10 +44,10 @@ def top_of(folder):
 
 
 def entries(folder):
-    """The names in a folder, [] when there is none. OSError when it cannot be read: glob would call that empty."""
+    """The names in a folder, [] when there is none. OSError when it cannot be read, or is no folder: glob would call that empty."""
     try:
         return sorted(os.listdir(folder))
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError:
         return []
 
 
@@ -256,11 +256,19 @@ def no_queue():
         return False
 
 
-def open_cards(card, addresses, scope=None):
+ADDRESS = re.compile(r"[a-z0-9][a-z0-9.-]{0,62}/[A-Za-z0-9][A-Za-z0-9:_-]{0,63}", re.I)       # schemas/card.schema.json: address, scope
+SCOPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}/(?:0|[1-9][0-9]{0,3})")
+
+
+def fits(pattern, text):
+    return isinstance(text, str) and bool(pattern.fullmatch(text))
+
+
+def open_cards(card, addresses, scope=None, elsewhere=False):
     """[reasons] from the queue: cards that wait, or whose answer nobody has acted on, asked or owned by one of `addresses`
     (<machine>/<terminal>), or of `scope`. `card`: card.py."""
     try:
-        if no_queue():              # then every question is a packet, which packets() finds
+        if no_queue() and not elsewhere:        # `elsewhere`: the lane's own machine has a queue, whatever this one says. Then every question is a packet, which packets() finds
             return []
         reply = card.get("/api/cards", state=card.WAITING) if card.queue_url() else None
         if reply is None:
@@ -269,7 +277,8 @@ def open_cards(card, addresses, scope=None):
         if not isinstance(reply["cards"], list):
             raise TypeError("the cards are no list")
         for c in reply["cards"]:
-            if not all(isinstance(c[k], str) and c[k] for k in ("id", "state", "scope", "asked_by")) or not isinstance(c["owner"], (str, type(None))):
+            if not all(isinstance(c[k], str) and c[k].strip() for k in ("id", "state")) or not fits(SCOPE, c["scope"]) \
+                    or not fits(ADDRESS, c["asked_by"]) or not (c["owner"] is None or fits(ADDRESS, c["owner"])):
                 raise TypeError("a card does not say whose it is")
             theirs = {(c[k] or "").lower() for k in ("asked_by", "owner")}
             if theirs & want or scope and one_scope(c["scope"], scope):

@@ -69,6 +69,34 @@ class Lanes(World):
         self.put(lane, labels={**self.now(lane)["labels"], "driver": "ak-mba2025/t55"})          # made by another driver, now gone
         self.refused(env, lane, "does not drive", "--force")
 
+    def test_a_turn_during_the_checks_keeps_it_open(self):
+        env, lane = self.finished("app")
+        ended = []
+        def checks(ui, *a, **k): self.put(lane, turn=self.now(lane).get("turn", 0) + 1)       # a whole turn, idle again when they are done
+        with unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(UI.App, "may_close", checks), \
+                unittest.mock.patch.object(UI.App, "end", lambda *a, **k: ended.append(a)):
+            with self.assertRaisesRegex(UI.Stop, "another turn"):
+                UI.App().close(lane)
+        self.assertEqual(ended, [])
+
+    def test_the_terminal_version_reads_what_is_in_front(self):
+        def unread(*a): raise UI.Stop("cannot read what runs in it")
+        with unittest.mock.patch.object(UI.Tui, "front", unread), self.assertRaisesRegex(UI.Stop, "cannot read"):
+            UI.Tui().runs({"pane_id": "w1:p2", "agent": "claude", "agent_status": "idle"})
+
+    def test_free_too_keeps_a_pane_that_had_another_turn(self):
+        env, lane = self.finished("tui")
+        slot, ui, turns = UI.slots(), UI, iter([("s", 1), ("s", 3)])
+        with unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(slot, "herdr_ui", lambda: ui), \
+                unittest.mock.patch.object(ui.Tui, "may_close", lambda *a: None), unittest.mock.patch.object(ui.Tui, "turn", lambda *a: next(turns)), \
+                unittest.mock.patch.object(slot, "is_own", lambda *a: False), unittest.mock.patch.object(slot, "LANES", unittest.mock.Mock()):
+            h = unittest.mock.Mock(there=None)
+            h.panes.return_value = [{"pane_id": lane, "tab_id": "t", "agent": "claude", "agent_status": "idle"}]
+            h.tabs.return_value = [{"tab_id": "t", "label": "lanes"}]
+            h.foreground.return_value = (["zsh"], [], True)
+            with self.assertRaisesRegex(slot.Refused, "something else began"):
+                slot.let_go(unittest.mock.Mock(pane=lane, machine=None, handback=None, force=False), h)
+
     def held(self, scope, session):
         f = Path(self.tmp, ".local/state/decision-queue/turns", session + ".json")
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -149,7 +177,8 @@ class LeftBehind(World):
         cases = [("an untracked file", dirt, "uncommitted work"), ("a staged file", staged, "uncommitted work"),
                  ("the folder it moved to", elsewhere, "uncommitted work"), ("git fails", broken, "git does not say"),
                  ("an open packet", packet, "packet pk-1"),
-                 ("an outbox nobody can read", shut(".decision-queue", "outbox"), "is not known"), ("a folder git cannot open", shut("sub"), "git does not say"), ("a packet without a state", badpacket, "unknown"),
+                 ("an outbox nobody can read", shut(".decision-queue", "outbox"), "is not known"), ("a folder git cannot open", shut("sub"), "git does not say"),
+                 ("an outbox that is no folder", lambda lane: (self.repo / ".decision-queue").write_text("x"), "is not known"), ("a packet without a state", badpacket, "unknown"),
                  ("a card not sent", held("outbox", ""), "not sent"), ("a write refused", held("refused", ""), "refused"),
                  ("an answer not shown", held("unshown", ""), "not been shown"), ("a file nobody can read", held("outbox", "{"), "cannot be read"),
                  ("a card it asked", lambda lane: self.card(content={"asked_by": "ak-mba2025/" + lane}), "card c-1 is open"),
@@ -280,6 +309,16 @@ class Myself(World):
                 return ended, str(exc)
         return ended, ""
 
+    def test_another_conversation_is_another_turn(self):
+        env, me, _ = self.mine("tui")
+        ended, turns = [], iter([("old", 1)] + [("new", 5)] * 50)
+        with unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(UI.Tui, "turn", lambda *a: next(turns)), \
+                unittest.mock.patch.object(UI.Tui, "self_unfinished", lambda *a: []), unittest.mock.patch.object(UI.Tui, "pids", lambda *a: [7]), \
+                unittest.mock.patch.object(UI.Tui, "end_self", lambda *a: ended.append(a)):
+            with self.assertRaisesRegex(UI.Stop, "another turn"):
+                UI.Tui().close_self("9", "x", quiet=0.05, limit=3, poll=0.01)
+        self.assertEqual(ended, [])
+
     def test_it_ends_after_the_turn_and_only_when_nothing_begins(self):
         env, me, _ = self.mine("app")
         self.put(me, status="working")
@@ -310,11 +349,11 @@ class Myself(World):
 class Queue(unittest.TestCase):
     """What the queue answers, taken literally."""
 
-    def ask(self, cards, url="http://q", scope=None):
+    def ask(self, cards, url="http://q", scope=None, **more):
         card = unittest.mock.Mock(WAITING="open", queue_url=lambda: url, get=lambda *a, **k: {"cards": cards})
         with unittest.mock.patch.dict(os.environ, {"HOME": self.home}):
             os.environ.pop("DECISION_QUEUE_URL", None)
-            return "; ".join(CC.open_cards(card, ["m/t1"], scope))
+            return "; ".join(CC.open_cards(card, ["m/t1"], scope, **more))
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -325,7 +364,8 @@ class Queue(unittest.TestCase):
         good = {"id": "c", "state": "open", "scope": "docs/1", "asked_by": "m/t2", "owner": None}
         self.assertEqual((self.ask([]), self.ask([good])), ("", ""))
         self.assertIn("card c is open", self.ask([{**good, "owner": "M/t1"}]))
-        for bad in ({}, "", None, ["x"], [{}], [{**good, "asked_by": None}], [{**good, "asked_by": ["m/t1"]}], [{**good, "owner": 5}], [{**good, "scope": None}]):
+        for bad in ({}, "", None, ["x"], [{}], [{**good, "asked_by": None}], [{**good, "asked_by": ["m/t1"]}], [{**good, "owner": 5}], [{**good, "scope": None}],
+                    [{**good, "owner": ""}], [{**good, "asked_by": " "}], [{**good, "asked_by": "t1"}], [{**good, "scope": "1"}]):
             self.assertIn("not known", self.ask(bad), bad)
 
     def test_a_machine_that_says_it_has_no_queue(self):
@@ -334,6 +374,7 @@ class Queue(unittest.TestCase):
         f.parent.mkdir(parents=True)
         f.write_text("none\n")
         self.assertEqual(self.ask([], url=""), "")
+        self.assertIn("no queue is set", self.ask([], url="", elsewhere=True), "it says nothing about another machine's lane")
         with unittest.mock.patch.dict(os.environ, {"HOME": self.home, "DECISION_QUEUE_URL": "http://q"}):
             self.assertFalse(CC.no_queue(), "an address that is set is asked")
 

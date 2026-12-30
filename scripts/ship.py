@@ -95,8 +95,8 @@ HEADER = ("# ship.toml — /ship config (scope 11). Written by `ship.py init`; h
 
 
 def say(line):
-    """The default output: flushed per line, so a file, tee or pipe sees each step as it happens."""
-    print(line, flush=True)
+    """The default output: flushed per line, so a file, tee or pipe sees each step as it happens. A path that is no text shows its bytes."""
+    print(line.encode("utf-8", "backslashreplace").decode(), flush=True)
 
 
 def home():
@@ -244,20 +244,8 @@ class Engine:
         self.locks = {}  # (repo, level) -> lock oid; None while the take is in flight. Level None: an older whole-repo lock
         self._deploying = {}  # (level, repo, tip, since) -> its deploying commits (deploying)
         self.queue = {}  # repo -> (next try, gap, the Busy last seen) while another run holds its level
-        self.dpath = os.path.join(self.dir, "deadlines.json")
-        try:  # a resume keeps the first deadline of every wait (11.1-r2-13)
-            with open(self.dpath) as fh:
-                self.deadline = json.load(fh)
-        except FileNotFoundError:
-            self.deadline = {}
-        if not isinstance(self.deadline, dict):
-            raise Stop(f"{self.dpath} is not a JSON object — delete it to restart every wait's clock")
-        self.rows, self._held = [], None
-        if os.path.exists(self.jpath):
-            for ln in open(self.jpath):
-                e = json.loads(ln)
-                if "line" in e:
-                    self.seen.add(e["key"])
+        self.dpath, self.deadline = os.path.join(self.dir, "deadlines.json"), {}
+        self.rows, self._held = [], None  # what an earlier process of this run left is read under the lock: hold()
 
     # -- output + journal
     def journal(self, **e):
@@ -328,7 +316,18 @@ class Engine:
                      "or stop it first")
             return False
         self._held = fh
-        prod_yes.settle(self)  # what an earlier try decided, before anything can stop this one
+        es, whole = prod_yes.history(self.jpath) if os.path.exists(self.jpath) else ([], True)
+        if not whole:  # a yes or a no may stand in the part that is lost
+            raise Stop(f"{self.jpath} cannot be read whole, so what this run did and was told is not known — look at it, and start a new run")
+        prod_yes.settle(self, es)  # what an earlier try decided, before anything can stop this one
+        self.seen |= {e["key"] for e in es if "line" in e}
+        try:  # a resume keeps the first deadline of every wait (11.1-r2-13)
+            with open(self.dpath) as fh:
+                self.deadline = json.load(fh)
+        except FileNotFoundError:
+            pass
+        if not isinstance(self.deadline, dict):
+            raise Stop(f"{self.dpath} is not a JSON object — delete it to restart every wait's clock")
         return True
 
     def run(self):
@@ -826,21 +825,22 @@ class Engine:
         """A `yes` already given for exactly this intent: in this process, or journaled by an
         earlier `run`/`resume` of the run. Alex, 2026-12-29: ask once, up front, and keep it, so a
         resume never waits on him again. This reverses 11.1-r1-28's in-process-only rule: a
-        same-user process could forge the journal line, and the agent rule is never to write it."""
+        same-user process could forge the journal line, and the agent rule is never to write it.
+        One that came by a card counts only while the run's record says how it goes out, as `resume` holds that against ship.toml."""
         if getattr(self, "_prod_yes", None) == cur:
             return True
         if not os.path.exists(self.jpath):
             return False
         for ln in open(self.jpath):
             e = json.loads(ln)
-            if e.get("event") == "prod-confirm" and e.get("hash") == cur:
+            if e.get("event") == "prod-confirm" and e.get("hash") == cur and (not e.get("card") or {"slugs", "ways", "ladder"} <= set(self.spec)):
                 self._prod_yes = cur  # the merge's own re-check (intent_still) reads it
                 return True
         return False
 
     def prod_gate(self, cur=None):
         """D42: Alex's `yes` for exactly the plan's intent, asked once per run: typed on the TTY or, where a decision queue
-        is set up, pressed on its card (prod_yes.py), where a typed line counts only once the store says that no press came before it. `cur` is the hash the CLI just planned (the
+        is set up, pressed on its card (prod_yes.py; which of the two counts: the queue's contract, section 13). `cur` is the hash the CLI just planned (the
         up-front ask); otherwise it is re-observed here."""
         cur = cur or make_intent_hash(self.cfg, self.gh, self.spec["scopes"], self.git, self.spec)
         if cur != self.spec["hash"]:
@@ -2011,10 +2011,14 @@ def main(argv=None, gh=None, host=None, ask=None, out=say):
             return init(a.docs, a.project, a.paths, gh, a.org, a.gh_account, a.check, out)
         if a.cmd == "resume":
             spec = json.load(open(os.path.join(home(), "runs", a.run, "run.json")))
-            cfg = load_config(spec["config"])
-            eng = Engine(cfg, spec, gh, host or sl.Host(cfg["deploy"]), ask=ask, out=out)
+            eng = Engine(None, spec, gh, host, ask=ask, out=out)
             if not eng.hold():  # first, as it sends what an earlier try decided, whatever stops this one
                 return 1
+            cfg = eng.cfg = load_config(spec["config"])
+            eng.host = host or sl.Host(cfg["deploy"])
+            if spec.get("ladder", cfg["ladder"]) != cfg["ladder"]:  # its last level is production
+                raise Stop(f"the ladder was {' > '.join(spec['ladder'])} when this run was planned and is {' > '.join(cfg['ladder'])} "
+                           f"in {cfg['_path']} now — start a new run, or put it back and resume")
             for r, was in sorted((spec.get("slugs") or {}).items()):  # an older record has none, and resumes as it always did
                 now = (cfg["repos"].get(r) or {}).get("slug")
                 if now != was:  # PR numbers mean another PR in another repo, and a kept yes would cover it
@@ -2078,7 +2082,7 @@ def main(argv=None, gh=None, host=None, ask=None, out=say):
                 f"{' '.join(spec['migrations']) or 'none'}")
             if a.cmd == "plan":
                 return 0
-            spec["ways"] = {r: way(cfg, r) for r in plan["repos"]}
+            spec["ways"], spec["ladder"] = {r: way(cfg, r) for r in plan["repos"]}, cfg["ladder"]
             os.makedirs(os.path.join(home(), "runs", spec["run"]), exist_ok=True)
             eng = Engine(cfg, spec, gh, host, ask=ask, out=out)
             if not eng.hold():  # before its id can be seen: a second ship.py must not take the run over

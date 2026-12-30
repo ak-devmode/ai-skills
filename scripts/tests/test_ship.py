@@ -1576,6 +1576,20 @@ class ProdGate(Fixture):
         self.assertEqual(self.run_to("main", "s3"), 1)
         self.assertIn("migrations ['svc:migrations/2 add é.sql', 'svc:migrations/3 plain.sql']", self.asked[0])
 
+    def test_a_path_that_is_no_text_stays_the_same_bytes(self):  # 13.3-yes-r1-18, r2-10
+        g = ship.sl.Git(ship.load_config(self.cfg)["repos"]["svc"]["path"])
+        put = lambda *a, inp: subprocess.run(["git", "-C", g.path, *a], input=inp, check=True, capture_output=True).stdout.decode().strip()
+        names = [b"a\rb.sql", b"\xff.sql"]
+        blob = put("hash-object", "-w", "--stdin", inp=b"select 1;\n")
+        tree = put("mktree", "-z", inp=b"".join(b"100644 blob %s\t%s\0" % (blob.encode(), n) for n in names))
+        empty = put("mktree", inp=b"")
+        self.assertEqual(ship.changed(g, empty, tree), ["a\rb.sql", "\udcff.sql"])
+        self.assertEqual(g.run("rev-parse", tree + ":\udcff.sql"), blob)          # and git finds it again by that name
+        ship.sl.intent_hash({"scopes": ["s1"], "prs": {"svc": [1]}, "migrations": ["svc:\udcff.sql"], "after": []})
+        with open(self.t + "/out", "w", encoding="utf-8") as fh, contextlib.redirect_stdout(fh):
+            ship.say("plan: migrations svc:\udcff.sql")
+        self.assertEqual(open(self.t + "/out").read(), "plan: migrations svc:\\udcff.sql\n")
+
     def test_a_stop_and_a_done_notify(self):  # Alex 2026-12-29
         calls = []
 
@@ -2163,8 +2177,11 @@ class LockQueue(LockFixture):
     def test_a_killed_wait_keeps_its_clock_and_its_line(self):
         oid = sl.lock_take(self.g, "staging", "other", "bob", 12)
         eng = self.engine()
+        self.assertTrue(eng.hold())
         self.wants(eng, "staging")
-        again = self.engine()  # SIGKILL: no release ran
+        eng._held.close()  # SIGKILL: no release ran
+        again = self.engine()
+        self.assertTrue(again.hold())  # it reads what is left of the run under its lock
         self.now += 300
         self.assertEqual(self.wants(again, "staging"), "wait")
         self.assertEqual((again.deadline, self.out), (eng.deadline, ["staging svc wait other"]))

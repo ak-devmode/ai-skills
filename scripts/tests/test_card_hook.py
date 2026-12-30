@@ -50,7 +50,7 @@ class Turn(Hook):
         self.assertNotIn("Alex answered", text)
         self.assertIn("the ship.py run takes it", self.card("list", self.SCOPE))
 
-    def test_a_production_card_no_run_waits_at(self):  # 13.3-ship-r1-21, r1-20, r1-23
+    def test_a_production_card_no_run_waits_at(self):
         self.owned()
         open_, pressed = self.promotion(), self.promotion(at=LANE)
         self.store.press(pressed, "promote")
@@ -59,18 +59,18 @@ class Turn(Hook):
         for cid, at in ((open_, DRIVER), (pressed, LANE)):
             with self.as_(at):
                 CARD.call("POST", f"/api/cards/{cid}/wait", {"by": AT[at], "promotion": self.store.cards[cid]["content"]["promotion"], "waits": False})
-        self.card("expire", pressed, "gone", rc=1)                    # it took a press: it may be on its way to say so
-        self.store.later()
         text = self.hook()
-        self.assertRegex(text, r"(?s)prod-declined, a no too.*resume.*decide ID.*no decision:.*expire ID")
+        for told in ("ship.py resume", "card.py decide", "card.py expire"):      # 13.3-yes-r2-11: nobody starts a release from here
+            self.assertNotIn(told, text)
         self.assertRegex(text, rf"(?s)No ship.py run waits at these.*({open_}.*{pressed}|{pressed}.*{open_})")
         self.assertNotIn("Alex pressed", text)
         self.assertNotIn("wait for Alex", text)
         self.assertEqual(self.card("list", self.SCOPE).count("no run waits at it any more"), 2)
-        self.card("expire", open_, "its run is gone")
-        self.card("decide", pressed, "Production approved, as its journal says")
-        self.assertEqual((self.stands(open_), self.stands(pressed)), ("expired", "decided"))
-        self.assertEqual(self.hook(), "")
+        for cid in (open_, pressed):
+            self.card("expire", cid, "its run is gone", rc=1)
+            self.card("decide", cid, "Production approved, as its journal says", rc=1)
+        self.store.later()
+        self.assertEqual((self.stands(open_), self.stands(pressed), self.hook()), ("expired", "expired", ""))
 
     def test_no_longer_the_owner(self):
         self.owned()

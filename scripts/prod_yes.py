@@ -1,20 +1,18 @@
 """Alex's one yes for production (scope 13.3): a press on the queue's card, or typed where ship.py waits.
 
 Approach: ship.py's prod_gate makes one Ask per question, only when a queue address is set and it would ask in the terminal.
-The main thread reads the terminal. A second thread talks to the queue: it sends what ended runs of this computer decided and
-their cards do not say yet, raises the card, says every few seconds that this run waits, and looks in the reply for a press.
-Making room for the card is the store's business: with that first "I wait" it replaces the earlier ones. A queue that is down,
-slow or talking nonsense costs a line on the terminal and never the typing. A typed line counts only after a last "I no longer
-wait", sent at once: the first whole reply to it decides alone, and a press in it wins. Without one, a press heard before counts,
-and then the line. The rules, and every way to a yes, are the queue's contract, section 13.
+The main thread reads the terminal. A second thread talks to the queue: it raises the card, says every few seconds that this
+run waits, and looks in the reply for a press. A card belongs to its run for good: nothing here reads or closes another run's.
+A queue that is down, slow or talking nonsense costs a line on the terminal and never the typing. A typed line counts only
+after a last "I no longer wait", sent at once. What counts when both are there, and every way to a yes, is the queue's
+contract, sections 13.3, 13.4 and 13.7.
 
 A yes is only what `press` accepts: this card, this list, pressed by Alex, in the reply to this run's own wait. The main thread
 alone decides what counted, once. What it writes to the queue about that is in the journal first, then in the outbox, then
-sent, each time with the same id: a run that dies anywhere in between says it later, and once.
+sent, each time with the same id: a run that dies anywhere in between says it when it is resumed, and once. The release
+follows the journal; the card is only the record of it.
 """
 import contextlib
-import fcntl
-import glob
 import importlib.util
 import json
 import os
@@ -52,20 +50,21 @@ def said(reply, card_id, promotion):
     status, r = reply
     if status != 200 or r.get("id") != card_id or r.get("promotion") != promotion or not isinstance(r.get("waited"), bool) or "answer" not in r:
         return None
-    if not isinstance(r.get("unused"), list) or not all(isinstance(c, str) for c in r["unused"]):
-        return None
-    if r.get("state") == "answered":
-        return r if press(reply, card_id, promotion) else None
-    if r.get("state") == "decided":
-        return r if not r["waited"] else None
-    return r if r["answer"] is None and (r.get("state") in STANDS or r.get("state") == "expired" and not r["waited"]) else None
+    state, none = r.get("state"), r["answer"] is None
+    agrees = state == "answered" and given(r["answer"]) or state in STANDS and none \
+        or not r["waited"] and (state == "expired" and none or state == "decided" and (none or given(r["answer"])))
+    return r if agrees else None
 
 
 def press(reply, card_id, promotion):
     """Alex's press in the reply to this run's own wait, or None. Anything not exactly that is no press."""
-    status, r = reply
-    a = r.get("answer")
-    if status != 200 or r.get("id") != card_id or r.get("promotion") != promotion or r.get("state") != "answered" or not isinstance(a, dict):
+    r = said(reply, card_id, promotion)
+    return given(r["answer"]) if r and r["state"] == "answered" else None
+
+
+def given(a):
+    """What a press says, or None if this is not one that the store can have written."""
+    if not isinstance(a, dict):
         return None
     lint = load_card().card_lint
     schema = lint.schema_check.load_schema(lint.SCHEMA)
@@ -128,7 +127,7 @@ def history(path):
 
 
 def closing(es):
-    """{card: (its scope, the write that says what became of it)} for what a journal decided and its card did not say yet."""
+    """{card: (its scope, the write that says what became of it)} for what this run's journal decided and its card did not say yet."""
     over = {e.get("card") for e in es if e.get("event") in ("prod-card-closed", "prod-card-refused")}
     return {e["card"]: (e["scope"], e["close"]) for e in es
             if e.get("event") in ("prod-confirm", "prod-declined") and e.get("close") and e["card"] not in over}
@@ -140,48 +139,6 @@ def write_of(card, cid, scope, body):
     if errs:
         raise ValueError("; ".join(errs))
     return card.item(f"/api/cards/{cid}/decide", body, scope, cid, body["by"])
-
-
-@contextlib.contextmanager
-def held(jpath):
-    """Whether this journal's run is over, and stays so meanwhile: a run holds this lock from before its first line."""
-    try:
-        with open(os.path.join(os.path.dirname(jpath), ".lock")) as fh:
-            try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                yield False
-            else:
-                yield True
-    except FileNotFoundError:
-        yield False
-
-
-def left_over(card, jpath, tell):
-    """[(journal, write)] of what this computer's other ended runs decided and their cards do not say yet: now in the outbox.
-    `tell` names a card whose journal cannot be read whole: it may have been approved."""
-    out = []
-    for path in sorted(glob.glob(os.path.join(glob.escape(os.path.dirname(os.path.dirname(jpath))), "*", "journal.jsonl"))):
-        try:
-            with open(path, "rb") as fh:
-                if path == jpath or b'"prod-card"' not in fh.read():
-                    continue
-            with held(path) as over:
-                if not over:
-                    continue
-                es, whole = history(path)
-                decided = closing(es)
-                for cid, (scope, body) in decided.items():
-                    it = write_of(card, cid, scope, body)
-                    card.keep(it)
-                    out.append((path, it))
-            done = {e.get("card") for e in es if e.get("event") in ("prod-confirm", "prod-declined")}
-            for cid in [e["card"] for e in es if e.get("event") == "prod-card" and e.get("card") not in done]:
-                if not whole:
-                    tell(f"Card {cid}: whether it was approved cannot be read in {path}")
-        except (OSError, KeyError, TypeError, ValueError) as exc:
-            tell(f"{path}: what it decided cannot be sent: {type(exc).__name__}: {exc}")
-    return out
 
 
 APPROVED = "Production approved, the run goes on"
@@ -200,7 +157,7 @@ class Ask:
         self.sent = self.raised = self.waited = False
         self.heard = None                                    # a press the queue thread saw
         self.proof = self.took = None                        # what counted: set once, by the main thread
-        self.last, self.told = None, set()
+        self.last = None
 
     # ---- the terminal
 
@@ -260,7 +217,8 @@ class Ask:
             self.over.set()
 
     def stop(self):
-        """This run waits no longer. The press the store took before it heard so, or None: its first whole reply decides alone."""
+        """This run waits no longer. The press the store took before it heard so, or None: its first whole reply decides, but a
+        "Not now" once heard stands, whatever comes after it."""
         self.end()
         if not self.waited:
             return None                                      # it was never told that a run waits, so it takes no press
@@ -268,7 +226,7 @@ class Ask:
             reply = self.say_waits(False, LAST)
             r = said(reply, self.id, self.promotion)
             if r and not r["waited"]:
-                return press(reply, self.id, self.promotion)
+                return self.heard if self.heard and self.heard["option"] == "not_now" else press(reply, self.id, self.promotion)
             if self.no_more(reply):
                 break
         return self.heard                                    # looked at once: what the other thread hears later counts for nothing
@@ -280,16 +238,8 @@ class Ask:
             self.last = line
             self.notes.put(plain(line, 300))
 
-    def once(self, line):
-        if line not in self.told:
-            self.told.add(line)
-            self.notes.put(plain(line, 300))
-
     def say_waits(self, waits, timeout):
-        reply = self.card.call("POST", f"/api/cards/{self.id}/wait", {"by": self.me, "promotion": self.promotion, "waits": waits}, timeout)
-        for cid in (said(reply, self.id, self.promotion) or {"unused": []})["unused"]:
-            self.once(f"What you pressed on the earlier card {cid} did nothing: this newer card replaced it. Answer here again")
-        return reply
+        return self.card.call("POST", f"/api/cards/{self.id}/wait", {"by": self.me, "promotion": self.promotion, "waits": waits}, timeout)
 
     def no_more(self, reply):
         return reply[0] in (404, 409) and self.card.verdict("/wait", *reply) in ("refused", "card")
@@ -302,7 +252,6 @@ class Ask:
             if errs:
                 return self.note(f"No card for this release, so type here: {'; '.join(errs)}")
             self.scope = doc["scope"]
-            self.earlier()
             with self.gate:
                 if self.over.is_set():
                     return
@@ -350,21 +299,6 @@ class Ask:
         self.note("The queue does not answer properly, so type here. A card may follow when it does")
         return True
 
-    def earlier(self):
-        """What ended runs decided goes before this card, which replaces theirs: "gone out" must not become "replaced"."""
-        for path, it in left_over(self.card, self.jpath, self.once):
-            if self.over.is_set():
-                return
-            how, reply = self.card.kept(it)
-            if how == "queued":                              # it goes before the card, whenever that is
-                return
-            if how == "refused":
-                self.once(f"Card {it['card']} does not say what its run decided: {self.card.explain(reply)}")
-            with held(path) as over:
-                if over:                                     # else that run does it itself
-                    with open(path, "a") as fh:
-                        fh.write(json.dumps({"event": "prod-card-closed" if how == "ok" else "prod-card-refused", "card": it["card"]}) + "\n")
-
     # ---- afterwards
 
     def result(self, decision):
@@ -394,7 +328,7 @@ def finish(card, cid, scope, body, journal, out):
         try:
             end.append(card.kept(it))
         except (Exception, SystemExit) as exc:
-            end.append(("queued", {"why": f"{type(exc).__name__}: {exc}"}))
+            end.append(("not known", {"why": f"{type(exc).__name__}: {exc}"}))
     try:
         it = write_of(card, cid, scope, body)
         card.keep(it)
@@ -404,7 +338,7 @@ def finish(card, cid, scope, body, journal, out):
     t.start()
     t.join(SAVE)
     how, reply = end[0] if end else ("queued", {})
-    if how != "queued":
+    if how in ("ok", "refused"):
         journal(event="prod-card-closed" if how == "ok" else "prod-card-refused", card=cid)
     if how != "ok":
         out(f"card {cid}: not closed ({how}{': ' + plain(card.explain(reply), 200) if reply else ''}); what counted here stays as it is")
@@ -427,10 +361,11 @@ def start(eng, promotion):
     return Ask(card, promotion, lambda: content(eng.plan["intent"], promotion, eng.cfg["_docs"], eng.titles(), slugs), eng.journal, eng.jpath, eng.out)
 
 
-def settle(eng):
-    """What this run decided before, and ended before its card said so. Whatever stops it next, its card says it."""
+def settle(eng, es):
+    """What this very run decided before, by its journal `es`, and ended before its card said so. Whatever stops it next, its
+    card says it. The caller holds the run's lock."""
     try:
-        left = closing(history(eng.jpath)[0])
+        left = closing(es)
         card = load_card() if left else None
         if card and card.queue_url():
             for cid, (scope, body) in left.items():

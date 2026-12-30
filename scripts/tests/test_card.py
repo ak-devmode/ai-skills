@@ -225,7 +225,7 @@ class CardBase(HerdrBase):
         self.card("take-over", self.SCOPE, at=at, session=session)
 
     def stands(self, cid):
-        return self.store.cards[cid]["state"]
+        return self.store.state(cid)
 
     def posts(self, end=""):
         return [b for m, p, b in self.store.calls if m == "POST" and p.endswith(end)]

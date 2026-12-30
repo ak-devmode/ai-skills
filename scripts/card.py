@@ -306,15 +306,16 @@ def keep(it):
 
 def kept(it):
     """Send the outbox: what became of the write that `keep` put there, (ok|refused|queued, reply). Without a trace of it another
-    process sent it, or it is lost: it is sent again, as the store takes one id once. Only a receipt is `ok`."""
+    process sent it, or it is lost: it is put there again, as the store takes one id once. Only a receipt is `ok`."""
     first = it["body"]["id"]
-    got = deliver().get(first)
-    for name, how in (("outbox", "queued"), ("refused", "refused")):
-        got = got or next(((how, {"why": i.get("why", "it waits behind another")}) for _, i in files(name) if i["body"]["id"] == first), None)
-    if not got:
-        how, reply = send(it["path"], it["body"])
-        got = (how if how in ("ok", "refused") else "queued", reply)
-    return got
+    for _ in range(2):
+        got = deliver().get(first)
+        for name, how in (("outbox", "queued"), ("refused", "refused")):
+            got = got or next(((how, {"why": i.get("why", "it waits behind another")}) for _, i in files(name) if i["body"]["id"] == first), None)
+        if got:
+            return got
+        keep(it)
+    return "queued", {"why": "it left no trace, so it is there again"}
 
 
 def deliver(own=None):
@@ -377,7 +378,7 @@ def explain(reply):
     error, who = reply.get("error"), reply.get("owner") or "nobody"
     return {"not_owner": f"you no longer own this scope: {who} has it. Stop work on it and tell Alex",
             "needs_alex": "this is a one-way door: only Alex closes it, on the card itself",
-            "wrong_state": f"the card is {reply.get('state')}, so this is not allowed",
+            "wrong_state": f"the card is {reply.get('state')}, so this is not allowed" + (f": {reply['why']}" if reply.get("why") else ""),
             }.get(error, " ".join(filter(None, [str(error or ""), str(reply.get("why") or "")])) or "no reason given")
 
 

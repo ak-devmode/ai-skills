@@ -7,7 +7,8 @@ real_store.py puts the queue's own store behind the same names; the tests are th
   url            its address
   alex(id, words=None, option=None, keep=False)     he answers; undo(ruling): he takes a ruling back
   press(id, option, promotion=None)                 he presses "promote" or "not_now" on a production card
-  later()        31 seconds pass: a run that says nothing more is gone
+  later()        31 seconds pass: a run that says nothing more is over, and so is its card
+  state(id)      how a card is shown
   cards, events  what is stored
   down           True: every request gets 503       lose = n: the next n POSTs are done, but their reply is lost
 """
@@ -153,12 +154,12 @@ class FakeStore(Queue):
 
     def wanted(self, c, ask):
         unread = c["state"] == "answered" and c["content"]["kind"] != "promotion" and not any(r["turn"] == self.turn(c) for r in c["reads"])
-        return ("state" not in ask or c["state"] in ask["state"].split(",")) and ask.get("scope", c["scope"]) == c["scope"] \
+        return ("state" not in ask or self.shown(c) in ask["state"].split(",")) and ask.get("scope", c["scope"]) == c["scope"] \
             and ("machine" not in ask or (c["owner"] or "").startswith(ask["machine"] + "/")) and ("unread" not in ask or unread)
 
     def view(self, c):
         k = c["content"]
-        return {**{f: c[f] for f in ("id", "scope", "phase", "state", "owner", "decision", "answer", "said", "waits", "ruling")},
+        return {**{f: c[f] for f in ("id", "scope", "phase", "owner", "decision", "answer", "said", "waits", "ruling")}, "state": self.shown(c),
                 **{f: k.get(f) for f in ("business", "environment", "kind", "door", "asked_by", "blocks_phase", "task", "pattern", "pr", "promotion", "release")},
                 "waited": self.waited(c),
                 "summary": {f: k[f] for f in ("question", "consequence", "options", "recommended") if f in k},
@@ -182,7 +183,7 @@ class FakeStore(Queue):
         c = self.cards[k["id"]] = {
             "id": k["id"], "content": k, "scope": k["scope"], "phase": k.get("phase"), "state": "open", "decision": None, "answer": None, "said": None,
             "owner": k["asked_by"] if k["scope"].endswith("/0") else s["owner"], "reads": [], "delivery": None, "delivery_turn": None, "ruling": None,
-            "stopped": False, "unused": [], "n": len(self.cards),
+            "stopped": False,
             "waits": [{"phase": k["phase"], "from": k["created_at"], "to": None}] if k["blocks_phase"] and not r else []}
         if r:
             c.update(decision=f"Your ruling of {r['created_at'][:10]}: {r['answer']}"[:200], ruling=r["id"])
@@ -210,14 +211,13 @@ class FakeStore(Queue):
         at = self.waits_at.get(c["id"])
         return self.undecided(c) and not c["stopped"] and at is not None and self.clock() - at < 30
 
-    def gone(self, c):
-        """Whether the run behind this undecided card is over: one that was told of a press may still be on its way to say so."""
-        return c["stopped"] and not c["answer"] or self.clock() - max(self.since, self.heard.get(c["id"], self.since)) >= 30
+    def shown(self, c):
+        """Its state for every reader: an undecided production card is over once its run is silent. Stored nowhere."""
+        over = self.undecided(c) and "release" in c["content"] and self.clock() - max(self.since, self.heard.get(c["id"], self.since)) >= 30
+        return "expired" if over else c["state"]
 
-    def over(self, c, body):
-        self.own(c, body)
-        if not self.gone(c):
-            raise No(409, "wrong_state", state=c["state"], why="its run may still be there")
+    def state(self, cid):
+        return self.shown(self.cards[cid])
 
     def run_of(self, c, body):
         if body["by"] != c["content"]["asked_by"]:
@@ -227,25 +227,17 @@ class FakeStore(Queue):
         if c["content"]["kind"] != "promotion" or c["content"]["promotion"] != body["promotion"]:
             raise No(409, "wrong_state", state=c["state"])
         self.run_of(c, body)
-        waits = body["waits"] and c["state"] in WAITS and not c["stopped"]
-        for old in self.cards.values() if waits else ():         # the earlier cards that this one makes pointless
-            if (self.undecided(old) and "release" in old["content"] and old["n"] < c["n"] and (
-                    old["content"]["asked_by"] == body["by"] or old["scope"] == c["scope"] and not old["answer"] and self.gone(old))):
-                if old["answer"]:
-                    c["unused"].append(old["id"])
-                old["answer"] = None
-                self.move(old, "expired", "replaced")
-        if not body["waits"]:
-            c["stopped"] = c["stopped"] or self.undecided(c)
-        self.hear(c, waits)
-        return {"id": c["id"], "promotion": body["promotion"], "state": c["state"], "waited": self.waited(c), "answer": c["answer"], "unused": c["unused"]}
+        if self.undecided(c) and not c["stopped"]:            # any other says nothing new
+            c["stopped"] = not body["waits"]
+            self.hear(c, body["waits"])
+        return {"id": c["id"], "promotion": body["promotion"], "state": c["state"], "waited": self.waited(c), "answer": c["answer"]}
 
     def own(self, c, body, asker=False):
         if body["by"] != c["owner"] and not (asker and body["by"] == c["content"]["asked_by"]):
             raise No(409, "not_owner", owner=c["owner"])
 
-    def closes(self, c, ok):
-        if c["state"] in WAITS and c["content"]["door"] == "one-way":
+    def closes(self, c, ok, waiting=False):
+        if not waiting and c["state"] in WAITS and c["content"]["door"] == "one-way":
             raise No(409, "needs_alex")
         if not ok:
             raise No(409, "wrong_state", state=c["state"])
@@ -276,8 +268,7 @@ class FakeStore(Queue):
     def decide(self, c, body):
         kind, proof = c["content"]["kind"], body.get("proof")
         if proof and "promotion" in proof:
-            if kind != "promotion" or c["state"] not in (*WAITS, "answered"):
-                raise No(409, "wrong_state", state=c["state"])
+            self.closes(c, self.undecided(c), waiting=self.undecided(c))      # however late it comes
             if proof["promotion"] != c["content"]["promotion"]:
                 raise No(400, "invalid", why="is not this card's promotion")
             if "pressed" in proof or "release" in c["content"]:      # an older ship.py's card has no list: any agent closes it
@@ -290,29 +281,24 @@ class FakeStore(Queue):
             if proof.get("merged") != c["content"].get("pr"):
                 raise No(400, "invalid", why="names another pull request")
             self.closes(c, c["state"] == "open" and c["content"]["door"] == "two-way")
+        elif kind == "promotion":                             # only its run says what it did, with the proof
+            self.closes(c, False)
         elif "words" in body:
             self.own(c, body, asker=True)
             self.closes(c, c["state"] == "open" and kind in ("decision", "merge"))
             c["answer"] = {"id": body["id"], "words": body["words"], "option": None, "at": now(), "from": "terminal"}
-        elif self.undecided(c):                               # what its journal says, once its run cannot
-            self.over(c, body)
         else:
             self.own(c, body)
             if c["state"] == "open" and c["content"]["door"] == "two-way" and kind in ("decision", "merge"):
                 raise No(400, "invalid", why="words: an open card closes on Alex's words")
-            self.closes(c, c["state"] == "answered" and kind != "promotion")
+            self.closes(c, c["state"] == "answered")
         c["decision"] = body["decision"]
         self.move(c, "decided")
         return {"state": "decided"}
 
     def expire(self, c, body):
-        alarm = c["content"]["kind"] == "alarm"
-        if self.undecided(c):
-            self.over(c, body)
-            c["answer"] = None
-        else:
-            self.own(c, body, asker=alarm)
-            self.closes(c, c["state"] == "open")
+        self.own(c, body, asker=c["content"]["kind"] == "alarm")
+        self.closes(c, c["state"] == "open")
         self.move(c, "expired", body["why"])
         return {"state": "expired"}
 
@@ -324,7 +310,7 @@ class FakeStore(Queue):
         mine = [c for c in self.cards.values() if c["scope"] == scope]
         for c in mine:
             c["owner"] = body["by"]
-        return {"owner": body["by"], "turn": body["id"], "cards": sum(c["state"] in (*WAITS, "answered") for c in mine)}
+        return {"owner": body["by"], "turn": body["id"], "cards": sum(self.shown(c) in (*WAITS, "answered") for c in mine)}
 
     def end(self, c, to):
         if c["content"]["kind"] == "alarm":
@@ -345,7 +331,7 @@ class FakeStore(Queue):
         s["ended"].append(body["phase"])
         s["next"][body["phase"]] = body["next_phase"]
         for c in self.cards.values():
-            if c["scope"] == scope and (c["phase"] == body["phase"] or not c["phase"] and not body["next_phase"]):
+            if c["scope"] == scope and self.shown(c) == c["state"] and (c["phase"] == body["phase"] or not c["phase"] and not body["next_phase"]):
                 how = "answered" if c["state"] == "answered" else self.end(c, body["next_phase"]) if c["state"] in WAITS else None
                 if how:
                     out[how].append(c["id"])

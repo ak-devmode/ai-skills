@@ -125,6 +125,9 @@ class RealStore(Queue):
     def rulings(self):
         return {r["id"]: r for r in self.got("/api/rulings")["rulings"]}
 
+    def state(self, cid):
+        return self.got("/api/cards/" + cid)["state"]
+
     def scope(self, name):
         return self.got("/api/scopes/" + name)
 

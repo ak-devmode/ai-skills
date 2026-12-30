@@ -463,7 +463,7 @@ apply the rules the lineage started with. An unstamped or malformed root is vers
 `text` · `fix` · `target` · `capped` · `reopens` (only when set: the `finding_id` of an
 earlier finding of the unit this one is — the original defect not fully fixed; `record` drops a
 link to an unknown ID with a warning, review/SKILL.md §5.1) · `advisory` (only when set: a
-`local-maxima` finding from a non-codex reviewer — logged and disposed, never a stop or a packet,
+`local-maxima` finding from a non-codex reviewer — logged and disposed, never a stop or a card,
 review/SKILL.md §3.5). IDs are assigned in severity order.
 
 6.2 **`disposition`** records: `schema` · `ts` · `finding_id` · `disposition`

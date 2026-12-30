@@ -376,7 +376,8 @@ class Raise(CardBase):
         png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0))
                + chunk(b"IDAT", zlib.compress(b"\0\xff")) + chunk(b"IEND", b""))          # one white pixel
         name = self.tmp + "/a.png"
-        card = {"detail": {"story": "s", "images": [{"caption": "Now", "png": name}]}}
+        self.env["DQ_UI_DEMO_TENANT"] = "demo"
+        card = {"detail": {"story": "s", "images": [{"caption": "Now", "png": name, "tenant": "demo"}]}}
         for cut in (png[:-1], png[:20], b""):                                      # r1-15: a file that is still being written
             with open(name, "wb") as f:
                 f.write(cut)
@@ -386,6 +387,15 @@ class Raise(CardBase):
             f.write(png)
         cid = self.raised(**card)
         self.assertTrue(self.store.cards[cid]["content"]["detail"]["images"][0]["png"].startswith("data:image/png;base64,iVBOR"))
+        n = len(self.posts())
+        for tenant, demo in (("real", "demo"), (None, "demo"), ("demo", ""), ("", ""), (None, None)):     # 13.2-switch-r1-13
+            with self.subTest(tenant=tenant, demo=demo):
+                self.env.pop("DQ_UI_DEMO_TENANT", None)
+                if demo is not None:
+                    self.env["DQ_UI_DEMO_TENANT"] = demo
+                image = {"caption": "Now", "png": name, **({} if tenant is None else {"tenant": tenant})}
+                self.assertIn("demo tenant", self.card("raise", self.file(detail={"story": "s", "images": [image]}), rc=1))
+        self.assertEqual((len(self.posts()), self.box()), (n, []))
 
     def test_what_alex_cannot_read_cold_never_leaves(self):
         for more in ({"question": "Is QZX done?"}, {"consequence": "tbd"}, {"options": None}, {"scope": "9"}, {"ruling": "ru-" + "0" * 16}):
@@ -678,12 +688,16 @@ class Outbox(CardBase):
         self.assertIn("QUEUED, not sent yet", out)
         cid = re.search(r"cd-\w+", out).group()
         self.assertIn("QUEUED", self.card("decide", cid, "Hidden", "--words", "hide them"))
-        self.assertIn("QUEUED", self.card("phase-end", self.SCOPE, "9.1", "none"))
+        for _ in range(2):                                             # 13.2-switch-r1-09: not ended, so no Done; asked for once
+            self.assertIn("has not ended yet", self.card("phase-end", self.SCOPE, "9.1", "none", rc=1))
+        self.assertEqual(sum(i["path"].endswith("/phase-end") for i in self.box()), 1)
         self.assertIn("still wait", self.card("send", rc=1))
         self.store.down = False
         self.card("send")
         self.assertEqual((self.stands(cid), self.box()), ("decided", []))
         self.assertEqual(self.store.scope(self.SCOPE)["ended"], ["9.1"])
+        self.assertIn("has ended already", self.card("phase-end", self.SCOPE, "9.1", "none"))         # r1-10
+        self.assertEqual(len(self.posts("/phase-end")), 1)
         self.assertEqual(os.stat(self.tmp + "/.local/state/decision-queue/outbox").st_mode & 0o777, 0o700)
 
     def test_one_lock_whatever_the_environment_says(self):  # r1-13
@@ -838,6 +852,7 @@ class Outbox(CardBase):
         self.assertEqual(len(self.box()), 2)
 
     def test_the_address_from_the_file(self):
+        self.owned()                                             # a machine that has a queue, and no address for it here
         url = self.env.pop("DECISION_QUEUE_URL")
         self.assertIn("QUEUED", self.card("raise", self.file()))
         os.makedirs(self.tmp + "/.config/decision-queue")
@@ -846,6 +861,68 @@ class Outbox(CardBase):
         self.card("send")
         self.assertEqual(len(self.store.cards), 1)
 
+    def test_without_a_queue_the_question_goes_to_the_terminal(self):  # 13.2-switch
+        self.env.pop("DECISION_QUEUE_URL")
+        for text in (None, "none\n"):
+            if text:
+                os.makedirs(self.tmp + "/.config/decision-queue")
+                with open(self.tmp + "/.config/decision-queue/url", "w") as f:
+                    f.write(text)
+            for card in (self.file(), self.tmp + "/no-such-file"):      # said before the card is looked at
+                out = self.card("raise", card, rc=4)
+                self.assertRegex(out, r"\A[^\n]*no decision queue[^\n]*ask[^\n]*terminal[^\n]*\n\Z")
+        self.assertEqual((self.box(), self.store.cards), ([], {}))
+
+    def test_without_a_queue_a_driver_has_no_card_work(self):  # 13.2-switch: every driver runs these
+        self.env.pop("DECISION_QUEUE_URL")
+        for cmd in (("take-over", self.SCOPE), ("phase-end", self.SCOPE, "9.1", "none"), ("list", self.SCOPE)):
+            self.assertRegex(self.card(*cmd), r"\A[^\n]*no decision queue[^\n]*\n\Z")
+        self.assertEqual(self.box(), [])
+        self.assertFalse(os.path.exists(self.tmp + "/.local/state/decision-queue/turns"))
+        # what waits here is never hidden behind it
+        self.env["DECISION_QUEUE_URL"] = "http://127.0.0.1:9"
+        self.card("raise", self.file())
+        self.env.pop("DECISION_QUEUE_URL")
+        self.assertIn("Not sent yet", self.card("list", self.SCOPE, rc=1))
+
+    def test_a_phase_end_without_its_phase_is_not_readable(self):  # 13.2-switch-r2-15: it was a KeyError
+        self.card("take-over", self.SCOPE)
+        self.store.down = True
+        self.card("phase-end", self.SCOPE, "9.1", "none", rc=1)
+        box = f"{self.tmp}/.local/state/decision-queue/outbox"
+        name, = os.listdir(box)
+        with open(f"{box}/{name}") as f:
+            doc = json.load(f)
+        del doc["body"]["phase"]
+        with open(f"{box}/{name}", "w") as f:
+            json.dump(doc, f)
+        self.assertIn("cannot be read", self.card("phase-end", self.SCOPE, "9.1", "none", rc=1))
+
+    def test_what_is_left_here_is_not_hidden_without_a_queue(self):  # 13.2-switch-r1-12
+        self.env.pop("DECISION_QUEUE_URL")
+        for box in ("outbox", "refused", "unshown"):
+            with self.subTest(box):
+                folder = f"{self.tmp}/.local/state/decision-queue/{box}"
+                os.makedirs(folder, exist_ok=True)
+                with open(folder + "/1.json", "w") as f:
+                    f.write("not json")
+                self.assertIn("cannot be read", self.card("list", self.SCOPE, rc=1))
+                self.assertIn("cannot be read", self.card("list", rc=1))        # r2-10: with no scope, too
+                for cmd in (("take-over", self.SCOPE), ("phase-end", self.SCOPE, "9.1", "none")):
+                    self.assertNotIn("nothing to do", self.card(*cmd, rc=1))
+                os.unlink(folder + "/1.json")
+
+    def test_an_address_nobody_can_read_is_not_a_missing_queue(self):  # 13.2-switch-r1-16
+        self.env.pop("DECISION_QUEUE_URL")
+        os.makedirs(self.tmp + "/.config/decision-queue")
+        with open(self.tmp + "/.config/decision-queue/url", "wb") as f:
+            f.write(b"\xff\xfehttp")
+        self.assertIn("QUEUED, not sent yet", self.card("raise", self.file()))
+        self.assertEqual(len(self.box()), 1)
+        out = self.card("list", self.SCOPE, rc=1)
+        self.assertIn("does not answer", out)
+        self.assertNotIn("Traceback", out)
+
 
 class Read(CardBase):
     def answered(self, **more):
@@ -853,6 +930,12 @@ class Read(CardBase):
         cid = self.raised(**more)
         self.store.alex(cid, option="2")
         return cid
+
+    def test_it_says_who_asked_and_about_which_code(self):  # 13.2-switch-r1-02, -05
+        self.owned()
+        cid = self.raised(at=LANE, code={"repo": "app", "branch": "feature/x", "head_sha": "a" * 40})
+        self.store.alex(cid, option="2")
+        self.assertIn(f"Asked by {AT[LANE]}, about app feature/x at {'a' * 40}", self.card("read", cid))
 
     def test_a_lost_reply_is_not_an_earlier_read(self):
         cid = self.answered()
@@ -934,14 +1017,18 @@ class Read(CardBase):
         """Said, and `send` saves it: also when the collector sent the phase's end."""
         cid = self.answered(blocks_phase=True)
         self.store.down = True
-        self.assertIn("waiting time of app/9 not saved", self.card("phase-end", self.SCOPE, "9.1", "none"))
+        self.assertIn("has not ended yet", self.card("phase-end", self.SCOPE, "9.1", "none", rc=1))
         self.store.down = False
         with self.as_(DRIVER):
             CARD.deliver()
         fake, real = mock.Mock(), CARD.load
         with mock.patch.object(CARD, "load", lambda name: fake if name == "card_wait" else real(name)):
             self.card("send")
-        self.assertEqual([[c["id"] for c in call.args[0]] for call in fake.record.call_args_list], [[cid]])
+            up = CARD.get                                  # 13.2-switch-r1-09: the end is known, the list is not: no Done yet
+            with mock.patch.object(CARD, "get", lambda path, **q: None if path == "/api/cards" else up(path, **q)):
+                self.assertIn("waiting time of app/9 not saved", self.card("phase-end", self.SCOPE, "9.1", "none", rc=1))
+            self.card("phase-end", self.SCOPE, "9.1", "none")
+        self.assertEqual([[c["id"] for c in call.args[0]] for call in fake.record.call_args_list], [[cid]] * 2)
 
 
 class NoAnswerFromAnAgent(unittest.TestCase):

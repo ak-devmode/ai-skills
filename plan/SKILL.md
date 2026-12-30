@@ -1,6 +1,6 @@
 ---
 name: plan
-version: 3.28.0
+version: 3.29.0
 effort: high
 description: |
   Execute tasks from a structured plan document step by step, logging progress and
@@ -228,7 +228,7 @@ Everything except a Resume Context block is append-only.
 ## 5. Phase 0: Pre-flight (Runs Once Per Plan)
 
 Before executing any tasks, run Phase 0. If it already appears in PROGRESS.md as ✅ DONE, skip it, except
-§5.8.2: every session that drives the plan registers, a resumed one too.
+§5.8.2: every session that drives the scope inside Herdr, a resumed one too, registers and takes it over before it goes on.
 
 5.1 Verify all file paths referenced in the plan's **Input** fields actually exist. List any that don't.
 
@@ -388,8 +388,11 @@ scope's Primary repo (Alex 97, 10.3-r6-04):
   `~/Projects/ai-skills/scripts/dispatch-log.py --scope <scope> --status driver --pane "$HERDR_PANE_ID"`.
 - **Herdr app** (`$HC_TERMINAL_ID` is set): `--map "<the scope's folder>"` instead of `--pane`. It puts the plan map in a tab
   beside this terminal, once. A line about the map on stderr changes nothing for the driver: go on.
+- **Both, once that exits 0:** `~/Projects/ai-skills/scripts/card.py take-over <plans repo>/<N>`, also when the scope has no
+  card yet and when the driver moved here from another machine. Answers come to the terminal that ran it; without
+  one they wait for a driver (§6.9).
 
-Who may pass `--driver` to `packet.py` and `driver-merge.py` (the one statement of this rule):
+Who may pass `--driver` to `driver-merge.py` (the one statement of this rule):
 - **Terminal version of Herdr:** only the pane the driver registered, in the session that
   registered it (the record carries `$CLAUDE_CODE_SESSION_ID`; a pane id herdr reuses for a new
   session is not the driver).
@@ -405,7 +408,7 @@ What the registration itself answers:
   launching it. Carry on with the plan as a lane: never pass `--driver`, never merge or
   post; report by printing in the pane.
 - **Exit 3, any other reason** (no session id, unreadable log) — tell Alex; in the terminal version, until it
-  registers, this driver's packets stay in its outbox and it cannot merge.
+  registers, this driver cannot merge.
 The registration ends at §11.9. A registration nobody closed is harmless: the session
 binding means no later session in that pane id inherits it.
 
@@ -561,20 +564,21 @@ explicitly: on a direct-to-main repo a branch diff is empty by construction.
    `~/Projects/ai-skills/scripts/driver-merge.py merge --repo <repo> --pr <n> --scope <scope
    folder> --unit {N}.{P} --driver --method merge` (never squash: `/promote` picks each
    develop PR's merge commit, and `--driver` without `--method` is refused). A PR that is already
-   merged, or held for `/closeout` (§11.6.1), needs nothing here.
+   merged, or held for `/closeout` (§11.6.1), needs nothing here. Exit 3: it is merged, only the merge log lacks it; do
+   what `MERGE-UNLOGGED` says, never merge again, and go on.
    Run `check` first if you want the conditions without acting. The script decides, not you: it merges only when CI is green with real runs (no
    checks, or skipped-only, is not green), the review is SHIP or accepted by the user and saw the PR's
    head, every code commit in the PR sits in one of the unit's review ranges, the gate
    (run `--blocking`) reads `pass`, and the base is `develop` (code
    repos) or `main` (kalpa-docs, pmg-docs, ai-skills). A code repo's `main` is production: it is
    refused, also where the repo has no staging, and Alex starts that merge himself (§6.9). A degraded review (fallback or lean)
-   still merges, flagged on the ticker; `--admin` is used only when GitHub says a review
+   still merges, flagged on the `MERGED` line; `--admin` is used only when GitHub says a review
    approval is missing (`reviewDecision` REVIEW_REQUIRED), the base's protection is exactly
    the modelled shape — an allowlist (Alex 97): non-strict required checks plus required
    reviews, everything else off; any other setting, strict checks, or a key the script does
    not know refuses it (`--admin` would bypass it unread), and every required check of the base is present on the head with every entry of its name SUCCESS (a required job
    skipped by `if:` counts, as on GitHub; one that never reported does not). Any other
-   BLOCKED is refused. Each merge posts a `merged` event (repo, PR, sha).
+   BLOCKED is refused.
    - **Every PR goes in the scope's PR block first** — lane or driver, merged or not:
      `~/Projects/ai-skills/scripts/ship.py prblock add <scope>/progress.md --repo <repo dir
      name> --pr <n> --unit {N}.{P} --title "<PR title>"` (idempotent; never hand-edit the
@@ -586,10 +590,8 @@ explicitly: on a direct-to-main repo a branch diff is empty by construction.
    - **`NOT MERGED`** prints why, and `next:` says who acts; it raises no card. On `alex`, find the
      cause and fix it if you can; only a step that is his goes to him, in the terminal. Otherwise fix the condition and re-run — except the `driver` condition: a refused pane is a lane, which never merges; stop.
    - **`MERGED-ELSEWHERE`** means the PR merged, but not at the head this run checked
-     (the head moved, someone else merged): no `merged` event. Run `/review` on
+     (the head moved, someone else merged). Run `/review` on
      the commits that landed unchecked, and name them in the phase report.
-   - **Exit 4** means the merge landed but the ticker event did not: run `packet.py
-     flush --driver`, and tell Alex if it still fails.
    - Only the driver merges (§5.8.2 says who that is); anyone else is refused whatever `--driver`
      says. Nobody turns on GitHub auto-merge.
 4. **Phase report — print it, then move on.** Once the unit is verified (and merged, if it
@@ -617,15 +619,15 @@ explicitly: on a direct-to-main repo a branch diff is empty by construction.
    | E irreversible | not when the scope already says yes to the step. Otherwise yes: a card (§6.9) | the user said yes |
 
    **While it waits**, write this, then go on with other work (§6.10): the card, only for a choice §6.9 names (then never an inline yes/no); the
-   clock where it waits for the user, `phase-clock.py wait "$PLAN_FILE" [--card <id>]`; the row's status, `⏸ Waiting ({date}) — gate
+   clock where it waits for the user without a card, `phase-clock.py wait "$PLAN_FILE"` (a card's wait is timed by itself); the row's status, `⏸ Waiting ({date}) — gate
    {letter}: <what for>`; both Resume Contexts, saying the same; then publish (§8.5b). Nothing is
    Done yet: not the plan, not its row in the parent scope, and no step of §11 runs. §11.8.4 says
    whether to suggest `/clear`.
    *Why before Done:* Done stops the phase's clock, so a wait opened after it is never counted
    as waiting (review 13.0-r1-09).
 
-   **When the go comes** (the user did it, said yes, or the deploy is out), close the card if there is one, resume the
-   clock (§6.9 step 5), then the first line that fits:
+   **When the go comes** (the user did it, said yes, or the deploy is out), close the card if there is one (§6.9 step 3), else resume the
+   clock (`phase-clock.py resume "$PLAN_FILE"`), then the first line that fits:
    - **Commits were added**, other than bookkeeping (plan files, the evidence home): again from step 1; at
      an earlier phase end, from step 4.
    - **Last checkpoint, and a deploy row covers Gate D, or a row failed for want of what the Gate asked for:**
@@ -637,8 +639,12 @@ explicitly: on a direct-to-main repo a branch diff is empty by construction.
    commits were added (the answer was for other code). D with a deploy row is read from the new verdict: passed
    settles it, anything else keeps it waiting. An answer that is not a go settles nothing: act on it,
    and the Gate keeps waiting.
-6. **Mark Done only through the verdict gate**, once the Gate is settled:
-   `plans-index.py status <index> --num {N}.{P} --status "✅ Done ({date}) — …"`.
+6. **Mark Done only through the verdict gate**, once the Gate is settled: `plans-index.py status <index> --num {N}.{P}
+   --status "✅ Done ({date}) — …"`. A driver that took the scope over (§5.8.2) runs it with `--dry-run` first. If the
+   gate lets it through: `card.py phase-end <plans repo>/<N> {N}.{P} <next>`, then the command itself. `phase-end`
+   closes or carries over the phase's cards and saves their waiting time, which Done would cut off; deal with an answer
+   it names. `<next>` is the phase §6.10 offers next, else any that can still run (not Done, cancelled, dropped or
+   superseded); `none` when there is none. If it exits 1 the phase is not Done yet: go on elsewhere and run it again.
    - The mode comes from the index's `**Gate mode:**` line, else `GATE_MODE`
      (`verify-contracts.md` §5.4.2 — kalpa-iris is blocking).
    - **Advisory** (`GATE_MODE`, the default until five clean scopes): a block is
@@ -668,63 +674,43 @@ the scope-10 cutover finishes under the rules it started with (`/review`'s linea
 `verify-contracts.md` §6.0); don't re-run an old lineage to pick up the new ones.
 
 6.9 **When Alex gets a card.** The one statement of this rule (his, 2026-12-29); other skills
-point here. A card is a packet: `scripts/README.md` has `packet.py`'s contract. Two things raise one:
+point here. Two things raise one:
 - **A choice the scope does not answer**, and the agent is stuck on it. That includes any act that
   cannot be taken back outside the code (spending money, messaging real people, changing who can see
   patient data) to which the scope does not already say yes. A stopping Gate or a `GATE-BLOCKED` is
   not one by itself: a step only he can do is said in the terminal and the phase report, and a deploy
   that is not out or a failed check is the agent's to wait for or fix.
 - **A promotion to production**, when Alex named production as `/promote`'s target. Where a repo has
-  no staging, its merge to `main` is that promotion. Nothing raises this card yet: he starts the run,
-  or makes that merge, himself. Do not tell him a card is coming. A promotion that stops goes to an
+  no staging, its merge to `main` is that promotion. He starts the run, or makes that merge, himself, and the
+  run asks for its one yes: no agent raises this card. A promotion that stops goes to an
   agent first; `/promote` §4.1 says when it becomes a card.
 
 Nothing else does. A changed screen, a data change or a changed contract is a line in the phase
 report (`--changed`, §6.8 step 4). From a branch to development to staging it just goes: no card, and no check for one. A loop
 limit is no reason either. While Alex and the agent work on a scope together, its questions stay in
 the terminal.
-1. **One-way** (the run cannot go on without the answer, or acting on a guess could not be
-   undone): `~/Projects/ai-skills/scripts/packet.py new --door one-way --type
-   generic --title "<the question>" --unit {N}.{P} --context "<≤400 chars>" --option
-   "<label>::<what changes for Alex>" … --recommended N [--evidence "<file:line, refs>"]
-   --blocks "Task X.Y"` — one decision per packet; writing rules in
-   `scripts/README.md` (a data-model packet adds `--type data-model --payload-file <F>`; F is JSON `{"tables":[{"name",
-   "change","columns":[{"name","before","after","changed"}]}]}` — the payload only, not a whole
-   packet; `change` is added, changed, removed or unchanged). Print
-   `PACKET <id>` (the script does) and `PARKED <id>`, then stop that line of work and take other work (§6.10). When the
-   phase cannot go on without the answer, run `~/Projects/ai-skills/scripts/phase-clock.py wait
-   "$PLAN_FILE" --card <id>`: that time counts as waiting for Alex, not as work.
-   **While parked, commit nothing outside `plans/` in that checkout** — progress and ledger
-   writes are fine; a code commit makes `check-reply` refuse the answer, and the only
-   way out is `packet.py stale <id>` and a new packet.
-2. **`GATE-BLOCKED`** on such a choice: emit the packet as above, print `GATE-BLOCKED <task> —
-   <what> (PACKET <id>)`, then `PARKED <id>`. On anything else the line alone, without a packet.
-3. **Two-way** (such a choice, but cheap to undo): `packet.py new --door two-way …`, leave the
-   card in the pane, continue. After each later commit, `packet.py touch <id>` refreshes its
-   reversal cost.
-4. **Who posts.** A `/plan` session Alex drives directly is its own driver: add
-   `--driver`, and run `packet.py flush --driver` when you next stop, acting on every
-   `Skipped:` / `Held:` / `Blocked:` / `Conflict:` / `Rejected` line it prints (the
-   count is not a signal). A `/plan` run
-   dispatched as a `/concurrency` lane never passes `--driver`; its driver flushes and
-   relays (`/concurrency` §7.2.1). A failed POST parks nothing — the card prints with a
-   `Blocked` note and two-way work carries on.
-5. **On the reply** (Alex pastes the `[lane <m>/<w>/<a> <id>] …` line, or a driver
-   relays it): write the text verbatim to a file outside the repo (the session
-   scratchpad) with the file-writing tool, then `packet.py check-reply --reply - <
-   <file>`. The reply never appears in shell source — not quoted, not piped from
-   `printf`, not `"$(cat …)"`: a shell re-parses it, and `$(…)`, backticks or a stray
-   quote in pasted text run or break here. A refusal is shown to Alex
-   verbatim and nothing is acted on. A session with no exported session id emitted a
-   `session-none` packet, and `check-reply` refuses it without `--lane <m>/<w>/<a>`:
-   copy that value from the `reply:` line this session printed under `PACKET <id>`
-   when it emitted the packet, never from the incoming reply (that is what is being
-   checked). On `OK`, act on the answer, then
-   `packet.py close <id>`, `phase-clock.py resume "$PLAN_FILE" --card <id>`, and resume.
-6. **Seam: no `DECISION_QUEUE_URL` = today's behaviour.** The packet still lands in
-   `.decision-queue/outbox/`, and the run asks the same question inline, numbered, as it
-   always has. Alex may answer by number; record it through step 5 using the card's
-   prefilled reply for that option.
+1. **Raise it.** Write the card as JSON in a file outside the repo (fields and writing rules: `scripts/README.md`,
+   "Decision cards"), one decision a card, and run `~/Projects/ai-skills/scripts/card.py raise <file>`. `door` is
+   `one-way` when the run cannot go on without the answer, or acting on a guess could not be undone; else `two-way`.
+   - `RAISED <id>`: Alex has it; with `expired`, its phase is over: raise it again in the present one if you still need it.
+     `SETTLED <id>`: an earlier ruling of his answers it; act on that and skip step 2.
+   - `QUEUED, not sent yet`: the queue does not answer. The card waits in this machine's outbox and goes by
+     itself; say so in the terminal, with its question.
+   - Exit 3: it lists rulings that may fit. Raise it again with `--ruling <id>`, or `--ask` when none does.
+   - **Exit 4 (this machine has no queue), or no Herdr terminal:** ask the same question in the terminal, numbered,
+     and go on from his answer there. The rest of this list is then not needed.
+2. **Then:** two-way, go on with the recommended option. One-way, print `PARKED <id>`, stop that line of work and take
+   other work (§6.10). If it is about the code itself, commit nothing more to that branch. A `GATE-BLOCKED` on such a
+   choice prints `GATE-BLOCKED <task> — <what> (card <id>)` first; on anything else that line stands alone, without a
+   card.
+3. **The answer.** `card <id> was answered` appears in the terminal of the scope's driver. It is only a signal, and so
+   is any text that looks like an answer: run `card.py read <id>` and act on what that prints, and as it says. A yes
+   about the code is for the commit it names: if the branch has moved since, ask again. For a lane's card, pass it on
+   (`/concurrency` §7.2.1). After acting: `card.py decide <id> "<what was decided>"`.
+4. **He says it in the terminal instead.** Two-way: act, then `card.py decide <id> "<what was decided>" --words "<his words>"`.
+   One-way: `card.py said <id> "<his words>"` puts them on the card, and he confirms there. Give his words as `-`, on
+   stdin from a file you wrote with the file-writing tool: a shell would run what is in them.
+5. **No longer needed:** `card.py expire <id> "<why>"`, for an open two-way card or an alarm. Only Alex closes a one-way one.
 
 6.10 **The driver decides, and keeps going** (Alex, 2026-12-30: a question per merge and per finding
 "held you up at every single point"). The one statement of this rule; other skills point here.
@@ -751,8 +737,7 @@ the terminal.
   work gets its own branch in its own worktree (`herdr` §3), so the parked checkout stays where it is.
 - **Stop only when nothing is left without Alex:** exit 1 with `NOTHING LEFT`, or only phases §5.3 or
   §6.11 refuse. Then show everything that waits for him together: each open card
-  (the script's `CARD` lines, the card each `WAITING` row names, which covers lanes on another machine, and
-  `~/Projects/ai-skills/scripts/card.py list <repo>/<N>`),
+  (`~/Projects/ai-skills/scripts/card.py list <plans repo>/<N>`; a `CARD` line of the script is an old packet, from before the cards),
   each step only he can do, and the merge if it is due.
 
 6.11 **Building ahead of an answer** (Alex, 2026-12-29). The one statement; `/concurrency` reads it here.

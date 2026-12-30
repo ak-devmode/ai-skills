@@ -272,7 +272,7 @@ def no_queue():
     if (os.environ.get("DECISION_QUEUE_URL") or "").strip():
         return False
     try:
-        with open(os.path.expanduser("~/.config/decision-queue/url"), encoding="utf-8") as f:
+        with open(os.path.expanduser("~/.config/decision-queue/url"), encoding="utf-8", errors="replace") as f:
             if f.readline().strip() != "none":
                 return False
     except FileNotFoundError:
@@ -301,7 +301,7 @@ def op_queue():
     url = (os.environ.get("DECISION_QUEUE_URL") or "").strip()
     if not url:
         try:
-            with open(os.path.expanduser("~/.config/decision-queue/url"), encoding="utf-8") as f:
+            with open(os.path.expanduser("~/.config/decision-queue/url"), encoding="utf-8", errors="replace") as f:
                 url = f.readline().strip()
         except FileNotFoundError:
             pass

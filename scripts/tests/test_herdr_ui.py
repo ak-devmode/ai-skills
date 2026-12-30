@@ -363,12 +363,16 @@ def in_process(cmd, timeout=60, text=None, real=UI.sh, code=compile(FAKE, "fake"
     if cmd[0] not in ("hc", "herdr-app"):
         return real(cmd, timeout, text)
     out, err, rc = io.StringIO(), io.StringIO(), 0
+    space = {"__name__": "fake"}
     with warnings.catch_warnings(), unittest.mock.patch.multiple(sys, argv=list(cmd), stdin=io.StringIO(text or ""), stdout=out, stderr=err):
         warnings.simplefilter("ignore")
         try:
-            exec(code, {"__name__": "fake"})
+            exec(code, space)
         except SystemExit as exc:
             rc = exc.code or 0
+        finally:
+            if "turn" in space:         # left open, it warns at any later moment, into the output of another call
+                space["turn"].close()
     return rc, out.getvalue(), err.getvalue()
 
 
@@ -1549,18 +1553,14 @@ class Replies(Base):
         self.assertEqual(self.now("t9")["got"], [doc["reply"]])
 
     def card(self, term, sid="sess-abcdefghijkl"):
-        """Make a card in app terminal `term` with packet.py; (env, its reply text)."""
+        """An old question of app terminal `term`: (repo, env, its packet)."""
+        from test_packet import old_item
         repo = os.path.join(self.tmp, "repo")
         if not os.path.isdir(repo):
             subprocess.run(["git", "init", "-q", repo], check=True)
             subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
         env = {**self.world("app"), "HC_TERMINAL_ID": term, "CLAUDE_CODE_SESSION_ID": sid}
-        p = run("packet.py", "new", "--door", "two-way", "--type", "generic", "--title", "Which?", "--unit", "1.1", "--context", "plain words",
-                "--option", "a::one", "--option", "b::two", "--recommended", "1", "--blocks", "x", "--range", "HEAD..HEAD", cwd=repo, env=env)
-        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        box = os.path.join(repo, ".decision-queue", "outbox")
-        docs = [json.loads(Path(box, f).read_text()) for f in os.listdir(box) if not f.endswith(".state.json")]
-        return repo, env, next(d for d in docs if d["agent"] in (term, f"session-{sid[:12]}"))
+        return repo, env, old_item(repo, env)
 
     def check(self, repo, env, doc, *extra):
         return run("packet.py", "check-reply", "--reply", doc["reply"], *extra, cwd=repo, env=env)
@@ -1861,15 +1861,15 @@ class LaneRecords(Base):
 
     def test_the_reason_that_stopped_a_send_is_the_one_told(self):
         """The app fails to answer once, then answers: what is printed is that failure, not the second answer."""
-        from test_packet import Stub
+        from test_packet import Stub, old_item
         repo, box = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "box")
         subprocess.run(["git", "init", "-q", repo], check=True)
         subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
-        new = ["new", "--door", "two-way", "--title", "Pick", "--unit", "9", "--option", "a::x", "--option", "b::y", "--context", "why", "--id", "pk-0123abcd"]
         q, calls = Stub(), Path(self.tmp, "calls")
         self.addCleanup(q.stop)
         env = {**self.world("app"), "HC_TERMINAL_ID": "t5", "DECISION_QUEUE_URL": q.url}
-        for args, fails, rc in ((new, 1, 0), (new, 1, 0), (["flush"], 2, 1), (["close", "pk-0123abcd"], 1, 0)):      # new, the same again, flush's own second look
+        old_item(repo, env, box=box, pid="pk-0123abcd")
+        for args, fails, rc in ((["flush"], 1, 1), (["flush"], 2, 1), (["close", "pk-0123abcd"], 1, 0)):      # flush, its own second look, an event
             with self.subTest(args=args[0]):
                 calls.write_text("")
                 Path(self.tmp, "hc").write_text(f"""#!/bin/sh

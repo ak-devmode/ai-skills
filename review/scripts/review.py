@@ -58,7 +58,6 @@ SKILL = os.path.dirname(HERE)
 SCRIPTS = os.path.join(os.path.dirname(SKILL), "scripts")
 sys.path.insert(0, SCRIPTS)
 import verify_lib as vl  # noqa: E402
-import packet_emit  # noqa: E402
 
 PROMPT = os.path.join(SKILL, "prompts", "review.md")
 LEAN_PROMPT = os.path.join(SKILL, "prompts", "review-lean.md")
@@ -117,7 +116,7 @@ def repo_key(repo):
 
 def repo_top(repo):
     """The checkout `repo` names, as an absolute path — the worktree itself, never its primary
-    checkout: a packet lands in the outbox of the tree that was reviewed (review 10.2-r3-02)."""
+    checkout (review 10.2-r3-02)."""
     code, top, _ = git(repo, "rev-parse", "--show-toplevel")
     return os.path.realpath(top if code == 0 and top else repo)
 
@@ -896,7 +895,7 @@ def build(a, doc, ordered, key, n, review_id):
     """(records, findings, report) for one review: a `review` record, then its findings."""
     ts = now()
     # a fallback's `local-maxima` flag is advisory (SKILL.md §5.2): logged and disposed, never a
-    # stop or a packet — 120 of them in 178 fallback reviews (scope 10 baseline)
+    # stop or a question — 120 of them in 178 fallback reviews (scope 10 baseline)
     advisory = not a.reviewer.startswith("codex ")
     findings = [dict(f, finding_id=f"{review_id}-{i:02d}",
                      advisory=advisory and f["category"] == "local-maxima") for i, f in enumerate(ordered, 1)]
@@ -1385,53 +1384,6 @@ def reframe_of(recs, review_id):
                 None)
 
 
-# ---------- the one packet from review (scope 10 §4.2) ----------
-# An accepted reframe that needs Alex (scripts/packet_emit.py → packet.py new, outbox in the repo
-# under review). A failed emission only warns: the printed hold stands. The id is stable per review,
-# so re-running the step re-sends instead of duplicating.
-
-def review_repo_path(recs, unit, review_id):
-    """(path, base, head) of the checkout review `review_id` read: the `repo_path` its `review`
-    record stamped (the worktree, not its primary checkout — review 10.2-r3-02). path is None
-    when the record has none (a review logged before the stamp) or the tree is gone. Never
-    rebuilt from the repo key under the projects root: that is the primary checkout (main's
-    branch and head, not the lane's), and a repo outside ~/Projects keys by basename, which can
-    name an unrelated repo."""
-    e = next((x for x in reviews_of(recs, unit) if x["id"] == review_id), None)
-    if not e or not e["path"]:
-        return None, (e or {}).get("base"), (e or {}).get("head")
-    return (e["path"] if os.path.isdir(e["path"]) else None), e["base"], e["head"]
-
-
-def lineage_ids(recs, unit, review_id):
-    """Review IDs of `review_id`'s lineage, in order."""
-    revs, lin = rounds(recs, unit)
-    root = lin.get(review_id, (review_id, 0))[0]
-    return [e["id"] for e in revs if lin[e["id"]][0] == root]
-
-
-def packet_overturn(recs, unit, review_id, verdict, note):
-    """An accepted reframe that is the user's call (`note`, from vl.reframe_call)."""
-    path, base, head = review_repo_path(recs, unit, review_id)
-    if path is None:
-        print(f"review.py: warning: the checkout {review_id} reviewed is unknown or gone: no packet written; "
-              "ask the question inline", file=sys.stderr)
-        return None
-    rf = reframe_of(recs, review_id) or {}
-    body = (f"The fresh judge accepted review {review_id}'s reframe, but it needs Alex ({note}).\n\n"
-            f"Proposal: {rf.get('proposal', '?')}\nDeletes: {verdict.get('deletes') or rf.get('deletes', '?')}\n"
-            f"Would replace findings: {', '.join(rf.get('removes') or []) or 'none named'}\n"
-            f"Judge reason: {verdict.get('reason', '')}\n\nRecommendation: take the reframe — the judge found it meets "
-            "the objective and deletes code; only the overturned decision makes it Alex's call."
-            f"\n\nLineage: {' → '.join(lineage_ids(recs, unit, review_id)) or review_id}"
-            + (f"\nReviewed range: {base}..{head}" if base and head else ""))
-    return packet_emit.emit(path, unit, f"{unit} {review_id}: reframe overturns a recorded decision",
-                            ["Take the reframe (build it, then dispose the replaced findings `--reframed`)",
-                             "Reject it and fix the findings as they stand",
-                             "Hold: Alex decides after reading the lineage"], body,
-                            pid=packet_emit.stable_id("rv", unit, review_id, "overturn"))
-
-
 def cmd_reframe_prepare(a):
     log = os.path.join(a.scope, "artifacts", f"review-{a.unit}.jsonl")
     recs = vl.read_jsonl(log)
@@ -1538,10 +1490,9 @@ def cmd_reframe_record(a):
         vl.append_verified(log, [rec])
     rf = reframe_of(recs, a.review)
     if call == "user":
-        # an overturned decision is the user's call. The hold prints whatever happens to the packet.
+        # an overturned decision is the user's call; the agent that reads this asks it (/plan §6.9)
         print(f"[REFRAME] {a.review} {rec['verdict']} by {a.judge}, but it is the user's call ({why}): "
-              "bring it to the user before building it — do not build until answered "
-              "(review/SKILL.md §5.2)")
+              "ask it as /plan §6.9 says, and do not build until answered (review/SKILL.md §5.2)")
     elif call == "judge":
         print(f"[REFRAME] {a.review} accepted by {a.judge} — deletes {rec['deletes']}: build it, then record each "
               f"finding it replaced ({', '.join(rf['removes']) or 'none named'}) with `dispose --reframed "
@@ -1553,12 +1504,6 @@ def cmd_reframe_record(a):
               "(review/SKILL.md §5.2)")
     for d in rec["reopened_decisions"]:
         print(f"[DECISION] {d['finding']} re-opens a recorded decision: {d['decision']}")
-    if kind in ("overturn", "door") and not a.inline:  # forgotten: a card too many, never a lost question
-        # never stops the caller (a failed emission warns; the hold above stands)
-        try:
-            packet_overturn(vl.read_jsonl(log), a.unit, a.review, rec, why)
-        except Exception as exc:  # noqa: BLE001 — harness errors never stop the review
-            print(f"review.py: warning: packet not written ({exc}); ask the question inline", file=sys.stderr)
     return vl.EXIT_PASS
 
 
@@ -1620,7 +1565,6 @@ def main(argv):
     rr.add_argument("--review", required=True)
     rr.add_argument("--judge", required=True)
     rr.add_argument("--input")
-    rr.add_argument("--inline", action="store_true", help="the user is in this session: print the hold, write no card")
     c = sub.add_parser("accept")
     c.add_argument("--scope", required=True)
     c.add_argument("--unit", required=True)

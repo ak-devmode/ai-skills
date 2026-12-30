@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.9.2
+version: 0.9.3
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -136,13 +136,11 @@ PR-block row whose PR is still OPEN.
      → STOP: `#<n> (<repo>): no checkout at <headRefOid[:12]> and none could be made — <the
      error>`. Do not merge it, do not launch the run.
 
-      Every call pins the outbox to `<primary>`, so a `merged` event outlives a
-      removed worktree (the 11.1-r6-02 loss):
-
 ```
-PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <checkout at the PR head> --pr <n> --scope <scope folder> --unit <unit> --driver --method merge
+python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <checkout at the PR head> --pr <n> --scope <scope folder> --unit <unit> --driver --method merge
 ```
 
+- [ ] **Exit 3 is merged**, only not in the merge log: do what `MERGE-UNLOGGED` says, never retry the call.
 - [ ] **A refusal follows its `next:` line** — driver-merge classifies it; never re-judge it from
       the `[FAIL]` text. Handle the other open PRs meanwhile; launch no run until all are merged.
   - `MERGED-ELSEWHERE` (first, whatever its `next:` says) → the PR is merged, so never retry the call:
@@ -154,7 +152,7 @@ PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scri
   - `next: review` → the head has commits no review saw (a /ship fix is one). Run `/review` for
     the unit at the PR head, and `/verify` if the verdict gate then asks for it; retry the call.
   - `next: alex` (or no `next:` line) → STOP, and take it as §4.1 says: find the cause first. Only what
-    is Alex's to do goes to him, with the `[FAIL]` lines and the `NOT MERGED` / `PACKET` line.
+    is Alex's to do goes to him, with the `[FAIL]` lines and the `NOT MERGED` line.
 - [ ] **Never work around driver-merge's rules** (the App approval, and the narrow `--admin`
       case where no App is installed). A refusal naming the App config is a setup step for
       Alex, never a reason to merge by hand with `--admin`.
@@ -254,14 +252,16 @@ included). `--whole-tip` also holds the level below until its PR is open, and a 
 **The driver that started the promotion takes its STOP** (Alex, 2026-12-29); for a run Alex typed, that
 is the driver that handed him the line. Quote the STOP line, name the cause in one sentence, fix it
 through the normal review and checks, and resume (§3.5 says who types it). It becomes a card
-(`/plan` §6.9) only when the driver cannot fix it, or when the fix is itself a one-way door. Never skip
+(`/plan` §6.9) only when the driver cannot fix it, or when the fix is itself a one-way door. Before the first card,
+register and take the scope over (`/plan` §5.8.2); if that fails, ask in the terminal. Never skip
 a failed check, widen the promotion, or give the production yes to get past one.
 
 **Production half-promoted** (some of the run's main merges are in and others are not, or a main deploy
 is not proven) is a card straight away, not at the end of the run, and is said in the terminal; the
 driver works on the fix meanwhile. Raise it as an `alarm` with `card.py raise <card>`: `alert` is `production_broken`
 when the live service fails, else `promotion_half_way`, and the title opens with the same words. Read what
-`raise` prints: a card left in the outbox has reached nobody, so say that in the terminal. A STOP in the heal after every main merge is proven
+`raise` prints: a card left in the outbox has reached nobody, so say that in the terminal. Once production is proven healthy and complete,
+`card.py expire <id> "<what fixed it>"`: nothing else closes an alarm. A STOP in the heal after every main merge is proven
 is neither.
 
 | STOP | What it is | Goes to |

@@ -78,6 +78,13 @@ class PhaseReport(unittest.TestCase):
             put(os.path.join(self.scope, "times.jsonl"), bad)
             self.assertIn("**Next:** ", self.top(self.report()), bad)
 
+    def test_an_index_that_is_no_text_never_stops_the_report(self):  # 13-skills-r1-15
+        put(os.path.join(self.scope, "9.1-thing-PLAN.md"), "# P\n")
+        index = os.path.join(os.path.dirname(self.scope), "PLANS-INDEX.md")
+        with open(index, "wb") as fh:
+            fh.write(b"| 9.1 | \xff\xfe |\n")
+        self.assertIn("**Next:** not known, a record could not be read", self.top(self.report()))
+
     def test_opens_with_outcome_then_gaps_then_next_and_folds_the_rest(self):  # scope 13.0
         put(os.path.join(self.scope, "9.1-thing-PLAN.md"),
             "# P\n\n### 🔲 CHECKPOINT: early\n**Gate**: E irreversible\n\n## Phase 2: x\n\n"
@@ -154,12 +161,12 @@ class PhaseReport(unittest.TestCase):
         self.assertIn("**Next:** no phase after this one. This phase ends at gate A (human).", top)
         self.assertNotIn("closed out", top)
 
-    def test_last_phase_says_the_scope_is_finished(self):
+    def test_last_phase_says_no_phase_is_left_and_judges_no_end(self):  # 13-skills-r1-11
         mod = load("phase-report.py")
         for verdict in ("pass", "not-judged", "predates-gate"):
             with self.subTest(verdict=verdict):
                 mod.read_gate = lambda *_, v=verdict: {"verdict": v, "blocks": []}
-                self.assertIn("nothing left in this scope; it can be closed out",
+                self.assertIn("**Next:** no phase left in this scope.",
                               self.top(mod.render(self.scope, "9.1", self.projects)))
 
     def test_open_problems_never_read_as_ready_to_close(self):  # 13.6-cards-r3-07

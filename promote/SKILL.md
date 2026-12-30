@@ -174,6 +174,7 @@ only from a line a person types, so never send `/ship` into a pane yourself (`pa
       and starts Claude there in auto mode. Exit 3 is a STOP, including a third handoff of one PR.
       When its line says Claude `is open in <id> but not ready`, quote it to Alex and go on with the wait
       on that `<id>`; do not run `open` again.
+      Without Herdr there is no pane to open: fix the PR yourself (commit, `/review`, §3.2's call again); no handoff.
 - [ ] **Give Alex the lines in one block**, one per PR: `<repo> #<n>: pane <id>, type /ship <n>`.
 - [ ] **Wait** as a background command: `python3 ~/Projects/ai-skills/scripts/ship-handoff.py wait
       --pane <id> --worktree <dir> --pr <n> --scope <scope folder> --unit <unit>`. Its last line is
@@ -204,6 +205,9 @@ Watch it with the `wait` line below and report its `DONE` or `STOP`. A staging-o
 ~/Projects/ai-skills/scripts/herdr-ui.py wait <id> --regex '^(DONE|STOP)[ :]|^Traceback' --timeout 7200
 ~/Projects/ai-skills/scripts/herdr-ui.py read <id> --lines 60
 ```
+
+Without Herdr (`start` exits 3): after the same yes, run that `python3 -u …` line itself as a background command and read its
+output. Staging only.
 
 If `wait` times out (exit 1) while the pane's last line is a `wait` (§3.4), run it again: the queue
 may last longer than one call.

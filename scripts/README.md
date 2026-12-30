@@ -24,7 +24,7 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `answer-collector.py` | an agent finding out by itself that Alex answered: a login item that types `card <id> was answered` at its input line | `login/`, below |
 | `card-hook.py` | an agent forgetting its open cards, a scope it lost or a refused write (SessionStart, UserPromptSubmit, Stop; Claude and Codex) | nothing until it is set up: the lines are in "Decision cards", below |
 | `card_wait.py` | telling the phase's clock how long a card held it up; saves the waits the queue shows as over, never holds up a card | `card.py` (scope 13.2) |
-| `phase-clock.py` | an agent guessing how long a phase takes, or remembering to time it — started by `stamp-executed-by.sh`, stopped by `plans-index.py status` at Done | /scope (`estimate`), /plan §3.1, §6.9, §11.4 (scope 13.0) |
+| `phase-clock.py` | an agent guessing how long a phase takes, or remembering to time it — started by `stamp-executed-by.sh`, stopped by `plans-index.py status` at Done | /scope (`estimate`), /plan §3.1, §6.8, §11.4 (scope 13.0) |
 | `plan-ready.py` | "if it's Draft, stop" prose: a pushed plan run by its own author is ready | /plan §5.3 |
 | `next-work.py` | a driver that stops at the first parked line, or guesses what else can run | /plan §6.10, /concurrency §4.2 (scope 13) |
 | `scope-end.py` | a scope that never says where it is finished | /scope §5.4 (scope 13) |
@@ -86,7 +86,7 @@ by `test_entrypoint.py`'s compile check.
       machine/repo-hash/session id ($CLAUDE_CODE_SESSION_ID); with none, check-reply needs --lane. Schema: schemas/packet.schema.json, checked by schema_check.py.
 
     ship-handoff.py steward|open --config SHIP.toml --repo NAME --pr N [--worktree DIR] [--launcher CMD]
-    ship-handoff.py wait --pane ID --worktree DIR --pr N --scope DIR --unit N.P [--timeout MIN]
+    ship-handoff.py wait --pane ID --worktree DIR --pr N --scope DIR --unit N.P [--timeout MIN] [--quick-fix]
       /promote §3.2.1: a red source PR goes to the built-in /ship. open renders the steward file from
       ship.toml, starts Claude (auto mode) in a helper pane and prints `PANE <id>` + `TYPE /ship <n>`; it
       never types /ship. At most 2 handoffs per PR, counted in `<git common dir>/ship-handoff.json`.
@@ -100,7 +100,6 @@ by `test_entrypoint.py`'s compile check.
       `next: merge|alex|ship|wait|review — <why>` (unclassified = alex); merge adds
       `MERGED <owner/repo>#N <sha> · <flags>`, or `NOT MERGED — <why>`, or
       `MERGED-ELSEWHERE <owner/repo>#N <sha>` (merged, but not at the checked head). It raises no card.
-      exit: 0 eligible / merged · 1 refused / not merged · 2 usage
       /plan §6.8 step 3 (scope 10 §4.3). Merges only when ALL hold: caller is a driver
       (packet.py's driver_identity, /plan §5.8.2; an unreadable log refuses — `merge` refuses a non-driver before any
       gh call), PR open + not draft, base = `main` for kalpa-docs /
@@ -208,10 +207,10 @@ by `test_entrypoint.py`'s compile check.
       a missing record says so, never zero. exit: 0 printed · 2 usage (no scope folder, or no such plan or earlier phase) · 3 not saved.
       Reads merges-<unit>.jsonl beside the verify report, which driver-merge.py appends on a merge (never another repo's merge in a public folder).
     dispatch-log.py --scope --task --status {dispatched,done,blocked,failed} (--pane | --terminal, a terminal in the app) [--machine --seat --branch --worktree --tail --log]
-    dispatch-log.py --scope --status driver --pane "$HERDR_PANE_ID"   (/plan §5.8.2: the driver registers itself; in the app without --pane)
+    dispatch-log.py --scope REPO/N --status driver --pane "$HERDR_PANE_ID"   (/plan §5.8.2: the driver registers itself; in the app without --pane)
       [--map FOLDER]: in the app, the label `planmap` and one map tab of that scope's folder beside the terminal, within 30 s.
       Run again it puts right what is missing. A failure is one line on stderr and never changes the exit code. Without it: the log only
-    dispatch-log.py --scope --task driver --status done --pane "$HERDR_PANE_ID"   (/plan §11.9: closes it)
+    dispatch-log.py --scope REPO/N --task driver --status done --pane "$HERDR_PANE_ID"   (/plan §11.9: closes it)
       exit: 0 written + read back · 1 did not land · 2 usage · 3 driver registration refused.
       --pane or --terminal is required, except for a driver's own two lines in the app; machine defaults to this host. Who is a driver, and when a pane stops being a lane's,
       is /plan §5.8.2. `--status driver` refuses (exit 3) a pane a lane has, no session id, and an
@@ -264,8 +263,8 @@ Canonical row shape (decided 2026-08-09):
 
 The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent side.
 
-    card.py raise FILE [--ruling ID | --ask] · read ID · decide ID "DECISION" [--words "HIS WORDS"] · decide ID --merged
-    card.py said ID "HIS WORDS" · expire ID "WHY" · take-over REPO/N · phase-end REPO/N PHASE NEXT|none
+    card.py raise FILE [--ruling ID | --ask] · read ID · decide ID "DECISION" [--words -] · decide ID --merged
+    card.py said ID - (his words, on stdin) · expire ID "WHY" · take-over REPO/N · phase-end REPO/N PHASE NEXT|none
     card.py list [REPO/N] · send [--wait SECONDS] · clear ID          (the head of card.py has the rest)
       exit: 0 done, or kept in the outbox and said so · 1 refused · 2 usage · 3 (raise) a ruling may fit: use it or --ask
             `send`: 1 = writes of this terminal, its scopes or its lane's scope still wait, 0 = none of those does
@@ -289,6 +288,7 @@ The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent si
 A card is one JSON object, `schemas/card.schema.json`. The agent writes these; `card.py` fills in the rest:
 
     scope        <plans repo>/<N>; /0 = work outside any scope. With phase and task where there are any
+    business     only outside a checkout under ~/Projects, which names it itself
     environment  where the choice lands · kind  decision | merge | promotion | alarm · door  one-way | two-way
     question     <= 100 characters · consequence  <= 160: what happens until he answers
     options      2 to 5 of {id, label <= 60, consequence <= 140} · recommended  an option's id

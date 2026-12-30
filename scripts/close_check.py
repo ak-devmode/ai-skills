@@ -325,20 +325,20 @@ def fits(pattern, text):
 STATS = {"machines_seen": int, "machines": list, "open": int, "parked": int}
 
 
-def older(card, status, reply):
+def older(card, url, status, reply):
     """Whether this is the decision queue as it was before it had cards. A bare 404 is not that: a wrong path in the address gives one,
     and so does any other service. It said "not found", where one with cards says `not_found`; it has none of the other new routes
     either, so nothing hides the cards alone; it is healthy at this very address and counts packets as only the queue does."""
     said = (404, "not found")
     if (status, reply.get("error")) != said:
         return False
-    status, rulings = card.call("GET", "/api/rulings")
+    status, rulings = card.call("GET", "/api/rulings", url=url)
     if (status, rulings.get("error")) != said:
         return False
-    status, well = card.call("GET", "/healthz")
+    status, well = card.call("GET", "/healthz", url=url)
     if status != 200 or well.get("ok") is not True:
         return False
-    status, stats = card.call("GET", "/api/stats")
+    status, stats = card.call("GET", "/api/stats", url=url)
     return status == 200 and "error" not in stats and all(type(stats.get(k)) is t for k, t in STATS.items())
 
 
@@ -348,14 +348,15 @@ def open_cards(card, addresses, scope=None, far=None, used=(), say=lambda line: 
     agent raised its cards there, so another queue's answer says nothing about them. `used`: op_used() of the terminal, for the same reason."""
     try:
         unknown = "whether it has an open card is not known: "
-        if far is not None and not one_queue(card.queue_url(), far):
+        url = card.queue_url()                           # read once: what is compared is what is asked
+        if far is not None and not one_queue(url, far):
             return [unknown + "the lane's machine has a queue, and this one's is another, or is not set"]
-        if any(url != card.queue_url() for url in used):
+        if any(url != u for u in used):
             return [unknown + "it wrote to another queue than this session's: " + ", ".join(used)]
-        if not card.queue_url():
+        if not url:
             return [] if no_queue() else [unknown + "the queue's address is blank or not an address, or this machine has used one that is not set here"]
-        status, reply = card.call("GET", "/api/cards?" + urllib.parse.urlencode({"state": card.WAITING}))
-        if older(card, status, reply):
+        status, reply = card.call("GET", "/api/cards?" + urllib.parse.urlencode({"state": card.WAITING}), url=url)
+        if older(card, url, status, reply):
             say("the queue is older than the cards, so there are none")
             return []
         if status != 200 or "cards" not in reply or "error" in reply or "more" in reply or not (isinstance(reply.get("now"), str) and reply["now"]):

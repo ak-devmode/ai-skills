@@ -211,6 +211,23 @@ class Lanes(World):
         self.store.take("docs/9", "ak-mba2025/t77")
         self.assertIn("does not drive", self.ui(env, "finished", lane, "--force", rc=1))
 
+    def test_the_driver_that_made_a_lane_loses_it_with_the_scope(self):         # 13-skills-r1-02
+        env, lane = self.finished("app")
+        p = run("card.py", "take-over", "docs/9", env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.ui(env, "finished", lane, "--force")
+        self.store.take("docs/9", "ak-mba2025/t77")
+        self.assertIn("another driver took over", self.ui(env, "finished", lane, "--force", rc=1))
+        self.assertIn("another driver took over", self.ui(env, "close", lane, "--force", rc=1))
+        self.assertIn(lane, self.now()["t"])
+        later = {**env, "CLAUDE_CODE_SESSION_ID": "sess-later"}                 # its terminal in a new conversation: 13-skills-r2-01
+        p = run("dispatch-log.py", "--scope", "9", "--status", "driver", "--terminal", "t1", env=later)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("another driver took over", self.ui(later, "finished", lane, "--force", rc=1))
+        p = run("card.py", "take-over", "docs/9", env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.ui(env, "close", lane, "--force")
+
     def test_the_queue_a_lane_wrote_to_is_the_one_asked(self):       # 13.4-start-r2-04
         """Its agent had another address than this session, or than a login to its machine has."""
         env, lane = self.finished("app")
@@ -346,6 +363,17 @@ class Myself(World):
         self.ui(env, "start", "late", "--scope", "9", "--cwd", str(self.repo), "--", "claude")
         Path(self.tmp, ".config/herdr/concurrency-log.jsonl").unlink()
         self.assertIn("no dispatch log has it", self.left(env, me, report))
+
+    def test_its_own_lane_of_another_scope_keeps_it(self):          # 13-skills-r1-04
+        env, me, report = self.mine("app")
+        self.ui(env, "start", "late", "--scope", "14", "--cwd", str(self.repo), "--", "claude")
+        self.assertIn("scope 14", self.left(env, me, report))
+
+    def test_another_drivers_lane_of_another_scope_does_not(self):
+        env, me, report = self.mine("app")
+        lane = self.ui(env, "start", "late", "--scope", "14", "--cwd", str(self.repo), "--", "claude")
+        self.put(lane, labels={**self.now(lane)["labels"], "driver": "ak-mba2025/t55"})
+        self.assertEqual(self.left(env, me, report), "")
 
     def test_the_worker_too_stays_on_this_machine(self):
         for kind in KINDS:
@@ -489,9 +517,10 @@ class Queue(unittest.TestCase):
 
     def ask(self, cards, url="http://q", scope=None, reply=None, healthy=(200, {"ok": True}), stats=(200, STATS), rulings=None, **more):
         """What open_cards says when the cards route answers `reply`, or 200 with `cards`."""
-        answer = lambda method, path: healthy if path == "/healthz" else stats if path == "/api/stats" \
-            else (rulings or reply or (200, {"rulings": []})) if path == "/api/rulings" else reply or (200, {"now": "2026-01-01T00:00:00Z", "cards": cards})
+        answer = lambda method, path, url=None: self.asked.append(url) or (healthy if path == "/healthz" else stats if path == "/api/stats" \
+            else (rulings or reply or (200, {"rulings": []})) if path == "/api/rulings" else reply or (200, {"now": "2026-01-01T00:00:00Z", "cards": cards}))
         card = unittest.mock.Mock(WAITING="open", queue_url=lambda: url, call=answer)
+        self.asked = []
         with unittest.mock.patch.dict(os.environ, {"HOME": self.home}), contextlib.redirect_stderr(io.StringIO()) as self.err:
             os.environ.pop("DECISION_QUEUE_URL", None)
             return "; ".join(CC.open_cards(card, ["m/t1"], scope, **more))
@@ -509,6 +538,12 @@ class Queue(unittest.TestCase):
                     [{**good, "owner": ""}], [{**good, "asked_by": " "}], [{**good, "asked_by": "t1"}], [{**good, "scope": "1"}],
                     [{**good, "state": "decided"}], [{**good, "state": "opened"}]):
             self.assertIn("not known", self.ask(bad), bad)
+
+    def test_the_queue_that_is_asked_is_the_one_that_was_compared(self):  # 13-skills-r1-06
+        self.ask([], used=["http://q"])
+        self.assertEqual(self.asked, ["http://q"])
+        self.ask([], reply=(404, {"error": "not found"}))
+        self.assertEqual(set(self.asked), {"http://q"})
 
     def none(self, text=None, env=None):
         """no_queue() with `text` in the file that names the queue (None: no file), and `env` as the variable."""

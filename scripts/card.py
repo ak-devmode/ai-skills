@@ -12,7 +12,8 @@ conversation; it sends that one, never one it looks up. Alex's words are printed
 have been printed, and the collector goes on telling the agent. Nothing here can answer a card.
 
 Usage:
-  card.py raise CARD.json|- [--ruling ID | --ask]   ids, times, addresses, business and code are filled in; an image's
+  card.py raise CARD.json|- [--ruling ID | --ask]   ids, times, addresses, business (in a checkout under ~/Projects; else
+                                                    the card names it) and code are filled in; an image's
                                                     `png` may be a file. When Alex has rulings for this business and
                                                     environment it lists them first (exit 3) and wants one of the two
   card.py read ID                                   his exact words. The line "card ID was answered" means: run this
@@ -219,11 +220,11 @@ def drop(path):
 
 # ---------- the queue ----------------------------------------------------------------------
 
-def call(method, path, body=None, timeout=TIMEOUT):
+def call(method, path, body=None, timeout=TIMEOUT, url=None):
     """(status, reply). Status 0: no usable reply, so whether it arrived is unknown. `timeout` is for all of it: a socket's own
-    starts again at every byte, and the outbox is locked meanwhile."""
+    starts again at every byte, and the outbox is locked meanwhile. `url`: the queue, where the caller has read which one it is."""
     box, line, late = [(0, {"why": f"no whole reply within {timeout:g} seconds"})], [], threading.Event()
-    t = threading.Thread(target=lambda: box.append(ask(method, path, body, timeout, line, late)), daemon=True)
+    t = threading.Thread(target=lambda: box.append(ask(method, path, body, timeout, line, late, url)), daemon=True)
     t.start()
     t.join(timeout)
     out = box[-1]
@@ -234,10 +235,10 @@ def call(method, path, body=None, timeout=TIMEOUT):
     return out
 
 
-def ask(method, path, body, timeout, line, late):
+def ask(method, path, body, timeout, line, late, url=None):
     """One request, as `call` wants it: its socket goes into `line`, and once it is `late` nothing is sent. A redirect is not followed."""
     try:
-        url = urllib.parse.urlsplit(queue_url())
+        url = urllib.parse.urlsplit(queue_url() if url is None else url)
         if not url.hostname:
             return 0, {"why": "its address is not set, or is not one"}
         kind = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
@@ -277,23 +278,24 @@ def verdict(path, status, reply):
     return "scope"
 
 
-def note(by):
+def note(by, url):
     """Keep that `by` writes to this queue, before the first write: closing its terminal asks this very queue about its cards, as
     another program's settings may name another one or none (close_check.py)."""
-    try:
-        url = queue_url()
-    except OSError:
-        return                                           # nor can `ask` read it, so nothing is sent
-    if url:
-        path = os.path.join(folder("queues"), hashlib.sha256(f"{by}\n{url}".encode()).hexdigest()[:16] + ".json")
-        if not os.path.exists(path):
-            write(path, {"by": by, "url": url})
+    path = os.path.join(folder("queues"), hashlib.sha256(f"{by}\n{url}".encode()).hexdigest()[:16] + ".json")
+    if not os.path.exists(path):
+        write(path, {"by": by, "url": url})
 
 
 def send(path, body, by):
-    """One POST for the terminal `by`: (its verdict, the reply). A reply about another card than the one raised is no receipt for it."""
-    note(by)
-    status, reply = call("POST", path, body)
+    """One POST for the terminal `by`: (its verdict, the reply). It goes to the very queue that is noted, whatever the settings say by
+    then. A reply about another card than the one raised is no receipt for it."""
+    try:
+        url = queue_url()
+    except OSError as exc:
+        return "scope", {"why": f"its address cannot be used: {exc}"}
+    if url:
+        note(by, url)
+    status, reply = call("POST", path, body, url=url)
     how = verdict(path, status, reply)
     if how == "ok" and path == "/api/cards" and reply["id"] != body["id"]:
         return "scope", {"why": "its reply is about another card"}
@@ -802,7 +804,7 @@ def cmd_list(a):
         print("This terminal drives no scope; name one")
     for name, head in (("outbox", "Not sent yet"), ("refused", "Refused; deal with it, then card.py clear ID"),
                        ("unshown", "His words may not have been shown; card.py read ID")):
-        for n, (_, i) in enumerate(files(name, bad)):
+        for n, i in enumerate(i for _, i in files(name, bad) if not a.scope or i["scope"] == scopes[0]):
             print((f"{head}:\n" if not n else "") + f"  {line(i)}")
     return 1 if lost or bad else 0
 
@@ -864,9 +866,9 @@ def main(argv):
     add("clear", cmd_clear, "id")
     a = ap.parse_args(argv)
     try:
-        # What every driver runs, queue or not. What is left here from before, readable or not, is no "nothing to do".
-        if a.cmd in ("take-over", "phase-end", "list") and no_queue() and not any(
-                n.endswith(".json") for box in ("outbox", "refused", "unshown") for n in load("close_check").entries(folder(box))):
+        # What every driver runs, queue or not. What is left here from before, readable or not, is no "nothing to do". Looking makes no folder.
+        if a.cmd in ("take-over", "phase-end", "list") and no_queue() and not any(n.endswith(".json") for box in ("outbox", "refused", "unshown")
+                for n in load("close_check").entries(os.path.join(os.path.expanduser("~/.local/state/decision-queue"), box))):
             print("This machine has no decision queue, so there are no cards: nothing to do")
             return 0
         return a.fn(a)

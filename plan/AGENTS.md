@@ -35,7 +35,7 @@ If the progress file does not exist:
 
 ## 4. Phase 0 Pre-flight
 
-Run once per plan. If the progress file already records Phase 0 as complete, skip it.
+Run once per plan. If the progress file already records Phase 0 as complete, skip it, but for the driver registration and take-over of `SKILL.md` §5.8.2: every session that drives a scope does those.
 
 1. Verify every file path referenced by task inputs exists.
 2. Verify Related Docs, ADR links, and parent scope paths resolve.
@@ -87,7 +87,7 @@ If git is initialized:
 
 1. Commit after each completed AI task with message format `plan: Task X.Y brief description`.
 2. Push after each phase or checkpoint to back up progress.
-3. Do not open PRs unless the user asks.
+3. Open a PR when its unit is verified, as `SKILL.md` §6.8 step 3 says, not before.
 
 If the worktree is dirty before you start, preserve unrelated user changes and mention any risk before committing.
 

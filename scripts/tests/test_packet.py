@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from _helpers import dispatch_env, run, script, load as load_script
 
-SESSION_VARS = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "CODEX_SESSION_ID")
+SESSION_VARS = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID")
 LANE = {"PACKET_MACHINE": "mba", "PACKET_WORKSPACE": "ws1", "PACKET_AGENT": "laneA"}
 
 
@@ -40,6 +40,8 @@ class Stub:
 
     def __init__(self):
         self.posts, self.fail, self.redirect, self.delay, ids = [], False, False, 0, {}
+        self.inside, self.go = threading.Event(), threading.Event()      # a POST is here; it may be answered
+        self.go.set()
         self.force, self.then = None, lambda: None    # then: what happens elsewhere once an item is stored
         outer = self
 
@@ -49,6 +51,8 @@ class Stub:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.inside.set()
+                outer.go.wait(30)
                 time.sleep(outer.delay)
                 if outer.redirect:
                     self.send_response(302)
@@ -577,14 +581,15 @@ class TestSendPath(PacketBase):
     """10.1-r1-02 (send must not clobber concurrent state), -05 (bounded, no redirect), -06 (robust)."""
 
     def test_close_during_post_is_not_overwritten(self):
-        s = Stub(); self.addCleanup(s.stop); s.delay = 1.5
-        env = dict(self.env, DECISION_QUEUE_URL=s.url)
+        s = Stub(); self.addCleanup(s.stop); s.go.clear()
+        env = dict(self.env, DECISION_QUEUE_URL=s.url, PACKET_POST_TIMEOUT="30")
         pid, _ = self.new()
         proc = subprocess.Popen(["python3", script("packet.py"), "flush", "--driver"],
                                 cwd=self.repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(proc.kill)
-        time.sleep(0.7)  # the driver is now inside the POST
+        self.assertTrue(s.inside.wait(30))
         self.assertEqual(self.pk("close", pid).returncode, 0)
+        s.go.set()
         proc.communicate(timeout=10)
         self.assertEqual(load(os.path.join(self.outbox(), f"{pid}.state.json"))["status"], "closed")
         self.assertTrue(self.sent(pid))
@@ -753,6 +758,10 @@ class TestSessionIdentity(PacketBase):  # 10.1-r1-01
 
     def test_claude_code_session_id_is_read(self):
         doc = old_item(self.repo, self.env_no_lane(CLAUDE_CODE_SESSION_ID="abcd1234efgh"))
+        self.assertEqual(doc["agent"], "session-abcd1234efgh")
+
+    def test_codex_own_thread_id_is_a_session(self):  # 13.2-switch-r1-07: dispatch-log.py registers a driver by it
+        doc = old_item(self.repo, self.env_no_lane(CODEX_THREAD_ID="abcd1234efgh"))
         self.assertEqual(doc["agent"], "session-abcd1234efgh")
 
     def test_subdirectory_resolves_to_the_same_lane(self):

@@ -395,6 +395,14 @@ class MergeLogTest(unittest.TestCase):  # 10.5-r1-12
             self.assertIn("MERGE-UNLOGGED o/r#7", err.getvalue())
             self.assertIn("never re-merge", err.getvalue())
 
+    def test_an_unlogged_merge_has_its_own_exit(self):  # 13.2-switch-r1-20
+        self.assertEqual(len({dm.EXIT_OK, dm.EXIT_REFUSED, dm.EXIT_USAGE, dm.EXIT_UNLOGGED}), 4)
+        with tempfile.TemporaryDirectory() as t:
+            open(os.path.join(t, "file"), "w").close()
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertFalse(dm.log_merge(os.path.join(t, "file"), "9.1", {"slug": "o/r", "pr": 7, "sha": "f" * 40}))
+            self.assertTrue(dm.log_merge(t, "9.1", {"slug": "o/r", "pr": 7, "sha": "f" * 40}))
+
     def test_another_repos_merge_never_lands_in_a_public_folder(self):  # 13.0-r1-14
         public = sorted(dm.vl.PUBLIC_REMOTES)[0]
         rec = {"slug": "o/r", "pr": 7, "sha": "f" * 40, "base": "develop", "flags": []}
@@ -784,6 +792,12 @@ class DriverMergeTest(unittest.TestCase):
                 self.assertEqual([c for c in calls if c[:2] == ("pr", "merge") or c[0] == "AS"
                                   or "-X" in c], [], "check approves, updates and merges nothing")
                 self.assertEqual(left, [])
+
+    def test_merged_but_not_logged_is_no_success(self):  # 13.2-switch-r1-20
+        with mock.patch.object(dm, "log_merge", return_value=False):
+            rc, out, _, _ = self.run_case("merge", {})
+        self.assertEqual(rc, 3, out)
+        self.assertIn("MERGED Owner/", out)
 
     def test_transport_errors_are_ridden_out(self):  # 11.2-fix2 item 3
         """A lost read is repeated. A lost mutation is read back first, and repeated only if it did

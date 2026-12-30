@@ -85,6 +85,7 @@ Output: one `[ok]`/`[FAIL]` line per condition, then `verdict: ELIGIBLE|REFUSED 
         refusal `next: alex|ship|wait|review — why` (ROUTES; check prints `next: merge` when eligible);
         merge adds `MERGED <owner/repo>#N <sha> · <flags>`, or `NOT MERGED`
 Exit:   0 eligible (check) / merged (merge) · 1 refused / not merged · 2 usage
+        3 merged, but not in the merge log: MERGE-UNLOGGED on stderr says what to do; never re-merge
 """
 import argparse
 import datetime
@@ -108,7 +109,7 @@ MERGE_OK = {"CLEAN", "HAS_HOOKS"}
 FIELDS = ("number,state,isDraft,baseRefName,headRefName,baseRefOid,headRefOid,"
           "mergeStateStatus,reviewDecision,url,statusCheckRollup")
 UNKNOWN_RETRIES, UNKNOWN_SLEEP = 3, 2.0
-EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
+EXIT_OK, EXIT_REFUSED, EXIT_USAGE, EXIT_UNLOGGED = 0, 1, 2, 3
 
 
 # Who acts on a refusal (Alex 69), most binding first.
@@ -621,7 +622,7 @@ def log_merge(scope, unit, rec):
     """Append the merge to merges-<unit>.jsonl beside the scope's other evidence, for phase-report.py
     (scope 10.5). It names a repo, so a scope folder that is not private gets only merges of its own
     repo; another repo's needs the scope's declared home (contract §7.4). The merge already landed: a
-    failed or refused write is a warning, never a refusal of the merge. The line may be added by hand
+    failed or refused write returns False (exit 3), never a refusal of the merge. The line may be added by hand
     only where this would have written it, so a refused place is never named for that."""
     try:
         path = vl.evidence_file(scope, f"merges-{unit}.jsonl")
@@ -634,13 +635,15 @@ def log_merge(scope, unit, rec):
         print(f"driver-merge: MERGE-UNLOGGED {rec['slug']}#{rec['pr']} {rec['sha']} — merged, but not written: "
               f"{why}\nDeclare or repair the scope's private evidence home (verify-contracts.md §7.4). Never "
               "re-merge, and never add this merge to a public folder", file=sys.stderr)
-        return
+        return False
     try:
         vl.append_verified(path, [rec])  # written, then read back (ARCHITECTURE §3.9)
+        return True
     except (OSError, vl.ContractError) as e:
         print(f"driver-merge: MERGE-UNLOGGED {rec['slug']}#{rec['pr']} {rec['sha']} — merged, but {path} "
               f"did not read back ({str(e).splitlines()[0]}); add this line to it by hand, never re-merge: "
               f"{json.dumps(rec)}", file=sys.stderr)
+        return False
 
 
 # ---------- main --------------------------------------------------------------------
@@ -897,10 +900,10 @@ def main(argv):
             flags += [gh_flag] if gh_flag else []
             flags += [f"branch updated to {facts['updated'][:12]}"] if facts["updated"] else []
             print(f"MERGED {facts['label']} {sha}" + "".join(f" · {f}" for f in flags))
-            log_merge(a.scope, a.unit, {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            logged = log_merge(a.scope, a.unit, {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
                                         "slug": facts["slug"], "pr": a.pr, "base": facts["base"], "sha": sha,
                                         "flags": flags})
-            return EXIT_OK
+            return EXIT_OK if logged else EXIT_UNLOGGED
         failed = [("merge", why)]
         print(f"  [FAIL] merge: {why}")
     route, reason = next_step(failed)

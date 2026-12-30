@@ -232,9 +232,9 @@ DISPATCH_LOG = "~/.config/herdr/concurrency-log.jsonl"  # dispatch-log.py's defa
 
 def session_id():
     """This agent session's id: $CLAUDE_CODE_SESSION_ID, else $CLAUDE_SESSION_ID, else
-    $CODEX_SESSION_ID; '' when none is set."""
+    $CODEX_SESSION_ID, else Codex's own $CODEX_THREAD_ID; '' when none is set."""
     return (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CLAUDE_SESSION_ID")
-            or os.environ.get("CODEX_SESSION_ID") or "").strip()
+            or os.environ.get("CODEX_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or "").strip()
 
 
 def this_machine():

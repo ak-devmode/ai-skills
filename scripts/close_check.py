@@ -254,7 +254,7 @@ def no_queue():
     if (os.environ.get("DECISION_QUEUE_URL") or "").strip():
         return False
     try:
-        with open(os.path.expanduser("~/.config/decision-queue/url"), encoding="utf-8") as f:
+        with open(os.path.expanduser("~/.config/decision-queue/url"), encoding="utf-8", errors="replace") as f:
             return f.readline().strip() == "none"
     except FileNotFoundError:
         return not entries(os.path.expanduser(STORE + "/turns"))

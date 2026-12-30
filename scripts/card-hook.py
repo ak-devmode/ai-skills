@@ -55,8 +55,9 @@ def scope_lines(card, h, sessions):
         out += [f"Alex pressed on these production cards of {scope}. Wait: the ship.py run that asked takes the press and closes the card:"]
         out += [say(v) for v in pressed]
     if gone:
-        out += [f"No ship.py run waits at these production cards of {scope}, so a press there does nothing. Look in the journal of the run that asked: "
-                f"only when nothing was approved, {TOOL} expire ID \"...\" and tell Alex:"] + [say(v) for v in gone]
+        out += [f"No ship.py run waits at these production cards of {scope}, so a press there does nothing. Look in the journal of the run that asked. "
+                f"A decision there (prod-confirm or prod-declined, a no too) belongs on its card: `ship.py resume` of that run sends it, and where that cannot be, "
+                f"{TOOL} decide ID \"what it says\". Only when that run is over and its journal has no decision: {TOOL} expire ID \"...\", and tell Alex:"] + [say(v) for v in gone]
     if waiting:
         out += [f"Cards of {scope} that wait for Alex (go on with other work):"] + [say(v) for v in waiting]
     return out

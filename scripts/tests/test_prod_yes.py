@@ -97,13 +97,13 @@ class World(CardBase):
         return self.now
 
     def engine(self, run="r1", intent=INTENT, ask=None):
-        cfg = {"ladder": ["develop", "main"], "envs": {}, "repos": {}, "after": {}, "_docs": self.docs}
+        cfg = {"ladder": ["develop", "main"], "envs": {}, "repos": {r: {"levels": {"main": {}}} for r in ("app", "web")}, "after": {}, "_docs": self.docs}
         eng = ship.Engine(cfg, {"run": run, "scopes": intent["scopes"], "to": "main", "hash": sl.intent_hash(intent)}, None, None, ask=ask, out=self.out.append)
         eng.plan = {"intent": intent}
         return eng
 
     def journal(self, run="r1", event=None):
-        return [e for e in py.events(f"{self.tmp}/ship/runs/{run}/journal.jsonl") if event in (None, e.get("event"))]
+        return [e for e in py.history(f"{self.tmp}/ship/runs/{run}/journal.jsonl")[0] if event in (None, e.get("event"))]
 
     def asks(self, act=None, at=DRIVER, **run):
         """prod_gate, with `act` done by Alex once it asks. None when the yes counted, else why the run stopped."""
@@ -289,79 +289,85 @@ class Replaced(World):
         self.assertIsNone(self.asks(lambda: (until(lambda: self.stands(old) == "expired"), self.pressing("promote")())))
         self.assertEqual(sorted(c["state"] for c in self.store.cards.values()), ["decided", "expired"])
 
-    @unittest.skipIf(QUEUE, "the real store forgets a run only after 30 seconds")
     def test_a_resume_in_another_terminal(self):
-        """Its card can be pressed at once; the old one goes when its run counts as gone."""
+        """While the old run may still be there, both cards stand. Once it is gone, the next wait replaces its card."""
         for run in ("r1", "r2"):                                      # resumed, or started anew
             old = self.crash(self.shown)
 
             def act():
-                until(lambda: self.shown() != old and self.posts("/expire"))
+                until(lambda: self.shown() != old)
                 self.assertEqual(self.stands(old), "open")
-                self.store.forget()
+                self.store.later()
                 until(lambda: self.stands(old) == "expired")
                 self.pressing("promote")()
             with self.subTest(run):
-                n = len(self.posts("/expire"))
                 self.assertIsNone(self.asks(act, at=LANE, run=run))
-                tries = self.posts("/expire")[n:]
-                self.assertEqual((tries[-1]["by"], len({t["id"] for t in tries})), (AT[LANE], 1))      # one write, tried again
-                self.assertEqual(self.box("refused"), [])
+                self.assertEqual((self.posts("/expire"), self.box("refused")), ([], []))
             os.unlink(f"{self.tmp}/ship/runs/r1/journal.jsonl")       # so that r1 asks once more
 
-    def test_a_run_that_still_asks_keeps_its_card(self):
-        old = self.crash(self.shown)
-        with self.as_(DRIVER):
-            other = self.engine()
-            self.assertTrue(other.hold())
-        self.addCleanup(lambda: other._held.close())
-        self.store.runs.clear() if not QUEUE else None                # even when the store has not heard of it for long
-        self.asks(lambda: (until(lambda: self.shown() != old), time.sleep(0.5), self.tty.type("no\n")), at=LANE, run="r2")
-        self.assertEqual((self.stands(old), self.posts("/expire")), ("open", []))
-
-    def test_pressed_before_the_earlier_card_is_gone(self):
-        """The run's first look finds the press: the earlier card still goes, while this one can replace it."""
-        old, real = self.crash(self.shown), self.store.handle
-
-        def handle(path, body):
-            got = real(path, body)
-            if path.endswith("/wait") and old not in path and body["waits"] and got[1]["state"] == "open":
-                self.store.press(path.split("/")[3], "promote")
-                return real(path, body)
-            time.sleep(0.3 if path.endswith("/expire") else 0)
-            return got
-        self.store.handle = handle
-        self.assertIsNone(self.asks())
-        self.assertEqual(self.stands(old), "expired")
-
-    def test_a_slow_clean_up_does_not_hold_up_the_wait(self):
-        old, real = self.crash(self.shown), self.card_tool().get
-        slow = lambda path, *a, **k: (time.sleep(2), real(path, *a, **k))[1]
-        with self.loaded(get=slow):
-            n = len(self.posts("/wait"))
-            self.asks(lambda: (until(lambda: self.shown() != old), time.sleep(1.2), self.tty.type("no\n")))
-        self.assertGreater(len(self.posts("/wait")) - n, 5)
-
-    def test_a_clean_up_that_fails_is_one_line(self):
-        self.crash(self.shown)
-
-        def get(*a, **k):
-            raise OSError("no disk")
-        with self.loaded(get=get):
-            self.assertIsNone(self.asks(lambda: (until(lambda: "no disk" in self.tty.seen), time.sleep(0.4), self.pressing("promote")())))
-        self.assertEqual(self.tty.seen.count("no disk"), 1)
-
-    def test_a_journal_that_cannot_be_read_keeps_the_card(self):
-        for line in ('{"event": "prod-conf', "[]\n"):
+    def test_the_first_wait_replaces_the_earlier_card(self):  # 13.3-ship-r2-06, r2-07
+        """Whatever the run hears first, and however soon it is answered, no earlier card is left."""
+        for act in (self.typing("no\n", self.shown), self.pressing("not_now")):
             with mock.patch.object(py, "EVERY", 60):
-                old = self.crash(self.pressing("promote"), run="r1")
+                old = self.crash(self.shown)
+                self.assertEqual(self.asks(act), "prod merge declined")
+            self.assertEqual(self.stands(old), "expired")
+
+    def test_a_press_that_did_nothing_is_told(self):  # 13-whole-r3-01
+        """Also when the reply that told it first was lost, and in the last one."""
+        for lost in (0, 1, 9):
+            with mock.patch.object(py, "EVERY", 60):
+                old = self.crash(self.pressing("promote"))
+            real, n = self.store.handle, []
+
+            def handle(path, body):
+                got = real(path, body)
+                if path.endswith("/wait") and body["waits"] and len(n) < lost:
+                    n.append(1)
+                    return 503, {"error": "unavailable"}
+                return got
+            self.store.handle = handle
+            with self.subTest(lost):
+                self.assertEqual(self.asks(self.typing("no\n", lambda: until(lambda: self.stands(old) == "expired"))), "prod merge declined")
+                self.assertEqual(self.tty.seen.replace("\r\n", "").count(f"the earlier card {old} did nothing"), 1, self.tty.seen)
+            self.store.handle = real
+
+    def test_a_journal_that_cannot_be_read_is_named(self):
+        """It may have been a yes: what became of its card is not made up. Its own run is gone, so a new card may replace it."""
+        for line in ('{"event": "prod-conf', "[]\n"):
+            old = self.crash(self.shown, run="r1")
             path = f"{self.tmp}/ship/runs/r1/journal.jsonl"
             with open(path, "a") as fh:
                 fh.write(line)
-            self.asks(lambda: (until(lambda: "cannot be read" in self.tty.seen), time.sleep(0.3), self.tty.type("no\n")), run="r2")
-            self.assertEqual(self.stands(old), "answered")
+            self.asks(self.typing("no\n", lambda: until(lambda: "cannot be read" in self.tty.seen)), run="r2")
+            self.assertIn(old, self.tty.seen.replace("\r\n", ""))
             self.assertIn(path, self.tty.seen.replace("\r\n", ""))
             os.unlink(path)
+
+    def test_a_run_that_is_still_there_says_it_itself(self):  # 13.3-ship-r2-08
+        """Its journal has a yes that its card does not say yet. Nobody else sends it, and its card stays."""
+        with mock.patch.object(py.Ask, "close", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.asks(self.pressing("promote"))
+        old = self.only()[0]
+        with open(f"{self.tmp}/ship/runs/r1/.lock", "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            self.asks(self.typing("no\n", lambda: until(lambda: self.shown() != old)), at=LANE, run="r2")
+        self.assertEqual((self.stands(old), len(self.posts("/decide"))), ("answered", 1))
+
+    def test_a_journal_is_read_while_nobody_can_resume_it(self):  # 13.3-ship-r2-08
+        self.crash(self.shown)
+        real, busy = py.history, []
+
+        def history(path):
+            with open(f"{os.path.dirname(path)}/.lock", "a") as fh:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    busy.append(path)
+            return real(path)
+        with mock.patch.object(py, "history", history):
+            self.asks(self.typing("no\n", self.shown), run="r2")
+        self.assertIn(f"{self.tmp}/ship/runs/r1/journal.jsonl", busy)
 
     def test_a_crash_after_the_press_asks_again(self):
         with mock.patch.object(py, "EVERY", 60):
@@ -394,8 +400,11 @@ class Replaced(World):
         with mock.patch.object(py.Ask, "close", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
             self.asks(self.pressing("promote"))
         old = self.only()[0]
-        self.asks(lambda: (until(lambda: self.stands(old) == "decided"), self.tty.type("no\n")), run="r2")
+        self.asks(lambda: (until(lambda: self.stands(old) == "decided"), self.shown(), self.tty.type("no\n")), run="r2")
         self.assertEqual(self.store.cards[old]["decision"], py.APPROVED)
+        n = len(self.posts("/decide"))
+        self.asks(self.typing("no\n", self.shown), run="r3")          # said once: the next run has nothing to send but its own
+        self.assertEqual(len(self.posts("/decide")), n + 1)
 
     def test_another_list_replaces_the_card(self):
         old = self.crash(self.shown)
@@ -618,6 +627,67 @@ class QueueTrouble(World):
             with self.subTest(whole=n):
                 self.assertEqual(self.types(line="no\n"), "prod merge declined")
 
+    def test_a_reply_that_is_not_whole_says_nothing(self):  # 13.3-ship-r2-04
+        good = {"id": "ev-" + "a" * 16, "words": "Not now", "option": "not_now", "at": "2027-01-01T00:00:00Z", "from": "inbox"}
+        whole = {"id": "cd-1", "promotion": SAME, "state": "open", "waited": False, "answer": None, "unused": []}
+        for ok in ({}, {"waited": True}, {"state": "carried"}, {"state": "expired"}, {"state": "decided"}, {"state": "decided", "answer": good},
+                   {"state": "answered", "answer": good}, {"unused": ["cd-2"]}):
+            with self.subTest(ok=ok):
+                self.assertTrue(py.said((200, {**whole, **ok}), "cd-1", SAME))
+        for bad in ({"answer": good}, {"state": "expired", "answer": good}, {"state": "answered"}, {"state": "expired", "waited": True}, {"state": "decided", "waited": True},
+                    {"state": "gone"}, {"unused": None}, {"unused": [1]}, {"waited": None}, {"id": "cd-2"}, {"promotion": OTHER}):
+            with self.subTest(bad=bad):
+                self.assertIsNone(py.said((200, {**whole, **bad}), "cd-1", SAME))
+        for missing in whole:
+            with self.subTest(missing=missing):
+                self.assertIsNone(py.said((200, {k: v for k, v in whole.items() if k != missing}), "cd-1", SAME))
+
+    def test_a_half_last_reply_is_asked_again(self):  # 13.3-ship-r2-04
+        """It says "open" and leaves the answer out, while a press is there: not a last word."""
+        real, n = self.store.handle, []
+
+        def handle(path, body):
+            if path.endswith("/wait") and not body["waits"] and not n:
+                n.append(1)
+                self.store.press(path.split("/")[3], "not_now")
+                return 200, {"id": path.split("/")[3], "promotion": SAME, "state": "open", "waited": False}
+            return real(path, body)
+        self.store.handle = handle
+        with mock.patch.object(py, "EVERY", 60):
+            self.assertEqual(self.asks(self.typing("yes\n", self.shown)), "prod merge declined")
+
+    def test_the_last_reply_decides_over_a_press_heard_before(self):  # 13.3-ship-r2-05
+        """The store closed the card after the press. Only without a whole last reply does the press heard before count."""
+        press = {"id": "ev-" + "a" * 16, "option": "not_now", "at": "2027-01-01T00:00:00Z", "from": "inbox"}
+        for reply, counts in ((lambda c: (200, {"id": c, "promotion": SAME, "state": "expired", "waited": False, "answer": None, "unused": []}), None),
+                              (lambda c: (503, {"error": "unavailable"}), press), (lambda c: (200, {}), press)):
+            card = mock.Mock(**{"call.side_effect": lambda m, path, *a: reply(path.split("/")[3]), "new_id.return_value": "cd-1", "verdict.return_value": "scope"})
+            ask = py.Ask(card, SAME, None, None, None, None)
+            ask.waited, ask.heard = True, press
+            with self.subTest(counts=counts):
+                self.assertEqual(ask.stop(), counts)
+
+    def test_a_write_without_a_trace_is_no_receipt(self):  # 13.3-ship-r2-09
+        """The close vanished from the outbox unsent, by another hand: it is sent, and only the store's word is a receipt."""
+        real = self.card_tool()
+
+        def lost(own=None):
+            for path, it in real.files("outbox"):
+                if it["path"].endswith("/decide"):
+                    os.unlink(path)
+            return real.deliver(own)
+        for down in (True, False):
+            with self.subTest(down=down), self.loaded(deliver=lost):
+                call = real.call
+                sick = lambda method, path, *a, **k: (0, {"why": "no reply"}) if path.endswith("/decide") and down else call(method, path, *a, **k)
+                with self.loaded(deliver=lost, call=sick):
+                    self.assertIsNone(self.asks(self.pressing("promote"), run=f"r{down}"))
+            self.assertEqual(len(self.journal(f"r{down}", "prod-card-closed")), 0 if down else 1)
+            self.assertEqual(list(self.store.cards.values())[-1]["state"], "answered" if down else "decided")
+            if down:                                                  # a resume says it, with the same id
+                self.assertIsNone(self.asks(run="rTrue"))
+                self.assertEqual((list(self.store.cards.values())[-1]["state"], len(self.journal("rTrue", "prod-card-closed"))), ("decided", 1))
+
     def test_a_slow_queue(self):
         real = self.store.handle
         busy = []
@@ -656,7 +726,9 @@ class QueueTrouble(World):
         self.assertEqual(py.place(self.tmp + "/elsewhere/lane", "9-thing"), ("acme", "docs/9"))
 
     def test_a_run_that_brings_more_than_its_list(self):
-        for repos, spec, needle in (({"app": {"script": "x.sh"}, "web": {}}, {}, "app goes out by its own script"), ({}, {"whole_tip": True}, "--whole-tip")):
+        up = {"levels": {"develop": {}, "main": {}}}
+        for repos, spec, needle in (({"app": {**up, "script": "x.sh"}, "web": up}, {}, "app goes out by its own script"), ({"app": up, "web": up}, {"whole_tip": True}, "--whole-tip"),
+                                    ({"app": up, "web": {"levels": {"develop": {}}}}, {}, "web has no production level")):    # 13.3-ship-r2-02
             asked, eng = [], self.engine(run=needle[:3])
             eng.cfg["repos"], eng.spec = repos, {**eng.spec, **spec}
             with self.subTest(needle), mock.patch.object(ship, "tty_ask", lambda prompt: asked.append(prompt) or "yes\n"), self.as_(DRIVER):
@@ -732,7 +804,7 @@ class EndToEnd(test_ship.Fixture):
 
         def alex():
             try:
-                cid = until(lambda: next(iter(self.store.runs.values()), (None,))[0], 60)
+                cid = until(lambda: next(iter(self.store.waits_at), None), 60)
                 self.merged_before = list(self.gh.merges)
                 self.store.press(cid, option)
             except BaseException as exc:

@@ -7,7 +7,7 @@ real_store.py puts the queue's own store behind the same names; the tests are th
   url            its address
   alex(id, words=None, option=None, keep=False)     he answers; undo(ruling): he takes a ruling back
   press(id, option, promotion=None)                 he presses "promote" or "not_now" on a production card
-  forget()       the store starts again: no run waits until it says so again
+  later()        31 seconds pass: a run that says nothing more is gone
   cards, events  what is stored
   down           True: every request gets 503       lose = n: the next n POSTs are done, but their reply is lost
 """
@@ -87,7 +87,8 @@ class Queue:
 
 class FakeStore(Queue):
     def __init__(self):
-        self.cards, self.scopes, self.rulings, self.events, self.done, self.runs = {}, {}, {}, [], {}, {}
+        self.cards, self.scopes, self.rulings, self.events, self.done = {}, {}, {}, [], {}
+        self.heard, self.waits_at, self.since, self.passed = {}, {}, time.monotonic(), 0
         super().__init__()
 
     # ---------- routes ----------
@@ -181,7 +182,7 @@ class FakeStore(Queue):
         c = self.cards[k["id"]] = {
             "id": k["id"], "content": k, "scope": k["scope"], "phase": k.get("phase"), "state": "open", "decision": None, "answer": None, "said": None,
             "owner": k["asked_by"] if k["scope"].endswith("/0") else s["owner"], "reads": [], "delivery": None, "delivery_turn": None, "ruling": None,
-            "stopped": False, "n": len(self.cards),
+            "stopped": False, "unused": [], "n": len(self.cards),
             "waits": [{"phase": k["phase"], "from": k["created_at"], "to": None}] if k["blocks_phase"] and not r else []}
         if r:
             c.update(decision=f"Your ruling of {r['created_at'][:10]}: {r['answer']}"[:200], ruling=r["id"])
@@ -191,11 +192,32 @@ class FakeStore(Queue):
             self.end(c, s["next"][ended])
             if c["phase"] == ended:
                 break
+        self.hear(c)
         return {"id": c["id"], "state": c["state"], "phase": c["phase"], "owner": c["owner"], "turn": self.turn(c)}
 
+    def clock(self):
+        return time.monotonic() + self.passed
+
+    def hear(self, c, waits=False):
+        self.heard[c["id"]] = self.clock()
+        if waits:
+            self.waits_at[c["id"]] = self.clock()
+
+    def undecided(self, c):
+        return c["content"]["kind"] == "promotion" and c["state"] in (*WAITS, "answered")
+
     def waited(self, c):
-        cid, at = self.runs.get(c["content"]["asked_by"], (None, 0))
-        return cid == c["id"] and c["state"] in (*WAITS, "answered") and not c["stopped"] and time.monotonic() - at < 30
+        at = self.waits_at.get(c["id"])
+        return self.undecided(c) and not c["stopped"] and at is not None and self.clock() - at < 30
+
+    def gone(self, c):
+        """Whether the run behind this undecided card is over: one that was told of a press may still be on its way to say so."""
+        return c["stopped"] and not c["answer"] or self.clock() - max(self.since, self.heard.get(c["id"], self.since)) >= 30
+
+    def over(self, c, body):
+        self.own(c, body)
+        if not self.gone(c):
+            raise No(409, "wrong_state", state=c["state"], why="its run may still be there")
 
     def run_of(self, c, body):
         if body["by"] != c["content"]["asked_by"]:
@@ -205,14 +227,18 @@ class FakeStore(Queue):
         if c["content"]["kind"] != "promotion" or c["content"]["promotion"] != body["promotion"]:
             raise No(409, "wrong_state", state=c["state"])
         self.run_of(c, body)
+        waits = body["waits"] and c["state"] in WAITS and not c["stopped"]
+        for old in self.cards.values() if waits else ():         # the earlier cards that this one makes pointless
+            if (self.undecided(old) and "release" in old["content"] and old["n"] < c["n"] and (
+                    old["content"]["asked_by"] == body["by"] or old["scope"] == c["scope"] and not old["answer"] and self.gone(old))):
+                if old["answer"]:
+                    c["unused"].append(old["id"])
+                old["answer"] = None
+                self.move(old, "expired", "replaced")
         if not body["waits"]:
-            c["stopped"] = c["stopped"] or c["state"] in (*WAITS, "answered")
-        elif c["state"] in WAITS and not c["stopped"]:
-            self.runs[body["by"]] = (c["id"], time.monotonic())
-            for old in self.cards.values():               # one terminal waits on one card
-                if old["n"] < c["n"] and old["content"]["kind"] == "promotion" and old["content"]["asked_by"] == body["by"]:
-                    old["stopped"] = True
-        return {"id": c["id"], "promotion": body["promotion"], "state": c["state"], "waited": self.waited(c), "answer": c["answer"]}
+            c["stopped"] = c["stopped"] or self.undecided(c)
+        self.hear(c, waits)
+        return {"id": c["id"], "promotion": body["promotion"], "state": c["state"], "waited": self.waited(c), "answer": c["answer"], "unused": c["unused"]}
 
     def own(self, c, body, asker=False):
         if body["by"] != c["owner"] and not (asker and body["by"] == c["content"]["asked_by"]):
@@ -268,6 +294,8 @@ class FakeStore(Queue):
             self.own(c, body, asker=True)
             self.closes(c, c["state"] == "open" and kind in ("decision", "merge"))
             c["answer"] = {"id": body["id"], "words": body["words"], "option": None, "at": now(), "from": "terminal"}
+        elif self.undecided(c):                               # what its journal says, once its run cannot
+            self.over(c, body)
         else:
             self.own(c, body)
             if c["state"] == "open" and c["content"]["door"] == "two-way" and kind in ("decision", "merge"):
@@ -279,20 +307,11 @@ class FakeStore(Queue):
 
     def expire(self, c, body):
         alarm = c["content"]["kind"] == "alarm"
-        if "replaced_by" in body:
-            new = self.card(body["replaced_by"])
-            if c["content"]["kind"] != "promotion" or c["state"] not in (*WAITS, "answered"):
-                raise No(409, "wrong_state", state=c["state"])
-            if new["content"]["kind"] != "promotion" or new["scope"] != c["scope"] or new["n"] <= c["n"]:
-                raise No(400, "invalid", why="replaced_by: is not a later promotion of this scope")
-            self.run_of(new, body)
-            if new["content"]["promotion"] == c["content"]["promotion"] and self.waited(c) or not self.waited(new):
-                raise No(409, "wrong_state", state=c["state"])
+        if self.undecided(c):
+            self.over(c, body)
             c["answer"] = None
-            self.move(c, "expired", body["why"])
-            return {"state": "expired"}
-        self.own(c, body, asker=alarm)
-        if not (c["content"]["kind"] == "promotion" and c["state"] in (*WAITS, "answered") and not self.waited(c)):   # its run is gone
+        else:
+            self.own(c, body, asker=alarm)
             self.closes(c, c["state"] == "open")
         self.move(c, "expired", body["why"])
         return {"state": "expired"}
@@ -365,8 +384,8 @@ class FakeStore(Queue):
             self.move(c, "answered")
             return c["answer"]
 
-    def forget(self):
-        self.runs.clear()
+    def later(self):
+        self.passed += 31
 
     def undo(self, rid):
         with self.lock:

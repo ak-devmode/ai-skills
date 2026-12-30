@@ -59,13 +59,17 @@ class Turn(Hook):
         for cid, at in ((open_, DRIVER), (pressed, LANE)):
             with self.as_(at):
                 CARD.call("POST", f"/api/cards/{cid}/wait", {"by": AT[at], "promotion": self.store.cards[cid]["content"]["promotion"], "waits": False})
+        self.card("expire", pressed, "gone", rc=1)                    # it took a press: it may be on its way to say so
+        self.store.later()
         text = self.hook()
+        self.assertRegex(text, r"(?s)prod-declined, a no too.*resume.*decide ID.*no decision:.*expire ID")
         self.assertRegex(text, rf"(?s)No ship.py run waits at these.*({open_}.*{pressed}|{pressed}.*{open_})")
         self.assertNotIn("Alex pressed", text)
         self.assertNotIn("wait for Alex", text)
         self.assertEqual(self.card("list", self.SCOPE).count("no run waits at it any more"), 2)
-        for cid in (open_, pressed):
-            self.card("expire", cid, "its run is gone")
+        self.card("expire", open_, "its run is gone")
+        self.card("decide", pressed, "Production approved, as its journal says")
+        self.assertEqual((self.stands(open_), self.stands(pressed)), ("expired", "decided"))
         self.assertEqual(self.hook(), "")
 
     def test_no_longer_the_owner(self):

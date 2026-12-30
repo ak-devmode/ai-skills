@@ -304,12 +304,17 @@ def keep(it):
         write(os.path.join(folder("outbox"), f"{time.time_ns():020d}-{first}.json"), it)
 
 
-def kept(first):
-    """Send the outbox: what became of the write `keep` put there, (ok|refused|queued, reply), also when another process sent it."""
+def kept(it):
+    """Send the outbox: what became of the write that `keep` put there, (ok|refused|queued, reply). Without a trace of it another
+    process sent it, or it is lost: it is sent again, as the store takes one id once. Only a receipt is `ok`."""
+    first = it["body"]["id"]
     got = deliver().get(first)
     for name, how in (("outbox", "queued"), ("refused", "refused")):
         got = got or next(((how, {"why": i.get("why", "it waits behind another")}) for _, i in files(name) if i["body"]["id"] == first), None)
-    return got or ("ok", {})
+    if not got:
+        how, reply = send(it["path"], it["body"])
+        got = (how if how in ("ok", "refused") else "queued", reply)
+    return got
 
 
 def deliver(own=None):

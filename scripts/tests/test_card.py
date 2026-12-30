@@ -477,7 +477,7 @@ class Rulings(CardBase):
         rid = self.ruling()
         real, posts = CARD.call, []
 
-        def undone(method, path, body=None, timeout=15):
+        def undone(method, path, body=None, timeout=15, url=None):
             if method == "POST":
                 posts.append(body)
                 if len(posts) == 1:
@@ -656,7 +656,7 @@ class TakeOver(CardBase):
         """Also when the lost first try had worked: only a turn that is its own makes it the owner."""
         real = CARD.call
         for lost in (False, True):
-            def other(method, path, body=None, timeout=15):
+            def other(method, path, body=None, timeout=15, url=None):
                 if method != "POST":
                     return real(method, path, body, timeout)
                 if lost:
@@ -885,6 +885,25 @@ class Outbox(CardBase):
         self.env.pop("DECISION_QUEUE_URL")
         self.assertIn("Not sent yet", self.card("list", self.SCOPE, rc=1))
 
+    def test_without_a_queue_nothing_is_made(self):  # 13-skills-r1-19
+        self.env.pop("DECISION_QUEUE_URL")
+        self.card("list", self.SCOPE)
+        self.assertFalse(os.path.exists(self.tmp + "/.local/state/decision-queue"))
+
+    def test_a_write_goes_to_the_queue_it_was_noted_for(self):  # 13-skills-r1-06
+        noted, sent = [], []
+        with mock.patch.multiple(CARD, queue_url=lambda: f"http://q{len(noted)}", folder=lambda name: self.tmp,
+                                          write=lambda path, doc: noted.append(doc["url"]),
+                                          ask=lambda *a: sent.append(a[-1] if isinstance(a[-1], str) else CARD.queue_url()) or (201, {})):
+            CARD.send("/api/cards", {"id": "c"}, "m/t1")
+        self.assertEqual((noted, sent), (["http://q0"], ["http://q0"]))
+
+    def test_a_list_of_one_scope_holds_no_other(self):  # 13-skills-r1-14
+        self.store.down = True
+        self.card("raise", self.file())
+        self.assertIn("Not sent yet", self.card("list", self.SCOPE, rc=1))
+        self.assertNotIn("Not sent yet", self.card("list", "docs/77", rc=1))
+
     def test_a_phase_end_without_its_phase_is_not_readable(self):  # 13.2-switch-r2-15: it was a KeyError
         self.card("take-over", self.SCOPE)
         self.store.down = True
@@ -990,7 +1009,7 @@ class Read(CardBase):
         self.assertIn("only the driver", self.card("read", cid, at=LANE, rc=1))
         real = CARD.call
 
-        def other_view(method, path, body=None, timeout=15):
+        def other_view(method, path, body=None, timeout=15, url=None):
             status, reply = real(method, path, body, timeout)
             if method == "GET" and reply.get("answer"):
                 reply["answer"]["words"] = "Delete everything"

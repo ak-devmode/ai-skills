@@ -1101,6 +1101,21 @@ class Callers(Base):
                 self.assertEqual(ls.pane_status(None, lane), "unknown")
                 self.assertEqual(ls.pane_status(None, "w9:p9" if kind == "tui" else "t8"), "unreachable")
 
+    def test_a_state_nobody_knows_is_not_done(self):                # 13-skills-r1-09
+        with unittest.mock.patch.dict(os.environ, self.world("app"), clear=True):
+            app = UI.App()
+            for state in ("paused", None):
+                answer = json.dumps({"address": app.at("t1"), "state": state})
+                with unittest.mock.patch.object(app, "run", lambda *a, **k: (0, answer, "")):
+                    self.assertEqual(app.status("t1"), "unreachable")
+
+    def test_a_folder_on_another_machine_is_a_whole_path(self):     # 13-skills-r1-17
+        far_machine(self.tmp)
+        env = self.world("app")
+        for folder in ("repo", "./repo", "~/repo"):
+            self.assertIn("whole path", self.ui(env, "--machine", "box", "start", "a", "--cwd", folder, "--", "cat", rc=1))
+        self.assertEqual([c for c in self.calls("hc") if c[1] == "run"], [])
+
     def test_placement_asks_the_program_in_use(self):
         pl = load("placement.py")
         for kind, says in (("tui", "herdr server answers"), ("app", "Herdr app: connected")):

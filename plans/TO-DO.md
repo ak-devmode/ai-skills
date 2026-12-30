@@ -628,8 +628,9 @@ Touches: `scripts/dispatch-log.py`, `scripts/packet.py`, `scripts/herdr-ui.py`, 
       (`/concurrency` `<run>`); `/promote` §3.2.1 closes a helper that writes neither file and needs `--force`.
 - [x] [review 13.3-close-r2-08] Where no queue is used, every lane stayed open without `none` in `~/.config/decision-queue/url`.
       Done: no address is no queue, and nothing has to be set up.
-- [ ] A machine whose queue address is only in one program's settings, and that never took a scope over, looks to another program
+- [ ] A machine whose queue address is only in one program's settings, and that never sent a card or took a scope over, looks to another program
       like one without a queue, so an open card there does not keep its lane. Put the address in `~/.config/decision-queue/url` too.
+      The same for a lane whose cards went to another queue before `card.py` kept `queues/` (13.4-start-r2-04): only lanes from before that.
 - [ ] [review 13.3-close-r2-12] In the terminal version an agent that reports idle while another program is in front counts as idle.
 - [ ] One record would settle most of these: the dispatch record of a lane holds its driver's session, repository, scope, run,
       hand-back and outbox, and closing reads only that.

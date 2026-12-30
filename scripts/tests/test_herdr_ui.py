@@ -27,9 +27,11 @@ FAKE = "#!" + sys.executable + r''' -IS
 import fcntl, json, os, re, shlex, sys, time
 me, a = os.path.basename(sys.argv[0]), sys.argv[1:]
 path = os.environ["FAKE_STATE"]
+def load():
+    with open(path) as f: return json.load(f)
 turn = open(path + ".lock", "w")            # one call at a time, as the real programs' servers take them
 fcntl.flock(turn, fcntl.LOCK_EX)
-st = json.load(open(path))
+st = load()
 st["calls"].append([me] + a)
 T, S, HOST = st["t"], st["s"], "ak-mba2025"
 out, rc = {}, 0
@@ -42,7 +44,7 @@ def seen():
     return S if not st.get("lag") else old[-1] if old else st["past"][0][1]
 def done():
     save()
-    fcntl.flock(turn, fcntl.LOCK_UN)
+    turn.close()                                # and the next one's turn begins
     print(out if isinstance(out, str) else json.dumps({"result": out} if me == "herdr" else out), end="")
     sys.exit(rc)
 def fail(code, kind, text):
@@ -249,7 +251,7 @@ elif me == "hc":
                 fcntl.flock(turn, fcntl.LOCK_UN)
                 time.sleep(st["hold"])
                 fcntl.flock(turn, fcntl.LOCK_EX)
-                st = json.load(open(path))
+                st = load()
                 T, x = st["t"], st["t"][t]
             if x["state"] != "live": fail(11, "finished", t + " has finished")
             word = x["status"] if x["agent"] else None
@@ -261,7 +263,7 @@ elif me == "hc":
             fcntl.flock(turn, fcntl.LOCK_UN)
             time.sleep(st["linger"])                # having typed, it stays to see whether a turn starts
             fcntl.flock(turn, fcntl.LOCK_EX)
-            st = json.load(open(path))
+            st = load()
             out = {"started": None if word is None else word == "working", "status": word, "turn": 0}
         elif a[0] == "get": out = dict({k: v for k, v in row(t).items() if k != "state" or not st["nostate"]}, status=status(x), **({} if st["mute"] else {"labels": x["labels"], "parent": x.get("parent")}), pid=1, exit_code=x.get("exit_code"),
                                           foreground=dict(front(x if time.time() > st["behind"] else {"prog": ""}), cwd=x.get("now") or x["cwd"]))   # what is in front shows late
@@ -312,9 +314,10 @@ else:
         del S[opt("--id")]
         out = {"ok": True}
     elif a[1] == st["breaks"] and not st.update(skip=st["skip"] - 1) and st["skip"] < 0: fail(1, "", a[1] + " refused")
+    elif a[1] == st.get("noop"): out = {"ok": True}         # it says yes and does nothing
     elif a[1] == "tab.new" and opt("--mod"):
         k, p = "tb%d" % number(), "pn%d" % number()
-        S[opt("--space")]["tabs"][k] = {"name": opt("--name"), "terminals": [], "root": block(p, {"mod": opt("--mod"), "props": json.loads(opt("--props"))})}
+        S[opt("--space")]["tabs"][k] = {"name": opt("--name"), "terminals": [], "root": block(p, {"mod": st.get("othermod") or opt("--mod"), "props": json.loads(opt("--props"))})}
         out = {"space": opt("--space"), "tab": k, "pane": p}
     elif a[1] == "tab.new":
         if st["busy"]: tab(opt("--space"), "someone else's", "/theirs")

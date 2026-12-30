@@ -30,12 +30,14 @@ the registration; the driver closes its own with --status done at scope end (/pl
 
 --pane, or --terminal in the Herdr app, is required (and non-blank) for every status. A --terminal
 record has `terminal_id` and no `pane_id`. A driver in the app may leave both out: its own
-$HC_TERMINAL_ID is used, and it gets its plan map (plan_map.py; a failure is one line on stderr). Why it is required: a `driver` record registers the driver,
+$HC_TERMINAL_ID is used. With --map FOLDER, the scope's folder, it also gets its plan map in the app (herdr-ui.py,
+App.plan_map): a failure is one line on stderr and changes nothing else; without --map only the log is written. In the
+terminal version --map does nothing. Why a terminal is required: a `driver` record registers the driver,
 and any later record for the pane id — a lane dispatched into it, the driver's `done` — closes
 it; a record with no pane could do neither, so it is a usage error, not a write.
 
 Usage:
-  dispatch-log.py --scope S --status driver --pane "$HERDR_PANE_ID"   (the driver, /plan Phase 0; in the app without --pane)
+  dispatch-log.py --scope S --status driver --pane "$HERDR_PANE_ID"   [--map FOLDER]   (the driver, /plan §5.8.2; in the app without --pane)
   dispatch-log.py --scope S --task T --status {dispatched,done,blocked,failed} (--pane P | --terminal T)
                   [--seat X] [--branch B] [--worktree W] [--tail TEXT]
                   [--machine HOST] [--account KEY]   (default this host; a box lane names the box:
@@ -52,7 +54,7 @@ import json
 import os
 import pathlib
 import re
-import subprocess
+import signal
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -62,6 +64,7 @@ STATUSES = ("dispatched", "done", "blocked", "failed", "driver")
 LOG = "~/.config/herdr/concurrency-log.jsonl"
 OPEN = ("dispatched", "blocked")     # a task that has not reached done / failed
 RELEASED = "released"
+MAP_WAIT = 30            # seconds a plan map may take
 TRIAL = re.compile(r"/tmp/herdr-ui-selftest-[0-9a-f]{8}\.jsonl")     # herdr-ui.py's selftest keeps out of the real log
 
 
@@ -172,13 +175,17 @@ def op_drop_trial(log):
         os.remove(log)
 
 
-def packet():
-    """packet.py, for session_id and lane_refusal, the one rule packet.py also decides by."""
-    path = pathlib.Path(__file__).resolve().parent / "packet.py"
-    spec = importlib.util.spec_from_file_location("packet", path)
+def beside(name):
+    """A script beside this one, as a module."""
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), pathlib.Path(__file__).resolve().parent / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def packet():
+    """packet.py, for session_id and lane_refusal, the one rule packet.py also decides by."""
+    return beside("packet")
 
 
 def refuse_registration(pane, log, app):
@@ -192,15 +199,26 @@ def refuse_registration(pane, log, app):
     return f"{why}. A lane never registers, merges or posts: stop." if why else ""
 
 
-def plan_map(scope):
-    """The driver's plan map beside its terminal in the Herdr app (plan_map.py): "" or, in one line, why there is none. Whatever
-    happens to it, the driver is registered and goes on."""
+class Late(Exception):
+    """Not an OSError, as TimeoutError is: those are caught on the way and taken for a program's failure."""
+
+
+def plan_map(folder):
+    """The driver's plan map beside its terminal in the Herdr app (herdr-ui.py, App.plan_map): "" or, in one line, what is wrong
+    with it. Whatever happens to it, within MAP_WAIT seconds, the driver is registered and goes on."""
+    def late(*_):
+        raise Late(f"no answer in {MAP_WAIT} s")
+    before = signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_REAL, MAP_WAIT)      # it also ends a wait for the lock of the slots, and the program being run
     try:
-        p = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "plan_map.py"), "--scope", scope],
-                           capture_output=True, text=True, timeout=60, errors="replace")
-    except (OSError, subprocess.SubprocessError) as exc:
-        return f"no plan map: {'no answer in 60 s' if isinstance(exc, subprocess.TimeoutExpired) else ' '.join(str(exc).split())}"
-    return (p.stderr.strip().splitlines() or ["no plan map: it did not say why" if p.returncode else ""])[-1]
+        beside("herdr-ui").App().plan_map(folder)
+        return ""
+    except Exception as exc:                            # a map is never worth a driver
+        said = " ".join((str(exc) if isinstance(exc, (Stop, Late)) else f"{type(exc).__name__}: {exc}").split())
+        return said if said.startswith("the plan map") else f"no plan map: {said}"
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
 
 
 def main(argv):
@@ -215,8 +233,11 @@ def main(argv):
     ap.add_argument("--terminal", default="")
     for opt in ("seat", "branch", "worktree", "machine", "account", "tail"):
         ap.add_argument(f"--{opt}")
+    ap.add_argument("--map", metavar="FOLDER", help="with --status driver in the Herdr app: show this scope's plan map beside the terminal")
     ap.add_argument("--log", default=os.path.expanduser(LOG))
     a = ap.parse_args(argv)
+    if a.map is not None and a.status != "driver":
+        ap.error("--map goes with --status driver: only a driver has a plan map")
     unnamed = not a.pane.strip() and not a.terminal.strip()
     if a.status == "driver" or a.task == "driver" and unnamed:                # both speak for this very terminal
         clash = packet().herdr_clash()
@@ -265,8 +286,8 @@ def main(argv):
     print(line, flush=True)
     own = os.environ.get("HC_TERMINAL_ID", "").strip()
     # A log of its own is a trial, and no trial changes the window. In the terminal version there is no map.
-    if a.status == "driver" and own and own in (a.terminal, a.pane.strip()) and os.path.abspath(a.log) == os.path.expanduser(LOG):
-        why = plan_map(a.scope)
+    if a.map is not None and own and own in (a.terminal, a.pane.strip()) and os.path.abspath(a.log) == os.path.expanduser(LOG):
+        why = plan_map(a.map)
         if why:
             print(why, file=sys.stderr)
     return 0

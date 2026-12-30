@@ -247,17 +247,71 @@ def may_be_of(theirs, scope):
     return one_scope(theirs, scope)
 
 
+def used_one():
+    """Whether card.py has used a queue on this machine, which leaves files. What waits in the outbox was not sent, and an empty folder
+    is made by looking; so is a turn of null, by a card outside a scope that perhaps never left."""
+    for name in ("queues", "asked", "refused", "unshown", "claims", "turns"):
+        folder = os.path.expanduser(f"{STORE}/{name}")
+        for path in [os.path.join(folder, x) for x in entries(folder) if x.endswith(".json")]:
+            if name != "turns":
+                return True
+            try:
+                with open(path, encoding="utf-8") as f:
+                    if json.load(f)["turn"] is not None:
+                        return True
+            except FileNotFoundError:
+                continue
+            except (ValueError, KeyError, TypeError):
+                return True
+    return False
+
+
 def no_queue():
-    """Whether this machine has no queue, and so no cards: no address is set, or the file that would name it says `none`. A blank or
-    malformed address is not a missing one. Nor is an address missing where a terminal took a scope over: only a queue grants that,
-    so its address is in some other program's settings."""
+    """Whether this machine has no queue, and so no cards: no address is set, or the file that would name it says `none`, and card.py
+    never used one here: then its address is in some other program's settings. A blank or malformed address is not a missing one."""
     if (os.environ.get("DECISION_QUEUE_URL") or "").strip():
         return False
     try:
         with open(os.path.expanduser("~/.config/decision-queue/url"), encoding="utf-8") as f:
-            return f.readline().strip() == "none"
+            if f.readline().strip() != "none":
+                return False
     except FileNotFoundError:
-        return not entries(os.path.expanduser(STORE + "/turns"))
+        pass
+    return not used_one()
+
+
+def op_used(address):
+    """The queues this machine sent the writes of a terminal to, whatever address its agent, the collector or this session has now.
+    A record that cannot be read may be about any terminal, so it raises."""
+    folder, by, urls = os.path.expanduser(STORE + "/queues"), f"{socket.gethostname().split('.')[0]}/{address}".lower(), set()
+    for path in [os.path.join(folder, x) for x in entries(folder) if x.endswith(".json")]:
+        with open(path, encoding="utf-8") as f:
+            rec = json.load(f)
+        if not (isinstance(rec, dict) and isinstance(rec.get("by"), str) and isinstance(rec.get("url"), str)):
+            raise ValueError(f"{path} does not say who used which queue")
+        if rec["by"].lower() == by:
+            urls.add(rec["url"])
+    return sorted(urls)
+
+
+def op_queue():
+    """The address of this machine's queue as card.py reads it, None when it has no queue, "" when that is not clear."""
+    if no_queue():
+        return None
+    url = (os.environ.get("DECISION_QUEUE_URL") or "").strip()
+    if not url:
+        try:
+            with open(os.path.expanduser("~/.config/decision-queue/url"), encoding="utf-8") as f:
+                url = f.readline().strip()
+        except FileNotFoundError:
+            pass
+    return url.rstrip("/") if url.startswith(("http://", "https://")) else ""
+
+
+def one_queue(here, far):
+    """Whether two machines' addresses are one queue. An address that means "this computer" is another one on each."""
+    host = (urllib.parse.urlsplit(here).hostname or "").lower() if here else ""
+    return bool(host) and here.rstrip("/") == (far or "").rstrip("/") and not (host == "localhost" or host == "::1" or host.startswith("127."))
 
 
 ADDRESS = re.compile(r"[a-z0-9][a-z0-9.-]{0,62}/[A-Za-z0-9][A-Za-z0-9:_-]{0,63}", re.I)       # schemas/card.schema.json: address, scope
@@ -268,20 +322,43 @@ def fits(pattern, text):
     return isinstance(text, str) and bool(pattern.fullmatch(text))
 
 
-def open_cards(card, addresses, scope=None, elsewhere=False):
+STATS = {"machines_seen": int, "machines": list, "open": int, "parked": int}
+
+
+def older(card, status, reply):
+    """Whether this is the decision queue as it was before it had cards. A bare 404 is not that: a wrong path in the address gives one,
+    and so does any other service. It said "not found", where one with cards says `not_found`; it has none of the other new routes
+    either, so nothing hides the cards alone; it is healthy at this very address and counts packets as only the queue does."""
+    said = (404, "not found")
+    if (status, reply.get("error")) != said:
+        return False
+    status, rulings = card.call("GET", "/api/rulings")
+    if (status, rulings.get("error")) != said:
+        return False
+    status, well = card.call("GET", "/healthz")
+    if status != 200 or well.get("ok") is not True:
+        return False
+    status, stats = card.call("GET", "/api/stats")
+    return status == 200 and "error" not in stats and all(type(stats.get(k)) is t for k, t in STATS.items())
+
+
+def open_cards(card, addresses, scope=None, far=None, used=(), say=lambda line: print(line, file=sys.stderr)):
     """[reasons] from the queue: cards that wait, or whose answer nobody has acted on, asked or owned by one of `addresses`
-    (<machine>/<terminal>), or of `scope`. `card`: card.py."""
+    (<machine>/<terminal>), or of `scope`. `card`: card.py. `far`: op_queue() of the lane's machine when that is another one: its
+    agent raised its cards there, so another queue's answer says nothing about them. `used`: op_used() of the terminal, for the same reason."""
     try:
         unknown = "whether it has an open card is not known: "
+        if far is not None and not one_queue(card.queue_url(), far):
+            return [unknown + "the lane's machine has a queue, and this one's is another, or is not set"]
+        if any(url != card.queue_url() for url in used):
+            return [unknown + "it wrote to another queue than this session's: " + ", ".join(used)]
         if not card.queue_url():
-            if elsewhere:           # the lane's own machine has a queue, whatever this one says
-                return [unknown + "no queue is set here, and the lane's machine has a queue"]
             return [] if no_queue() else [unknown + "the queue's address is blank or not an address, or this machine has used one that is not set here"]
         status, reply = card.call("GET", "/api/cards?" + urllib.parse.urlencode({"state": card.WAITING}))
-        if status == 404 and reply.get("error") in ("not found", "not_found") and card.call("GET", "/healthz") == (200, {"ok": True}):
-            print("the queue is older than the cards, so there are none", file=sys.stderr)
-            return []               # healthy at this very address: with a wrong path in it, that is a 404 too
-        if status != 200 or "cards" not in reply:
+        if older(card, status, reply):
+            say("the queue is older than the cards, so there are none")
+            return []
+        if status != 200 or "cards" not in reply or "error" in reply or "more" in reply or not (isinstance(reply.get("now"), str) and reply["now"]):
             return [unknown + "the queue gave no list of cards"]
         want, why = {a.lower() for a in addresses}, []
         if not isinstance(reply["cards"], list):
@@ -290,6 +367,8 @@ def open_cards(card, addresses, scope=None, elsewhere=False):
             if not all(isinstance(c[k], str) and c[k].strip() for k in ("id", "state")) or not fits(SCOPE, c["scope"]) \
                     or not fits(ADDRESS, c["asked_by"]) or not (c["owner"] is None or fits(ADDRESS, c["owner"])):
                 raise TypeError("a card does not say whose it is")
+            if c["state"] not in card.WAITING.split(","):
+                raise TypeError(f"a card is {c['state'][:20]}, which was not asked for")
             theirs = {(c[k] or "").lower() for k in ("asked_by", "owner")}
             if theirs & want or scope and one_scope(c["scope"], scope):
                 why.append(f"card {c['id']} is {c['state']}")

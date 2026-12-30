@@ -227,7 +227,8 @@ Everything except a Resume Context block is append-only.
 
 ## 5. Phase 0: Pre-flight (Runs Once Per Plan)
 
-Before executing any tasks, run Phase 0. If it already appears in PROGRESS.md as ✅ DONE, skip it entirely.
+Before executing any tasks, run Phase 0. If it already appears in PROGRESS.md as ✅ DONE, skip it, except
+§5.8.2: every session that drives the plan registers, a resumed one too.
 
 5.1 Verify all file paths referenced in the plan's **Input** fields actually exist. List any that don't.
 
@@ -381,12 +382,12 @@ scope's **Primary repo (worktree)** field is not "none":
 - In the Herdr app, outside Herdr, or Primary repo "none": skip this — the plain branch
   checkout (§5.8) stands.
 
-5.8.2 **Driver registration (every `/plan` inside Herdr)**, whatever the scope's Primary repo (Alex 97, 10.3-r6-04):
+5.8.2 **Driver registration (every session of `/plan` inside Herdr, before its first task and its first lane)**, whatever the
+scope's Primary repo (Alex 97, 10.3-r6-04):
 - **Terminal version** (`$HERDR_PANE_ID` is set): run
   `~/Projects/ai-skills/scripts/dispatch-log.py --scope <scope> --status driver --pane "$HERDR_PANE_ID"`.
-- **Herdr app** (`$HC_TERMINAL_ID` is set): the same without `--pane`, before the first lane starts. It puts the scope's
-  plan map in a tab beside this terminal. When `<scope>` is not in this repo's own plans, give the path of its folder.
-  A `no plan map: …` line changes nothing for the driver: go on.
+- **Herdr app** (`$HC_TERMINAL_ID` is set): `--map "<the scope's folder>"` instead of `--pane`. It puts the plan map in a tab
+  beside this terminal, once. A line about the map on stderr changes nothing for the driver: go on.
 
 Who may pass `--driver` to `packet.py` and `driver-merge.py` (the one statement of this rule):
 - **Terminal version of Herdr:** only the pane the driver registered, in the session that
@@ -1191,7 +1192,7 @@ When this session stops driving — the scope is complete (§11.8.5) or the user
 (in the Herdr app without `--pane`).
 Leave the registration in place when `/closeout` runs: closing the scope's lanes needs it, and `close-self`, the last
 thing `/closeout` does, ends it (`/closeout` §14.4).
-Skip it when continuing to a sibling plan in this session (its Phase 0 registers again),
+Skip it when continuing to a sibling plan in this session (§5.8.2 registers again),
 and when §5.8.2 refused this pane (a lane has nothing to close). A missed close is
 harmless — the registration is bound to this session, so no later session in this pane
 id inherits it (10.3-r6-03) — but the log should say when a driver stopped.

@@ -124,7 +124,7 @@ def check_scope(scope):
 # ---------- files --------------------------------------------------------------------------
 
 def folder(name):
-    """~/.local/state/decision-queue/<name>, for its owner only: outbox, refused, unshown, turns, claims, asked."""
+    """~/.local/state/decision-queue/<name>, for its owner only: outbox, refused, unshown, turns, claims, asked, queues."""
     top = os.path.expanduser("~/.local/state/decision-queue")
     path = os.path.join(top, name)
     for d in (top, path):
@@ -154,7 +154,7 @@ NONE = type(None)
 ITEM = {"at": (int, float), "path": str, "body": dict, "scope": str, "card": (str, NONE), "by": str}
 KEPT = {"outbox": ITEM, "refused": {**ITEM, "why": str}, "unshown": ITEM, "claims": {"id": str, "by": str, "from": (str, NONE)},
         "turns": {"scope": str, "terminal": str, "session": str, "turn": (str, NONE)},
-        "asked": {"card": str, "scope": str, "turn": (str, NONE), "by": str}}
+        "queues": {"by": str, "url": str}, "asked": {"card": str, "scope": str, "turn": (str, NONE), "by": str}}
 
 
 def whole(name, doc):
@@ -274,8 +274,22 @@ def verdict(path, status, reply):
     return "scope"
 
 
-def send(path, body):
-    """One POST: (its verdict, the reply). A reply about another card than the one raised is no receipt for it."""
+def note(by):
+    """Keep that `by` writes to this queue, before the first write: closing its terminal asks this very queue about its cards, as
+    another program's settings may name another one or none (close_check.py)."""
+    try:
+        url = queue_url()
+    except OSError:
+        return                                           # nor can `ask` read it, so nothing is sent
+    if url:
+        path = os.path.join(folder("queues"), hashlib.sha256(f"{by}\n{url}".encode()).hexdigest()[:16] + ".json")
+        if not os.path.exists(path):
+            write(path, {"by": by, "url": url})
+
+
+def send(path, body, by):
+    """One POST for the terminal `by`: (its verdict, the reply). A reply about another card than the one raised is no receipt for it."""
+    note(by)
     status, reply = call("POST", path, body)
     how = verdict(path, status, reply)
     if how == "ok" and path == "/api/cards" and reply["id"] != body["id"]:
@@ -320,7 +334,7 @@ def deliver(own=None):
             if it["card"] in dead:
                 how, reply = "refused", {"why": dead[it["card"]] if it["path"] == "/api/cards" else "its card was refused"}
             else:
-                how, reply = send(it["path"], it["body"])
+                how, reply = send(it["path"], it["body"], it["by"])
             if how == "refused" and reply.get("error") == "ruling_invalid" and "ruling" in it["body"]:
                 # Its id is made from the old one, so a run that is stopped in here and starts over asks Alex once. Same place in the row.
                 new, was, old = "cd-" + hashlib.sha256(first.encode()).hexdigest()[:16], path, it
@@ -333,7 +347,7 @@ def deliver(own=None):
                     out[first] = "refused", {"why": f"the ruling no longer counts, so Alex is asked as {new}. What you wrote about {first} did not count"}
                     refuse(was, old, out[first][1])
                     first = new
-                how, reply = send(it["path"], it["body"])
+                how, reply = send(it["path"], it["body"], it["by"])
                 reply = {**reply, "id": new}                 # for the caller, whatever became of it
             if how == "card" and time.time() - it["at"] > DAY:
                 how, reply = "refused", {"error": "no_card", "why": "its card did not arrive within 24 hours"}
@@ -563,7 +577,7 @@ def cmd_read(a):
         how, reply = deliver(item(path, body, scope, a.id, me)).get(body["id"], ("queued", {}))
     kept = [p for p, i in files("unshown") if i["body"]["id"] == body["id"]]
     if how == "queued" and kept:                         # sent earlier, by the collector, or its words never printed: the same again
-        how, reply = send(path, body)
+        how, reply = send(path, body, me)
     if how == "refused":
         for p in kept:
             drop(p)
@@ -668,7 +682,7 @@ def cmd_take_over(a):
         raise Refuse(f"no take-over: an earlier try is kept in {claim}, which cannot be read. Tell Alex: a new one could push out who came since")
     write(claim, body)
     for _ in range(3):
-        how, reply = send(path, body)
+        how, reply = send(path, body, body["by"])
         if how in ("ok", "refused"):
             break
     else:

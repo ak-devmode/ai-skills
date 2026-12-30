@@ -55,7 +55,6 @@ scripts/placement.py            — /concurrency §5.1 facts: headroom per machi
 scripts/herdr-pane.sh           — herdr pane identity (rename + metadata) + grid builder
 scripts/herdr-ui.py             — the one way scripts reach Herdr: the app or the terminal version
 scripts/herdr-slot.py           — claim / free / status for the panes of the 3x2 lanes grid
-scripts/plan_map.py             — a driver's plan map tab in the Herdr app, made when it registers (dispatch-log.py)
 scripts/close_check.py          — whether a terminal may be closed: what would be lost (herdr-ui.py close, close-self)
 scripts/heavy.py                — run a big test or build on another machine, queued (/plan §6.3.1)
 scripts/heavy_vm.py             — its AWS machine on demand: heavy-vm.yaml (stack), heavy-vm-setup.sh (tools), heavy-vm-gate.py (the yes)

@@ -72,6 +72,7 @@ sys.path.insert(0, HERE)
 from snapshot_lib import Host, Stop  # noqa: E402
 
 TERMINAL = re.compile(r"(?:([\w.-]+)/)?(t[0-9a-z]{1,8})")
+MAP = "planmap"          # the app's mod that shows a plan as a map, and the label by which its switch finds the scope's folder
 LANE_LABEL = "lane"      # on every terminal of the app made for a lane; packet.lane_refusal looks for it
 PLACES = 6               # a lanes tab is three columns of two
 SHOW_WAIT = 10           # seconds the app gets to show in its layout what was done; it answers a command before that
@@ -249,7 +250,13 @@ class Ui:
     trial = None        # selftest only: the log its throwaway lanes are recorded in. They run no agent, so no clone is checked
 
     def __init__(self, machine=None, run=None):
-        self.m, self.run = machine, run or sh
+        self.m, self.run, self.said = machine, run or sh, set()
+
+    def say(self, line):
+        """Once per command: close() asks everything twice."""
+        if line not in self.said:
+            self.said.add(line)
+            print(line, file=sys.stderr)
 
     def ssh(self, machine):
         """What ssh calls a machine the program knows by `machine`: its own name for one need not be that. None: this one, which is
@@ -335,7 +342,8 @@ class Ui:
         why += ask(lambda: on_check(there[0], "op_left", address=own, folders=[(rec or {}).get("worktree"), *here],
                                     rec=rec, handback=handback, finished=not force and bool(rec))) or []
         why += ask(lambda: load("close_check").open_cards(load("card"), [f"{self.host_of(there[0], host or self.m)}/{own}"],
-                                                             elsewhere=bool(there[0]) and not on_check(there[0], "no_queue"))) or []
+                                                             far=on_check(there[0], "op_queue") if there[0] else None,
+                                                             used=on_check(there[0], "op_used", address=own), say=self.say)) or []
         return why
 
     def host_of(self, ssh, machine):
@@ -357,8 +365,9 @@ class Ui:
         if self.made_by(g, me):
             return []
         scope, check, other = (rec or {}).get("scope"), load("close_check"), self.other_driver(g)
-        # While the driver that made it is there, a number alone is not enough: `13` may be another repo's scope.
-        if any(scope == s if other else check.one_scope(scope, s) for s in self.scopes(me)):
+        # While the driver that made it is there, only the queue can have given the scope to this conversation, and a number alone is
+        # not enough: `13` may be another repo's. A registration is this terminal's own word and takes nothing from another.
+        if scope in self.taken() if other else any(check.one_scope(scope, s) for s in self.scopes(me)):
             return []
         if other:
             return [f"it is a lane of the driver in {other}, which does not drive this terminal's scope but its own"]
@@ -380,11 +389,28 @@ class Ui:
         return [g.get("cwd"), now]
 
     @staticmethod
-    def scopes(me):
-        """The scopes this terminal drives: its registration's, and what this conversation took over in the queue."""
-        rec, _ = load("packet").driver_registration(me)
-        card = load("card")
-        return [h["scope"] for h in card.held() if h["session"] and h["session"] == card.session()] + ([rec["scope"]] if rec and rec.get("scope") else [])
+    def takeovers():
+        """{scope: whether it is still so} of the scopes this conversation took over. The file says it once was: only the queue knows
+        whether somebody else has the scope by now."""
+        card, out = load("card"), {}
+        for h in card.held():
+            if h["turn"] and h["session"] and h["session"] == card.session():
+                now = card.get(f"/api/scopes/{h['scope']}")
+                if now is None:
+                    raise Stop(f"the queue does not say who drives {h['scope']} now")
+                out[h["scope"]] = now["turn"] == h["turn"] and str(now.get("owner")).lower() == card.address().lower()
+        return out
+
+    def taken(self):
+        return [s for s, still in self.takeovers().items() if still]
+
+    def scopes(self, me):
+        """The scopes this conversation drives: those it took over, and the one it registered for unless somebody took that over since."""
+        packet, one_scope, took = load("packet"), load("close_check").one_scope, self.takeovers()
+        rec, _ = packet.driver_registration(me)
+        mine = rec and rec.get("scope") and rec.get("session") and rec["session"] == packet.session_id()
+        lost = mine and any(one_scope(rec["scope"], s) for s, still in took.items() if not still)
+        return [s for s, still in took.items() if still] + ([rec["scope"]] if mine and not lost else [])
 
     def may_close(self, lane, handback=None, force=False):
         why = self.unfinished(lane, handback, force)
@@ -408,13 +434,17 @@ class Ui:
             return [f"only a driver closes itself: {detail}"]
         rec, _ = packet.driver_registration(me)
         ask(lambda: [] if check.number(scope) else [f"{scope!r} names no scope"])
-        drives = self.scopes(me)
-        ask(lambda: [] if not drives and self.kind == "app" or any(check.one_scope(scope, s) for s in drives) else [f"this terminal does not drive scope {scope}"])
+
+        def driven():
+            drives = self.scopes(me)
+            took = any(check.one_scope(scope, s) for s in self.takeovers())
+            return [] if any(check.one_scope(scope, s) for s in drives) or not drives and not took and self.kind == "app" else [f"this terminal does not drive scope {scope}"]
+        ask(driven)
         ask(lambda: check.op_saved(report, scope, check.when((rec or {}).get("ts"))))
         g = self.get(me)
         ask(lambda: check.op_left(me, [*self.folders(g), os.getcwd()], finished=False))
         ask(lambda: self.lanes_left(scope, me))
-        ask(lambda: check.open_cards(load("card"), [f"{this_machine()}/{me}"], scope))
+        ask(lambda: check.open_cards(load("card"), [f"{this_machine()}/{me}"], scope, used=check.op_used(me), say=self.say))
         return why
 
     def lanes_left(self, scope, me):
@@ -680,6 +710,8 @@ class Tui(Ui):
                                 + (["--force"] if force else []) + (["--handback", handback] if handback else []), timeout=600)
         if rc:
             raise Stop(f"{lane} not closed: {(err or out).strip()[:2000]}")
+        if err.strip():
+            self.say(err.strip())
 
     def pids(self, pane):
         info = run_json(self.h + ["pane", "process-info", "--pane", pane], run=self.run).get("process_info") or {}
@@ -1184,7 +1216,15 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
         return [pid] if pid else []
 
     def end_self(self, lane, scope, pids):
+        """The terminal goes, and then its registration, if it had one: a driver whose terminal does not end is still one."""
+        rec, why = load("packet").driver_registration(lane)
+        if rec is None:
+            raise Stop(f"{lane} stays open: whether it is registered as a driver is not known: {why}")
         self.end(lane)
+        if rec:
+            rc, out, err = self.run([os.path.join(HERE, "dispatch-log.py"), "--scope", scope, "--task", "driver", "--status", "done", "--terminal", lane])
+            if rc:
+                raise Stop(f"{lane} is closed, but still registered as a driver: {(err or out).strip()[:200]}")
 
     def close(self, lane, force=False, handback=None):
         g = self.get(lane)
@@ -1224,6 +1264,105 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
             run_json(["hc", "kill", "--json", lane])
         between()             # after the kill: a lane that is released must not still run. Before the rm: a retry can still find it
         run_json(["hc", "rm", "--json", lane])
+
+    def label_it(self, term, key, value):
+        """One label on a terminal of this machine."""
+        run_json(["hc", "label", "--json", self.at(term), f"{key}={value}"])
+
+    # A driver's plan map: a pane with the mod MAP, whose props say whose it is ({"driver": terminal, "scope": folder}), whatever its
+    # tab is called and however a person divided it.
+
+    def maps(self, ws):
+        """[(pane, props)] of every map in a space, or (None) in all of them."""
+        return [(pane, c.get("props") or {}) for _, panes in self.layout(ws) for pane, c in panes if c.get("mod") == MAP]
+
+    def ended(self, term):
+        """Whether a map's driver is known to have ended: gone, finished, or back at its shell. No answer is not that."""
+        with contextlib.suppress(Stop):
+            if isinstance(term, str) and TERMINAL.fullmatch(term):
+                if self.gone(term):
+                    return True
+                g = self.get(term)
+                return g["state"] != "live" or self.shell(g)
+        return False
+
+    @staticmethod
+    def map_of(props):
+        """(driver, folder) a map is for, the folder by its one real name."""
+        driver, scope = props.get("driver"), props.get("scope")
+        return driver, os.path.realpath(scope) if isinstance(scope, str) and scope else None
+
+    def beside(self, ws, me, pane, mine, closed):
+        """Put the map's tab right behind the driver's, and see in the window that all is as it should be: the map in its place, `mine`
+        in it, the `closed` ones gone. One that shares its tab stays where a person put it."""
+        end, moved = time.time() + SHOW_WAIT, False
+        while True:
+            tabs = self.layout(ws)
+            own = next((n for n, (_, ps) in enumerate(tabs) if any(c.get("terminal") and self.same(c["terminal"], me) for _, c in ps)), None)
+            at = next((n for n, (_, ps) in enumerate(tabs) if any(p == pane for p, _ in ps)), None)
+            maps = dict(self.maps(None))
+            wrong = [f"the old map {p} is still there" for p in closed if p in maps]
+            if pane not in maps or self.map_of(maps[pane]) != mine:
+                wrong.append("the window does not show it")
+            if None not in (own, at):
+                if at != own + 1 and len(tabs[at][1]) == 1:
+                    wrong.append("it is not beside this terminal")
+                elif not wrong:
+                    return
+                if not moved and at != own + 1 and len(tabs[at][1]) == 1:                           # the place counts from 1, without the tab itself
+                    self.do("tab.move", "--id", tabs[at][0]["id"], "--index", str(own + 2 - (at < own)))
+                    moved = True
+                    continue
+            if time.time() >= end:
+                raise Stop("; ".join(wrong) or "it is not beside this terminal")
+            time.sleep(0.1)
+
+    def plan_map(self, folder):
+        """The plan map of a scope beside the driver's own terminal, made once and without changing what is in front. Run again, it
+        puts right what is missing. A scope has one map: that of a driver that has ended goes, its pane only, as a person may have opened
+        something beside it, and that of any other driver stays the only one."""
+        me = (os.environ.get("HC_TERMINAL_ID") or "").strip()
+        if clash() or not me:
+            raise Stop(clash() or "this is no terminal of the Herdr app")
+        folder = os.path.realpath(os.path.expanduser(folder))
+        if not os.path.isdir(folder):
+            raise Stop(f"no folder {folder}")
+        if not os.path.isdir(os.path.join(os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app"), "mods", MAP)):
+            raise Stop(f"the Herdr app here has no mod {MAP}")
+        if (self.get(me).get("labels") or {}).get(LANE_LABEL):
+            raise Stop(f"{me} is a lane, and only a driver has a map")
+        space = self.space(None, full(me))
+        if not space:
+            raise Stop("no space of a Herdr window here shows this terminal")
+        mine = (me, folder)
+        with slots().Lock():                    # two registrations at once make one map
+            of_it = [(p, self.map_of(props)) for p, props in self.maps(None) if self.map_of(props)[1] == folder]
+            old = [p for p, who in of_it if who != mine and self.ended(who[0])]
+            other = next((who[0] for p, who in of_it if who != mine and p not in old), None)
+            if other:                           # no label either: with it the switch would make a second
+                raise Stop(f"{other} has the map of this scope")
+            self.label_it(me, MAP, folder)      # first: with it the switch makes the map at a press, should the rest fail
+            if (self.get(me).get("labels") or {}).get(MAP) != folder:
+                raise Stop(f"the label {MAP} is not on {me}")
+            here = [p for p, _ in self.maps(space["id"])]
+            pane = next((p for p, who in of_it if who == mine and p in here), None)
+            if not pane and any(who == mine for _, who in of_it):
+                raise Stop("the plan map is there, but in another space")
+            pane = pane or self.made("tab.new", ("tab", "pane"), "--name", f"Plan map {me} {os.path.basename(folder)}", "--space", space["id"],
+                                     "--mod", MAP, "--props", json.dumps({"driver": me, "scope": folder}), "--focus", "false")["pane"]
+            wrong, closed = [], []
+            for p in old:
+                try:
+                    self.do("pane.close", "--pane", p)
+                    closed.append(p)
+                except Stop as exc:
+                    wrong.append(str(exc))
+            try:
+                self.beside(space["id"], me, pane, mine, closed)
+            except Stop as exc:
+                wrong.append(str(exc))
+            if wrong:
+                raise Stop("the plan map is there, but " + "; ".join(wrong))
 
     @staticmethod
     def label(g):

@@ -282,7 +282,8 @@ The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent si
     card.py selftest --live [--wait SECONDS]      a test card to the live inbox and back to this terminal, by the collector; then closed
       exit: 0 the whole way worked · 1 the step that failed, and whether the test card is closed · 4 no queue here
             Up to --wait (600) + 90 seconds and the closing: whatever runs it must allow that, a kill leaves the card open.
-            Without --live a rehearsal on the tests' stand-in: nothing leaves the process
+            Run it in a checkout under ~/Projects. An agent other than Claude is told only between its turns: it starts this in the
+            background and ends its turn. Without --live a rehearsal on the tests' stand-in: nothing leaves the process
     answer-collector.py [--once]
     card-hook.py             the event on stdin; any failure is silence and exit 0. It runs only where these lines were added, for each of
                              SessionStart, UserPromptSubmit and Stop:

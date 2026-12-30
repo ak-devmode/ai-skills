@@ -871,7 +871,6 @@ def cmd_clear(a):
 
 # ---------- the test of the whole way ------------------------------------------------------
 
-TEST = "card-selftest/0"                                 # outside any scope: nobody can take it over, and who asked owns the card
 BUTTONS = {"1": "Green", "2": "Blue"}
 TOLD = 90                                                # seconds from his press to the collector's line: it looks at a busy terminal every 30
 
@@ -884,18 +883,27 @@ def quietly(*argv):
     return code, out.getvalue().strip()
 
 
-def close_test(cid):
-    """End the test card, whatever its state: '' once the queue shows it closed, else why not. He may press at the same moment, so twice."""
-    said = ""
+def look(cid, scope):
+    """The queue's view of this very card, or None."""
+    view = get(f"/api/cards/{cid}")
+    if not view or (view.get("id"), view.get("scope")) != (cid, scope) or "state" not in view:
+        return None
+    remember(view, view["asked_by"])
+    return view
+
+
+def close_test(cid, scope, state, said):
+    """End the test card: '' once the queue shows it closed, else why not. `state` is the last one seen, for a queue that is down;
+    `said` what a close already tried has printed. He may press at the same moment, so it is tried again."""
     for _ in range(3):
-        view = find(cid, TEST)[0]
-        if view and view["state"] in ("decided", "expired"):
-            drop(turn_file(TEST))
+        view = look(cid, scope)
+        state = view["state"] if view else state
+        if view and state in ("decided", "expired"):
+            drop(turn_file(scope))
             return ""
         if "QUEUED" in said:
             break
-        said = quietly(*(("decide", cid, "The test failed") if view and view["state"] == "answered" else ("expire", cid, "The test is over")),
-                       "--scope", TEST)[1]
+        said = quietly(*(("decide", cid, "The test failed") if state == "answered" else ("expire", cid, "The test is over")), "--scope", scope)[1]
     return said or "the queue does not say so"
 
 
@@ -903,25 +911,30 @@ def round_trip(wait, pause, stop=(), **more):
     """The steps in order. `pause(card, button)` runs between two looks at the card; `stop` is filled when the run is to end."""
     cid, step, want, me = None, "reach the queue", secrets.choice(sorted(BUTTONS)), address()
     question = f"Test only: please press {BUTTONS[want]}"
+    scope = f"card-selftest-{secrets.token_hex(4)}/0"    # of this run only; outside any scope, so who asked owns the card
+    state, closing = "open", ""
 
     def until(done, seconds, late):
+        nonlocal state
         end, last = time.monotonic() + seconds, None
         while True:
-            view = get(f"/api/cards/{cid}")
-            if view and done(view):
-                return view
-            last = view or last
+            view = look(cid, scope)
+            last, state = view or last, view["state"] if view else state
             if stop:
                 raise Refuse("this run was stopped")
+            if view and done(view):
+                return view
             if time.monotonic() >= end:
-                raise Refuse(late(last) if view else "the queue does not answer")
+                raise Refuse(late(last) if view else "the queue does not answer, or not about this card")
             pause(cid, want)
     try:
-        if get("/api/cards", scope=TEST) is None:
+        if get("/api/cards", scope=scope) is None:
             raise Refuse("it does not answer, or does not take cards yet. Nothing was written")
+        if stop:
+            raise Refuse("this run was stopped. Nothing was written")
         step = "raise the card"
         with tempfile.NamedTemporaryFile("w", suffix=".json") as fh:
-            json.dump({"scope": TEST, "environment": "none", "kind": "decision", "door": "two-way", "blocks_phase": False, "patient_details": False,
+            json.dump({"scope": scope, "environment": "none", "kind": "decision", "door": "two-way", "blocks_phase": False, "patient_details": False,
                        "question": question + ". Will you?", "consequence": "Nothing real waits for this. The test closes the card by itself.",
                        "options": [{"id": i, "label": b, "consequence": "The test passes." if i == want else "The test fails: it is the wrong button."} for i, b in BUTTONS.items()],
                        "detail": {"story": "A test of the way from an agent to you and back. Press " + BUTTONS[want] + "."}, **more}, fh)
@@ -938,34 +951,38 @@ def round_trip(wait, pause, stop=(), **more):
             raise Refuse(f"the card is {view['state']}: something else closed it")
         step = "tell this terminal"
         print("Pressed. Waiting for the collector to tell this terminal", flush=True)
-        view = until(lambda v: (v["delivery"] or {}).get("result") in ("told", "read"), TOLD, lambda v: f"the collector did not within {TOLD} seconds: " + (
+        view = until(lambda v: any(e.get("kind") == "told" for e in v["events"]), TOLD, lambda v: f"the collector did not within {TOLD} seconds: " + (
             f"{v['delivery']['result']} {v['delivery']['why'] or ''}".strip() if v["delivery"] else "it reported nothing. Does it run?"))
-        early = view["delivery"]["result"] == "read"     # only the owner's terminal can, once the collector or the hook has told it
         step = "read the answer"
+        got = view["answer"]
         code, said = quietly("read", cid)
         if code or f"card {cid}: {question}. Will you?\n" not in said or f", option {want}. His exact words:\n{BUTTONS[want]}\n" not in said \
-                or (view["asked_by"], view["owner"]) != (me, me):
+                or (got["option"], got["words"], view["asked_by"], view["owner"]) != (want, BUTTONS[want], me, me):
             raise Refuse(f"not card {cid} with {BUTTONS[want]} for {me}, but for {view['owner']}:\n{said}")
         step = "close the card"
-        code, said = quietly("decide", cid, "The test worked")
-        if code or f"DECIDED {cid}" not in said:
-            raise Refuse(said)
+        code, closing = quietly("decide", cid, "The test worked", "--scope", scope)
+        if code or f"DECIDED {cid}" not in closing:
+            raise Refuse(closing)
         step = "read back that it is closed"
-        view = find(cid, TEST)[0]
+        view = look(cid, scope)
         if not view or view["state"] != "decided":
             raise Refuse(f"the queue shows it as {view['state']}" if view else "the queue does not answer")
-    except (Refuse, OSError, subprocess.SubprocessError) as exc:
-        print(f"FAILED at: {step}. {exc}")
+    except Exception as exc:                             # whatever it is, a card that is out there must be closed, or named
+        print(f"FAILED at: {step}. {exc if isinstance(exc, (Refuse, OSError)) else repr(exc)}")
+        if step == "raise the card" and not cid:         # the queue may have it although the raise broke before it could say so
+            there = get("/api/cards", scope=scope)
+            if there is None:
+                print("Whether the test card is there is unknown: look in the inbox")
+            cid = next((c["id"] for c in (there or {"cards": []})["cards"]), None)
         if cid:
             try:
-                left = close_test(cid)
-            except (Refuse, OSError, subprocess.SubprocessError) as why:
-                left = str(why)
+                left = close_test(cid, scope, state, closing)
+            except Exception as why:
+                left = str(why) or repr(why)
             print(f"The test card {cid} is " + (f"NOT known to be closed: {left}" if left else "closed"))
         return 1
-    drop(turn_file(TEST))
-    print(f"PASSED: {cid} was raised by {me}, pressed ({BUTTONS[want]}), told to {me}, read there and closed" + (
-        ". It was read there before this command saw it told" if early else ""))
+    drop(turn_file(scope))
+    print(f"PASSED: {cid} was raised by {me}, pressed ({BUTTONS[want]}), told to {me}, read there and closed")
     return 0
 
 
@@ -1002,10 +1019,12 @@ def nap(cid, want):
 
 
 def cmd_selftest(a):
+    if not 0 <= a.wait < float("inf"):
+        raise Refuse("--wait is a number of seconds, 0 or more")
     if not a.live:
         print("A rehearsal on a stand-in: no real card, no real press. The real one: --live")
         return rehearse(a.wait)
-    if no_queue() or not queue_url():
+    if no_queue():
         print("card.py: this machine has no decision queue, so there is nothing to test. Nothing was written", file=sys.stderr)
         return 4
     stop, ends = [], (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)

@@ -68,7 +68,56 @@ class SelfTest(Collect):
     def test_the_told_agent_reads_it_first(self):
         out, cid = self.live(self.press, lambda c, w: (self.collect(c, w), CARD.quietly("read", c)), rc=0, told=2)
         self.assertEqual((self.card_of(out), self.stands(cid)), (cid, "decided"))
-        self.assertIn("read there before this command", out)
+
+    def test_a_read_that_nobody_was_told_of(self):
+        out, cid = self.live(self.press, lambda c, w: CARD.quietly("read", c))
+        self.failed(out, "tell this terminal", cid, "decided")
+
+    def views(self, change):
+        """From now on the queue's reply about one card goes through `change`."""
+        real = CARD.get
+        return mock.patch.object(CARD, "get", lambda path, *a, **q: change(real(path, *a, **q)) if path.startswith("/api/cards/") else real(path, *a, **q))
+
+    def test_typed_words_are_no_press(self):
+        words = lambda c, want: self.store.alex(c, words=f"No, option {want}. His exact words:\n{ {'1': 'Green', '2': 'Blue'}[want] }\n")
+        out, cid = self.live(words, self.collect, told=60)
+        self.failed(out, "read the answer", cid, "decided")
+
+    def test_a_reply_that_is_not_this_card(self):
+        for change in (lambda v: {**v, "id": "cd-0000000000000000", "state": "decided"}, lambda v: {"turn": v["turn"]},
+                       lambda v: {**v, "scope": "other/0", "state": "decided"}):
+            with self.subTest(), self.views(change):
+                out, _ = self.live(self.nothing, wait="0")
+                self.assertRegex(out, "(?s)FAILED at: his press.*NOT known to be closed")
+
+    def test_a_broken_reply_still_closes(self):
+        with self.views(lambda v: {**v, "delivery": "odd"} if v["state"] == "answered" else v):
+            out, cid = self.live(self.press, self.nothing)
+        self.failed(out, "tell this terminal", cid, "decided")
+
+    def test_the_raise_breaks_after_the_queue_has_it(self):
+        with mock.patch.object(CARD, "remember", side_effect=[OSError("disk full")] + [None] * 9):
+            out, cid = self.live(self.nothing)
+        self.failed(out, "raise the card.*disk full", cid, "expired")
+
+    def test_the_queue_goes_down_after_the_press(self):
+        out, cid = self.live(self.press, lambda c, w: setattr(self.store, "down", True), told=1)
+        self.assertRegex(out, "(?s)FAILED at: tell this terminal.*NOT known to be closed: QUEUED")
+        self.store.down = False
+        self.card("send")
+        self.assertEqual((self.stands(cid), self.box("refused")), ("decided", []))
+
+    def test_two_runs_do_not_share_a_scope(self):
+        for _ in "12":
+            self.live(self.nothing, wait="0")
+        self.assertEqual(len({c["scope"] for c in self.store.cards.values()}), 2)
+
+    def test_a_wait_without_an_end_and_an_address_that_is_wrong(self):
+        for wait in ("nan", "inf", "-1"):
+            self.assertIn("--wait", self.card("selftest", "--live", f"--wait={wait}", rc=1))
+        self.env["DECISION_QUEUE_URL"] = "localhost:1"
+        self.assertRegex(self.live(self.nothing)[0], "FAILED at: reach the queue")
+        self.assertEqual(self.posts(), [])
 
     def test_nobody_presses(self):
         out, cid = self.live(self.nothing, wait="0")
@@ -104,7 +153,7 @@ class SelfTest(Collect):
         self.failed(out, "his press", cid, "decided")
 
     def test_the_queue_goes_down_and_the_close_follows_by_itself(self):
-        out, cid = self.live(lambda c, w: setattr(self.store, "down", True), wait="0.01")
+        out, cid = self.live(lambda c, w: setattr(self.store, "down", True), wait="2")
         self.assertRegex(out, "(?s)FAILED at: his press. the queue does not answer.*NOT known to be closed: QUEUED")
         self.store.down = False
         self.card("send")
@@ -128,8 +177,8 @@ class SelfTest(Collect):
 
     def test_stopped(self):
         before = signal.getsignal(signal.SIGTERM)
-        out, cid = self.live(lambda c, w: os.kill(os.getpid(), signal.SIGTERM))
-        self.failed(out, "his press. this run was stopped", cid, "expired")
+        out, cid = self.live(lambda c, w: (self.press(c, w), os.kill(os.getpid(), signal.SIGTERM)))
+        self.failed(out, "his press. this run was stopped", cid, "decided")
         self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
     def test_no_queue_and_a_queue_that_is_down(self):

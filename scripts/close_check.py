@@ -8,7 +8,6 @@ be read is a reason like any other. herdr-ui.py puts them together and is the on
 `finished` False (an abandoned lane, a helper) skips the done signal and the hand-back, and nothing else.
 """
 import datetime
-import glob
 import json
 import os
 import re
@@ -44,6 +43,22 @@ def top_of(folder):
     return "", err[:150] or "it names no top folder"
 
 
+def entries(folder):
+    """The names in a folder, [] when there is none. OSError when it cannot be read: glob would call that empty."""
+    try:
+        return sorted(os.listdir(folder))
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def is_repo(folder):
+    try:
+        os.lstat(os.path.join(folder, ".git"))
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 def dirty(folder):
     """Why the repo of `folder` may hold uncommitted work, '' when it holds none. A folder that is gone holds none. One that is in
     no repo is judged by the repos directly in it, as with a session started above several."""
@@ -53,10 +68,10 @@ def dirty(folder):
         repo, unknown = top_of(folder)
         if unknown:
             return f"git does not say what is uncommitted in {folder}: {unknown}"
-        tops = [folder] if repo else [os.path.dirname(x) for x in sorted(glob.glob(os.path.join(glob.escape(folder), "*", ".git")))]
+        tops = [folder] if repo else [x for x in (os.path.join(folder, name) for name in entries(folder)) if is_repo(x)]
         for top in tops:
             rc, out, err = git(top, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", *([":/"] if top == folder else []))
-            if rc:
+            if rc or err:           # with exit 0 too: a folder it could not open is only a warning to git
                 return f"git does not say what is uncommitted in {top}: {err[:150]}"
             if out.strip():
                 rows = out.splitlines()
@@ -76,7 +91,13 @@ def packets(folder):
         return [f"which packets are open in {folder} is not known: {unknown}"]
     why = []
     for at in sorted({folder, repo or folder}):
-        for path in sorted(glob.glob(os.path.join(glob.escape(at), ".decision-queue", "outbox", "*.json"))):
+        box = os.path.join(at, ".decision-queue", "outbox")
+        try:
+            names = entries(box)
+        except OSError as exc:
+            why.append(f"which packets are open in {box} is not known: {exc}")
+            continue
+        for path in [os.path.join(box, x) for x in names if x.endswith(".json")]:
             if path.endswith(".state.json") or os.path.basename(path).startswith("evt-"):      # an event asks nothing
                 continue
             try:
@@ -132,11 +153,15 @@ def run_name(scope):
 
 
 def written(path, since, what):
-    """'' when `path` is a file with something in it from after `since`: a lane before this one may have had the same name."""
+    """'' when `path` is a file with something in it from after `since`: a lane before this one may have had the same name. The log
+    knows only whole seconds, so what was written within that second may be the earlier lane's."""
     try:
         if not os.path.isfile(path) or not os.path.getsize(path):
             return f"no {what}: {path}"
-        return "" if os.path.getmtime(path) >= int(since) else f"the {what} is older than this lane: {path}"
+        with open(path, "rb") as f:
+            if not f.read().strip():
+                return f"no {what}: {path} is blank"
+        return "" if os.path.getmtime(path) >= int(since) + 1 else f"the {what} is older than this lane: {path}"
     except OSError as exc:
         return f"the {what} cannot be read: {exc}"
 
@@ -145,7 +170,8 @@ def signalled(rec, handback):
     since, scope, task = when(rec.get("ts")), run_name(rec.get("scope")), rec.get("task")
     if not (since and scope and task):
         return ["its record does not say its scope, name and start, so whether it is finished is not known"]
-    done = os.path.expanduser(f"~/.cache/lanes/{scope}/{task}.done")
+    done = next((x for x in (os.path.expanduser(f"~/.cache/lanes/{run}/{task}.done") for run in (scope, number(scope))) if os.path.exists(x)),
+                os.path.expanduser(f"~/.cache/lanes/{scope}/{task}.done"))
     why = [written(done, since, "done signal")]
     if not why[0]:
         try:
@@ -177,8 +203,8 @@ def op_left(address, folders, rec=None, handback=None, finished=True):
     return list(dict.fromkeys(x for x in why if x))
 
 
-def op_saved(path, since=None):
-    """[reasons] why the scope's report is not saved: written, and committed where it is in a repo."""
+def op_saved(path, scope, since=None):
+    """[reasons] why this is not the scope's report, saved: written, committed, and in the scope's own folder of that repo."""
     path = os.path.expanduser(path)
     why = written(path, since or 0, "report")
     if why:
@@ -187,7 +213,9 @@ def op_saved(path, since=None):
     try:
         repo, unknown = top_of(folder)
         if not repo:
-            return [f"git does not say whether the report is committed: {unknown}"] if unknown else []
+            return [f"git does not say whether the report is committed: {unknown}" if unknown else f"the report is in no repo, so it is not committed: {path}"]
+        if number(scope) not in [number(x) for x in os.path.relpath(folder, os.path.realpath(repo)).split(os.sep)]:
+            return [f"the report is not in a folder of scope {scope}: {path}"]
         if git(folder, "ls-files", "--error-unmatch", "--", name)[0]:
             return [f"the report is not committed: {path}"]
         rc, out, err = git(folder, "status", "--porcelain", "--", name)
@@ -218,16 +246,32 @@ def may_be_of(theirs, scope):
     return one_scope(theirs, scope)
 
 
+def no_queue():
+    """Whether this machine says itself that it has no queue: `none` in the file that would name it. An address that is only missing
+    says nothing, and a session can set its own environment, so neither counts."""
+    try:
+        with open(os.path.expanduser("~/.config/decision-queue/url"), encoding="utf-8") as f:
+            return f.readline().strip() == "none" and not os.environ.get("DECISION_QUEUE_URL")
+    except FileNotFoundError:
+        return False
+
+
 def open_cards(card, addresses, scope=None):
     """[reasons] from the queue: cards that wait, or whose answer nobody has acted on, asked or owned by one of `addresses`
     (<machine>/<terminal>), or of `scope`. `card`: card.py."""
     try:
+        if no_queue():              # then every question is a packet, which packets() finds
+            return []
         reply = card.get("/api/cards", state=card.WAITING) if card.queue_url() else None
         if reply is None:
             return ["whether it has an open card is not known: " + ("the queue gave no list of cards" if card.queue_url() else "no queue is set")]
         want, why = {a.lower() for a in addresses}, []
+        if not isinstance(reply["cards"], list):
+            raise TypeError("the cards are no list")
         for c in reply["cards"]:
-            theirs = {str(c[k] or "").lower() for k in ("asked_by", "owner")}
+            if not all(isinstance(c[k], str) and c[k] for k in ("id", "state", "scope", "asked_by")) or not isinstance(c["owner"], (str, type(None))):
+                raise TypeError("a card does not say whose it is")
+            theirs = {(c[k] or "").lower() for k in ("asked_by", "owner")}
             if theirs & want or scope and one_scope(c["scope"], scope):
                 why.append(f"card {c['id']} is {c['state']}")
         return why

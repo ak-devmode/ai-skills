@@ -153,6 +153,7 @@ if me == "herdr":
     if a[:1] == ["--machine"]:
         a = a[2:]
     pane = lambda p: {"pane_id": p, "tab_id": T[p]["tab"], "workspace_id": T[p]["ws"], "terminal_id": "term_" + p, "label": T[p]["name"], "cwd": T[p]["cwd"],
+                      "foreground_cwd": T[p].get("now") or T[p]["cwd"], "agent_session": {"value": "s-" + p}, "revision": T[p].get("turn", 0),
                       "agent": T[p]["agent"], "agent_status": T[p]["status"] or "unknown"}
     agent = lambda p: dict(pane(p), **({"name": T[p]["agent_name"]} if T[p]["agent_name"] else {}))
     two, p = a[:2], a[2] if len(a) > 2 else ""
@@ -209,7 +210,7 @@ elif me == "hc":
         return word if word in T else next((k for k, v in T.items() if v["name"] == word), None)
     def row(t):
         x = T[t]
-        r = {"address": t, "cwd": x["cwd"], "state": x["state"], "agent": x["prog"].split(" ")[0] or "zsh", "turn": None}
+        r = {"address": t, "cwd": x["cwd"], "state": x["state"], "agent": x["prog"].split(" ")[0] or "zsh", "turn": x.get("turn", 0)}
         if x["name"]: r["name"] = x["name"]
         return r
     status = lambda x: {"app": "claude-code" if x["agent"] == "claude" else x["agent"], "state": x["status"]} if x["agent"] else None
@@ -263,7 +264,7 @@ elif me == "hc":
             st = json.load(open(path))
             out = {"started": None if word is None else word == "working", "status": word, "turn": 0}
         elif a[0] == "get": out = dict({k: v for k, v in row(t).items() if k != "state" or not st["nostate"]}, status=status(x), **({} if st["mute"] else {"labels": x["labels"], "parent": x.get("parent")}), pid=1, exit_code=x.get("exit_code"),
-                                          foreground=front(x if time.time() > st["behind"] else {"prog": ""}))   # what is in front shows late
+                                          foreground=dict(front(x if time.time() > st["behind"] else {"prog": ""}), cwd=x.get("now") or x["cwd"]))   # what is in front shows late
         elif a[0] == "read": out = x["screen"]
         elif a[0] == "label":
             if st["nolabel"] and any(y.startswith(st["nolabel"] + "=") for y in a[2:]): fail(1, "label", "label refused")
@@ -414,6 +415,7 @@ class Base(unittest.TestCase):
             f = Path(self.tmp, home, path)
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text(text)
+            os.utime(f, (time.time() + 2,) * 2)         # a real lane takes longer than the second it was started in
 
     def calls(self, program=None):
         with open(self.state) as f:

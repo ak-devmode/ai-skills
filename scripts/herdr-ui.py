@@ -319,6 +319,8 @@ class Ui:
         ask(lambda: there.append(self.ssh(host or self.m)))
         if not there:
             return why
+        busy, here = ask(lambda: "" if force else self.runs(g)), ask(lambda: self.folders(g)) or []
+        why += [f"it still runs {busy}"] if busy else []
         said = len(why)
         rec = ask(lambda: on_log(there[0], "op_lane_open", address=own))
         if len(why) > said:
@@ -330,7 +332,7 @@ class Ui:
             if ask(lambda: load("lane-signal").waiting_on_shells(self.read(lane, 40))):
                 why.append("its agent waits for work it left running")
         # Its own files before the queue: what is sent in between is then in the queue's list.
-        why += ask(lambda: on_check(there[0], "op_left", address=own, folders=[(rec or {}).get("worktree"), g.get("cwd"), g.get("foreground_cwd")],
+        why += ask(lambda: on_check(there[0], "op_left", address=own, folders=[(rec or {}).get("worktree"), *here],
                                     rec=rec, handback=handback, finished=not force and bool(rec))) or []
         why += ask(lambda: load("close_check").open_cards(load("card"), [f"{self.host_of(there[0], host or self.m)}/{own}"])) or []
         return why
@@ -353,19 +355,35 @@ class Ui:
             return [f"only its driver closes a lane: {detail}"]
         if self.made_by(g, me):
             return []
-        scope, check = (rec or {}).get("scope"), load("close_check")
-        if any(check.one_scope(scope, s) for s in self.scopes(me)):
+        scope, check, other = (rec or {}).get("scope"), load("close_check"), self.other_driver(g)
+        # While the driver that made it is there, a number alone is not enough: `13` may be another repo's scope.
+        if any(scope == s if other else check.one_scope(scope, s) for s in self.scopes(me)):
             return []
+        if other:
+            return [f"it is a lane of the driver in {other}, which does not drive this terminal's scope but its own"]
         return [f"it is a lane of scope {scope or '(none named)'}, which this terminal does not drive"]
 
     def made_by(self, g, me):
         return False
 
+    def other_driver(self, g):
+        """The driver that made this lane, while its terminal is still there; "" when that is not recorded or it is gone."""
+        return ""
+
+    @staticmethod
+    def folders(g):
+        """Where a terminal was started and where what is in front of it works now. The two programs name the second differently."""
+        now = g.get("foreground_cwd") or (g.get("foreground") or {}).get("cwd")
+        if not now and g.get("state") != "finished":
+            raise Stop("which folder it works in now is not known")
+        return [g.get("cwd"), now]
+
     @staticmethod
     def scopes(me):
-        """The scopes this terminal drives: its registration's, and what it took over in the queue."""
+        """The scopes this terminal drives: its registration's, and what this conversation took over in the queue."""
         rec, _ = load("packet").driver_registration(me)
-        return [h["scope"] for h in load("card").held()] + ([rec["scope"]] if rec and rec.get("scope") else [])
+        card = load("card")
+        return [h["scope"] for h in card.held() if h["session"] and h["session"] == card.session()] + ([rec["scope"]] if rec and rec.get("scope") else [])
 
     def may_close(self, lane, handback=None, force=False):
         why = self.unfinished(lane, handback, force)
@@ -391,9 +409,9 @@ class Ui:
         ask(lambda: [] if check.number(scope) else [f"{scope!r} names no scope"])
         drives = self.scopes(me)
         ask(lambda: [] if not drives and self.kind == "app" or any(check.one_scope(scope, s) for s in drives) else [f"this terminal does not drive scope {scope}"])
-        ask(lambda: check.op_saved(report, check.when((rec or {}).get("ts"))))
+        ask(lambda: check.op_saved(report, scope, check.when((rec or {}).get("ts"))))
         g = self.get(me)
-        ask(lambda: check.op_left(me, [g.get("cwd"), g.get("foreground_cwd"), os.getcwd()], finished=False))
+        ask(lambda: check.op_left(me, [*self.folders(g), os.getcwd()], finished=False))
         ask(lambda: self.lanes_left(scope, me))
         ask(lambda: check.open_cards(load("card"), [f"{this_machine()}/{me}"], scope))
         return why
@@ -401,13 +419,14 @@ class Ui:
     def lanes_left(self, scope, me):
         """[reasons]: lanes of the scope that are open on any machine this Herdr knows. One whose terminal is gone runs nothing any
         more, so only what its folder still holds counts."""
-        check, why, at = load("close_check"), [], {None: None}
+        check, why, at, logged = load("close_check"), [], {None: None}, set()
         for m in self.machines():
             if not m.get("target"):
                 raise Stop("a machine this Herdr knows has no ssh name, so whether a lane is open there is not known")
             at.setdefault(m["target"], m.get("name") or m.get("label") or m.get("id"))
         for ssh, machine in at.items():
             for own, rec in on_log(ssh, "op_lanes").items():
+                logged.add(f"{machine or this_machine()}/{own}".lower())
                 if not check.may_be_of(rec.get("scope"), scope):
                     continue
                 lane = f"lane {rec.get('task') or own} ({ssh or this_machine()}, {own})"
@@ -416,7 +435,12 @@ class Ui:
                     continue
                 left = on_check(ssh, "op_left", address=own, folders=[rec.get("worktree")], finished=False)
                 why += [f"{lane} is gone and left something: {x}" for x in left]
-        return why
+        return why + [f"lane {x} is still open, and no dispatch log has it" for x in self.shown_lanes(scope, me) if x.lower() not in logged]
+
+    def shown_lanes(self, scope, me):
+        """[address with machine]: the scope's open lanes as the program itself shows them. The terminal version marks none; there a
+        missing log leaves no driver registration either, so this machine's is not taken for an empty one."""
+        return []
 
     def gone(self, lane):
         """True only when the program itself says it has no such terminal; no answer, or no such machine, is not that."""
@@ -431,27 +455,40 @@ class Ui:
     def close_self(self, scope, report, quiet=20, limit=900, poll=2):
         """Runs beside the driver, in a process of its own: ends its terminal once its turn is over and it has been still for `quiet`
         seconds. If it begins anything else, or anything cannot be read, it stays open."""
-        me = self.get((os.environ.get("HERDR_PANE_ID") or os.environ.get("HC_TERMINAL_ID") or "").strip())
+        me = self.get(self.mine())
         me = me.get("pane_id") or me["address"].rpartition("/")[2]
-        first, end, still = self.pids(me), time.time() + limit, None
+        first, end, still, turn = self.pids(me), time.time() + limit, None, None
+        began = self.turn(me)
         while still is None or time.time() - still < quiet:
+            turn = self.turn(me) if still is None else turn         # before the look: a turn that begins in between counts as new
             st = self.status(me)
             if st not in ("idle", "done"):
                 if still is not None or st != "working":
                     raise Stop(f"{me} stays open: its agent is {st}")
                 if time.time() >= end:
                     raise Stop(f"{me} stays open: its turn did not end")
-            elif still is None:
+            elif still is None and self.turn(me) == turn:           # else the turn ended just now: look once more
                 still = time.time()
             time.sleep(poll)
+        if isinstance(turn, int) and turn > began + 1:      # the app counts them: this one's end, and a whole other between two looks
+            raise Stop(f"{me} stays open: it had another turn")
         why = self.self_unfinished(me, scope, report)
         if load("lane-signal").waiting_on_shells(self.read(me, 40)):
             why.append("its agent waits for work it left running")
         if why:
             raise Stop(f"{me} stays open: " + "; ".join(why))
-        if not first or self.pids(me) != first or self.status(me) not in ("idle", "done"):
-            raise Stop(f"{me} stays open: something else runs in it now")
+        if not first or self.pids(me) != first or self.status(me) not in ("idle", "done") or self.turn(me) != turn:
+            raise Stop(f"{me} stays open: something else began in it")
         self.end_self(me, scope, first)
+
+    def mine(self):
+        """The driver's own terminal, for closing it: process numbers and its registration mean nothing on another machine."""
+        if self.m:
+            raise Stop("a driver closes itself on its own machine: no --machine")
+        me = (os.environ.get("HERDR_PANE_ID") or os.environ.get("HC_TERMINAL_ID") or "").strip()
+        if not me:
+            raise Stop("this session is in no terminal of Herdr")
+        return me
 
     def screen(self, pane):
         return self.look(pane)[1].strip()
@@ -644,7 +681,24 @@ class Tui(Ui):
 
     def pids(self, pane):
         info = run_json(self.h + ["pane", "process-info", "--pane", pane], run=self.run).get("process_info") or {}
-        return [p["pid"] for p in info.get("foreground_processes") or [] if p["pid"] != info.get("shell_pid")]
+        if not info.get("shell_pid") or not isinstance(info.get("foreground_processes"), list):
+            raise Stop(f"what runs in {pane} is not known")
+        return [p["pid"] for p in info["foreground_processes"] if p["pid"] != info["shell_pid"]]
+
+    def runs(self, g):
+        """As App.runs."""
+        state = g.get("agent_status") or "unknown"
+        if g.get("agent"):
+            return "" if state in ("idle", "done") else f"{g['agent']} ({state})"
+        return "" if self.front(g["pane_id"])[1] else "a program that is no agent"
+
+    def turn(self, pane):
+        """What changes whenever its agent begins or ends a turn."""
+        p = self.get(pane)
+        now = (p.get("agent_session") or {}).get("value"), p.get("revision")
+        if not now[0] or not isinstance(now[1], int):
+            raise Stop(f"{pane} does not say which turn it is in")
+        return now
 
     def end_self(self, pane, scope, pids):
         """The agent ends and its registration with it; the pane stays, as an empty shell."""
@@ -652,14 +706,16 @@ class Tui(Ui):
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGTERM)
         end = time.time() + 10
-        while self.pids(pane):
+        while not self.front(pane)[1]:
             if time.time() >= end:
                 raise Stop(f"{pane} stays open: its agent did not end")
             time.sleep(0.5)
         rc, out, err = self.run([os.path.join(HERE, "dispatch-log.py"), "--scope", scope, "--task", "driver", "--status", "done", "--pane", pane])
         if rc:
             raise Stop(f"{pane} is empty, but still registered as a driver: {(err or out).strip()[:200]}")
-        self.run(self.h + ["pane", "rename", pane, "--clear"])
+        rc, out, err = self.run(self.h + ["pane", "rename", pane, "--clear"])
+        if rc:
+            raise Stop(f"{pane} is empty and no driver's any more, but keeps its old name: {(err or out).strip()[:200]}")
 
     def find(self, sid, pids=None):
         """The conversation's pane plus every other agent of its workspace."""
@@ -872,7 +928,7 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
             raise Stop(f"the Herdr app does not describe {lane}: {str(g)[:80]}")
         if not self.same(g.get("address"), self.at(lane)):
             raise Stop(f"{lane} is not a terminal's address: the Herdr app answers with {g.get('address') or 'nothing'}")
-        if not isinstance(g.get("state"), str) or not g["state"].strip():
+        if g.get("state") not in ("live", "finished"):
             raise Stop(f"the Herdr app does not say whether {lane} is live or has ended")
         return g
 
@@ -1101,6 +1157,24 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
     def made_by(self, g, me):
         driver = (g.get("labels") or {}).get("driver")
         return bool(driver and TERMINAL.fullmatch(me)) and self.same(driver, full(me))
+
+    def other_driver(self, g):
+        driver = (g.get("labels") or {}).get("driver")
+        return driver if driver and not self.gone(driver) else ""
+
+    def shown_lanes(self, scope, me):
+        may_be_of, out = load("close_check").may_be_of, []
+        for t in run_json(["hc", "ls", "--json", "--label", LANE_LABEL + "=1"], run=self.run)["terminals"]:
+            up = t.get("labels") or self.get(t["address"]).get("labels") or {}
+            if self.same(up["driver"], full(me)) if up.get("driver") else may_be_of(up.get("scope"), scope):
+                out.append(full(t["address"]))
+        return out
+
+    def turn(self, lane):
+        now = self.get(lane).get("turn")
+        if not isinstance(now, int):
+            raise Stop(f"{lane} does not say which turn it is in")
+        return now
 
     def pids(self, lane):
         pid = (self.get(lane).get("foreground") or {}).get("pid")
@@ -1635,11 +1709,7 @@ def selftest(machines, kind):
 
 def begin_close_self(ui, scope, report):
     """Refuse now, where the driver can read why, or leave a process behind that waits for this turn to end."""
-    if ui.m:
-        raise Stop("a driver closes itself on its own machine: no --machine")
-    me = (os.environ.get("HERDR_PANE_ID") or os.environ.get("HC_TERMINAL_ID") or "").strip()
-    if not me:
-        raise Stop("this session is in no terminal of Herdr")
+    me = ui.mine()
     why = ui.self_unfinished(me, scope, report)
     if why:
         raise Stop(f"{me} stays open: " + "; ".join(why))

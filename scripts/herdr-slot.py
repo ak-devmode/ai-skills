@@ -444,7 +444,7 @@ def let_go(a, h):
     if not idle:
         if not pids:
             raise Refused(f"cannot read what runs in {a.pane}")
-        if not a.force and (p.get("agent_status") in ("working", "blocked") or not p.get("agent")):
+        if not a.force and not (p.get("agent") and p.get("agent_status") in ("idle", "done")):
             raise Refused(f"{a.pane} still runs {', '.join(names)} ({p.get('agent_status')}); --force to end it")
         if h.there:
             sh(ssh_argv(h.there, "kill " + " ".join(map(str, pids))))

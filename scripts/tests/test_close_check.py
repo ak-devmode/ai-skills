@@ -7,6 +7,7 @@ test here spoils one thing and must see the refusal, its reason, and the termina
 import json
 import os
 import subprocess
+import tempfile
 import time
 import unittest
 import unittest.mock
@@ -29,8 +30,11 @@ class Lanes(World):
         old = lambda path: os.utime(Path(self.tmp, path), (1, 1))
         cases = [("no signal", lambda: Path(self.tmp, done).unlink(), "no done signal"), ("no hand-back", lambda: Path(self.tmp, back).unlink(), "no hand-back"),
                  ("an empty one", lambda: Path(self.tmp, back).write_text(""), "no hand-back"),
-                 ("it failed", lambda: Path(self.tmp, done).write_text("exit=1 stuck\n"), "exit=1"),
+                 ("it failed", lambda: (Path(self.tmp, done).write_text("exit=1 stuck\n"), os.utime(Path(self.tmp, done), (time.time() + 2,) * 2)), "exit=1"),
                  ("a signal of an earlier lane", lambda: old(done), "older than this lane"), ("its hand-back too", lambda: old(back), "older than this lane"),
+                 ("a signal from the second it was started in", lambda: os.utime(Path(self.tmp, done), (int(time.time()) - 60,) * 2), "older than this lane"),
+                 ("a blank one", lambda: Path(self.tmp, back).write_text(" \n"), "no hand-back"),
+                 ("it works", lambda: self.put(self.at, status="working"), "still runs"), ("nobody knows", lambda: self.put(self.at, status=None), "still runs"),
                  ("background work", lambda: self.put(self.at, screen="> \n  2 shells still running"), "left running")]
         for name, act, reason in cases:
             with self.subTest(name=name):
@@ -46,6 +50,7 @@ class Lanes(World):
         env, lane = self.finished("app")
         Path(self.tmp, ".cache/lane-briefs/9/handback-fix-a.md").unlink()
         Path(self.tmp, "other.md").write_text("x")
+        os.utime(Path(self.tmp, "other.md"), (time.time() + 2,) * 2)
         self.refused(env, lane, "no hand-back")
         self.ui(env, "close", lane, "--handback", os.path.join(self.tmp, "other.md"))
 
@@ -61,8 +66,28 @@ class Lanes(World):
         self.put("t1", labels={"lane": "1"})                                                    # the caller is itself a lane
         self.refused(env, lane, "only its driver", "--force")
         env, lane = self.finished("app")
-        self.put(lane, labels={**self.now(lane)["labels"], "driver": "ak-mba2025/t55"})          # made by another driver
+        self.put(lane, labels={**self.now(lane)["labels"], "driver": "ak-mba2025/t55"})          # made by another driver, now gone
         self.refused(env, lane, "does not drive", "--force")
+
+    def held(self, scope, session):
+        f = Path(self.tmp, ".local/state/decision-queue/turns", session + ".json")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"scope": scope, "terminal": "t1", "session": session, "turn": None}))
+
+    def test_a_scope_taken_over(self):
+        """The driver that made the lane is gone or not, and this terminal took the scope over in this conversation or an earlier one."""
+        for name, scope, session, there, may in (("gone", "docs/9", "sess-driver", False, True), ("an earlier conversation", "docs/9", "sess-old", False, False),
+                                                 ("the other still drives", "docs/9", "sess-driver", True, False)):
+            with self.subTest(name=name):
+                env, lane = self.finished("app")
+                self.held(scope, session)
+                self.put(lane, labels={**self.now(lane)["labels"], "driver": "ak-mba2025/t55"})
+                if there:
+                    st = self.now()
+                    st["t"]["t55"] = {**st["t"]["t1"]}
+                    self.put(t=st["t"])
+                self.ui(env, "finished", lane, rc=0 if may else 1)
+                Path(self.tmp, ".local/state/decision-queue/turns", session + ".json").unlink()
 
     def test_a_terminal_no_lane_has_is_left_alone(self):
         env, lane = self.finished("app")
@@ -100,7 +125,14 @@ class LeftBehind(World):
         def elsewhere(lane):
             other = Path(self.tmp, "other-" + os.urandom(4).hex())
             other.mkdir(), git(other, "init", "-q"), (other / "f").write_text("x")
-            self.put(lane, cwd=str(other))
+            self.put(lane, now=str(other))          # where it was started never changes
+        def shut(*path):
+            def act(lane):
+                at = self.repo.joinpath(*path)
+                at.mkdir(parents=True), (at / "x").write_text("x"), (self.repo / ".git/info").mkdir(exist_ok=True)
+                (self.repo / ".git/info/exclude").write_text(".decision-queue\n")
+                at.chmod(0), self.addCleanup(at.chmod, 0o700)
+            return act
         def broken(lane): (self.repo / ".git" / "HEAD").write_text("nonsense")
         def packet(lane):
             box = self.repo / ".decision-queue" / "outbox"
@@ -116,7 +148,8 @@ class LeftBehind(World):
         def asks(**more): return lambda lane: self.card(**more, owner="ak-mba2025/" + lane)
         cases = [("an untracked file", dirt, "uncommitted work"), ("a staged file", staged, "uncommitted work"),
                  ("the folder it moved to", elsewhere, "uncommitted work"), ("git fails", broken, "git does not say"),
-                 ("an open packet", packet, "packet pk-1"), ("a packet without a state", badpacket, "unknown"),
+                 ("an open packet", packet, "packet pk-1"),
+                 ("an outbox nobody can read", shut(".decision-queue", "outbox"), "is not known"), ("a folder git cannot open", shut("sub"), "git does not say"), ("a packet without a state", badpacket, "unknown"),
                  ("a card not sent", held("outbox", ""), "not sent"), ("a write refused", held("refused", ""), "refused"),
                  ("an answer not shown", held("unshown", ""), "not been shown"), ("a file nobody can read", held("outbox", "{"), "cannot be read"),
                  ("a card it asked", lambda lane: self.card(content={"asked_by": "ak-mba2025/" + lane}), "card c-1 is open"),
@@ -140,16 +173,47 @@ class LeftBehind(World):
 
 class Myself(World):
     def mine(self, kind):
-        """A driver whose lanes are closed and whose report is saved, outside any repo."""
+        """A driver whose lanes are closed and whose report is saved."""
         env, lane = self.finished(kind)
         self.put(lane, agent=None, status=None, prog="")
         self.ui(env, "close", lane)
         me = {"app": "t1", "tui": "w1:p1"}[kind]
         self.put(me, cwd=str(self.repo), agent="claude", prog="claude", status="idle")
         self.put(machines=[])
-        report = Path(self.tmp, "report.md")
-        report.write_text("# Report\n")
-        return env, me, str(report)
+        self.docs = Path(self.tmp, "docs-" + os.urandom(4).hex())
+        self.report = self.docs / "plans" / "9-name" / "report.md"
+        self.report.parent.mkdir(parents=True)
+        for path in (self.report, self.docs / "README.md"):
+            path.write_text("# Report\n")
+            os.utime(path, (time.time() + 2,) * 2)
+        git(self.docs, "init", "-q"), git(self.docs, "add", "."), git(self.docs, "commit", "-q", "-m", "x")
+        return env, me, str(self.report)
+
+    def test_only_the_scopes_own_committed_report(self):
+        env, me, report = self.mine("app")
+        Path(self.tmp, "loose.md").write_text("x")
+        self.assertIn("in no repo", self.left(env, me, str(Path(self.tmp, "loose.md"))))
+        self.assertIn("not in a folder of scope", self.left(env, me, str(self.docs / "README.md")))
+        self.report.write_text("changed")
+        self.assertIn("uncommitted changes", self.left(env, me, report))
+
+    def test_a_lane_the_app_shows_and_no_log_has(self):
+        env, me, report = self.mine("app")
+        self.ui(env, "start", "late", "--scope", "9", "--cwd", str(self.repo), "--", "claude")
+        Path(self.tmp, ".config/herdr/concurrency-log.jsonl").unlink()
+        self.assertIn("no dispatch log has it", self.left(env, me, report))
+
+    def test_the_worker_too_stays_on_this_machine(self):
+        for kind in KINDS:
+            env, me, report = self.mine(kind)
+            with unittest.mock.patch.object(UI.os, "kill", side_effect=AssertionError("killed")):
+                self.assertIn("own machine", self.ui(env, "--ui", kind, "--machine", "box", "_close-self", "--scope", "9", "--report", report, rc=1))
+
+    def test_the_terminal_version_ends_only_what_it_can_see(self):
+        env, me, _ = self.mine("tui")
+        with unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(UI, "run_json", lambda *a, **k: {}):
+            with self.assertRaisesRegex(UI.Stop, "not known"):
+                UI.Tui().pids(me)
 
     def left(self, env, me, report, scope="9"):
         kind = "tui" if ":" in me else "app"
@@ -166,7 +230,10 @@ class Myself(World):
                 self.assertIn("names no scope", self.left(env, me, report, "cockpit"))
                 (self.repo / "f").write_text("x")
                 self.assertIn("uncommitted work", self.left(env, me, report))
-                self.assertIn("not committed", self.left(env, me, str(self.repo / "f")))
+                late = self.report.with_name("late.md")
+                late.write_text("x"), os.utime(late, (time.time() + 2,) * 2)
+                self.assertIn("not committed", self.left(env, me, str(late)))
+                late.unlink()
                 (self.repo / "f").unlink()
                 self.card(scope="docs/9")
                 self.assertIn("card c-1", self.left(env, me, report))
@@ -208,7 +275,7 @@ class Myself(World):
         with unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(os, "getcwd", lambda: str(self.repo)), \
                 unittest.mock.patch.object(UI.App, "status", status), unittest.mock.patch.object(UI.App, "end_self", lambda *a: ended.append(a[1])):
             try:
-                UI.App().close_self("9", os.path.join(self.tmp, "report.md"), **{"quiet": 0.2, "limit": 3, "poll": 0.02, **how})
+                UI.App().close_self("9", str(self.report), **{"quiet": 0.2, "limit": 3, "poll": 0.02, **how})
             except UI.Stop as exc:
                 return ended, str(exc)
         return ended, ""
@@ -218,6 +285,9 @@ class Myself(World):
         self.put(me, status="working")
         self.assertEqual(self.closer(env, lambda n: self.put(me, status="idle") if n == 3 else None), ([me], ""))
         for name, act, how, why in (("a new turn", lambda n: self.put(me, status="working") if n == 3 else None, {}, "its agent is working"),
+                                    ("a short turn nobody saw", lambda n: self.put(me, turn=1) if n == 4 else None, {}, "something else began"),
+                                    ("two turns between two looks", lambda n: self.put(me, turn=2, status="working") if n == 1 else self.put(me, status="idle"),
+                                     {}, "another turn"),
                                     ("a question", lambda n: self.put(me, status="blocked") if n == 3 else None, {}, "its agent is blocked"),
                                     ("no end", lambda n: self.put(me, status="working"), {"limit": 0.2}, "did not end"),
                                     ("dirt", lambda n: (self.repo / "f").write_text("x"), {}, "uncommitted")):
@@ -235,6 +305,37 @@ class Myself(World):
             self.assertIn("uncommitted work", self.ui(env, "close-self", "--scope", "9", "--report", report, rc=1))
             self.assertFalse(p.called)
         self.assertIn("own machine", self.ui(env, "--machine", "box", "close-self", "--scope", "9", "--report", report, rc=1))
+
+
+class Queue(unittest.TestCase):
+    """What the queue answers, taken literally."""
+
+    def ask(self, cards, url="http://q", scope=None):
+        card = unittest.mock.Mock(WAITING="open", queue_url=lambda: url, get=lambda *a, **k: {"cards": cards})
+        with unittest.mock.patch.dict(os.environ, {"HOME": self.home}):
+            os.environ.pop("DECISION_QUEUE_URL", None)
+            return "; ".join(CC.open_cards(card, ["m/t1"], scope))
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = tmp.name
+
+    def test_only_a_list_of_whole_cards_counts(self):
+        good = {"id": "c", "state": "open", "scope": "docs/1", "asked_by": "m/t2", "owner": None}
+        self.assertEqual((self.ask([]), self.ask([good])), ("", ""))
+        self.assertIn("card c is open", self.ask([{**good, "owner": "M/t1"}]))
+        for bad in ({}, "", None, ["x"], [{}], [{**good, "asked_by": None}], [{**good, "asked_by": ["m/t1"]}], [{**good, "owner": 5}], [{**good, "scope": None}]):
+            self.assertIn("not known", self.ask(bad), bad)
+
+    def test_a_machine_that_says_it_has_no_queue(self):
+        self.assertIn("no queue is set", self.ask([], url=""))
+        f = Path(self.home, ".config/decision-queue/url")
+        f.parent.mkdir(parents=True)
+        f.write_text("none\n")
+        self.assertEqual(self.ask([], url=""), "")
+        with unittest.mock.patch.dict(os.environ, {"HOME": self.home, "DECISION_QUEUE_URL": "http://q"}):
+            self.assertFalse(CC.no_queue(), "an address that is set is asked")
 
 
 class Parts(unittest.TestCase):

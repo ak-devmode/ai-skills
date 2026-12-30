@@ -304,14 +304,13 @@ class TestNew(PacketBase):
         p = self.pk("new", "--door", "one-way", "--title", "t", "--unit", "u", "--context", "b")
         self.assertEqual(p.returncode, 2)
 
-    def test_range_promotes_door(self):
+    def test_range_no_longer_changes_the_door(self):
         os.makedirs(os.path.join(self.repo, "db", "migrations"))
         put(os.path.join(self.repo, "db", "migrations", "1.sql"), "x")
         self.g("add", "-A"); self.g("commit", "-q", "-m", "mig")
-        pid, out = self.new("--range", "HEAD~1..HEAD")
+        pid, _ = self.new("--range", "HEAD~1..HEAD")
         doc = load(os.path.join(self.outbox(), f"{pid}.json"))
-        self.assertEqual(doc["door"], "one-way")
-        self.assertIn("promoted", out)
+        self.assertEqual(doc["door"], "two-way")
 
 
 class TestQueue(PacketBase):

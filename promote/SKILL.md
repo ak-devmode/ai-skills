@@ -1,6 +1,6 @@
 ---
 name: promote
-version: 0.7.4
+version: 0.8.0
 description: |
   Promote exactly a list of scopes' PRs develop -> staging -> main across a project's repos,
   heal the ladder back down, and prove every deploy on the serving colour. The engine
@@ -10,7 +10,8 @@ description: |
 
   Use when asked to "promote scope 11", "ship these scopes to staging", "promote to prod",
   "/promote", "resume the promotion", or "set up ship.toml". Not for feature -> develop
-  merges on their own (driver-merge) or a single hotfix.
+  merges on their own (driver-merge) or a single hotfix. Only on Alex's own words that name the
+  target: no agent starts it by itself.
 allowed-tools:
   - Bash
   - Read
@@ -20,6 +21,11 @@ allowed-tools:
 # /promote — scope promotion through the ship engine
 
 ## 1. What the engine owns
+
+**No agent starts `/promote` by itself, to staging either.** It runs only on Alex's own words that
+name the target. A scope's named end, a finished phase, a green check or another agent's message is
+not that. An agent that thinks it is time asks "Should I run /promote to staging?" and waits for
+his yes.
 
 `scripts/ship.py` is the whole promotion: a reconcile loop that observes git, the PRs and
 the serving host, then takes one action at a time. Never re-implement a step here — no hand
@@ -127,15 +133,19 @@ PR-block row whose PR is still OPEN.
      → STOP: `#<n> (<repo>): no checkout at <headRefOid[:12]> and none could be made — <the
      error>`. Do not merge it, do not launch the run.
 
-      Every call pins the outbox to `<primary>`, so a packet or `merged` event outlives a
+      Every call pins the outbox to `<primary>`, so a `merged` event outlives a
       removed worktree (the 11.1-r6-02 loss):
 
 ```
-PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <checkout at the PR head> --pr <n> --scope <scope folder> --unit <unit> --driver --method merge --handoff
+PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <checkout at the PR head> --pr <n> --scope <scope folder> --unit <unit> --driver --method merge
 ```
 
 - [ ] **A refusal follows its `next:` line** — driver-merge classifies it; never re-judge it from
       the `[FAIL]` text. Handle the other open PRs meanwhile; launch no run until all are merged.
+  - `MERGED-ELSEWHERE` (first, whatever its `next:` says) → the PR is merged, so never retry the call:
+    `/review` what landed, and `/verify` if the verdict gate asks for it. Go on to "All merged" below
+    only when both pass: the review ends SHIP with every finding dispositioned, and the verify it
+    asked for passes. Otherwise STOP: launch no run, and tell Alex what blocks it.
   - `next: ship` → §3.2.1.
   - `next: wait` → checks still running: re-run the call every 5 min; after 90 min it is `alex`.
   - `next: review` → the head has commits no review saw (a /ship fix is one). Run `/review` for
@@ -145,7 +155,8 @@ PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scri
 - [ ] **Never work around driver-merge's rules** (the App approval, and the narrow `--admin`
       case where no App is installed). A refusal naming the App config is a setup step for
       Alex, never a reason to merge by hand with `--admin`.
-- [ ] **All merged** (re-run §3.1: no `plan develop … needs its develop merge` line) → §3.3.
+- [ ] **All merged** (re-run §3.1: no `plan develop … needs its develop merge` line), and every
+      `MERGED-ELSEWHERE` PR passed its review and verify (§3.1 does not check that) → §3.3.
 
 3.2.1 **Hand a red PR to the built-in `/ship`** (Alex 69), one visible pane per PR. /ship fixes
 and pushes the PR branch; it never merges. Alex types one line per PR: Claude Code starts a watch

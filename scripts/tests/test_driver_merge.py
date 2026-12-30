@@ -3,8 +3,8 @@
 Approach: table-driven over a stubbed `gh` — the module is loaded by path and its one gh
 entry point replaced with a fake that serves a scenario's PR JSON and records every call, so
 nothing touches the network. Everything else is real: a temp git repo (origin URL set, never
-contacted), a temp scope with a review log, door.py on the real diff, and packet.py writing the
-refusal packet / merged event into the temp repo's outbox. verdict-gate.py's subprocess is
+contacted), a temp scope with a review log, and packet.py writing the
+merged event into the temp repo's outbox. verdict-gate.py's subprocess is
 stubbed to a (exit, JSON) answer — `pass` unless a case says otherwise (its own suite covers
 it) — so run_gate's own reading of that answer is what the table exercises.
 """
@@ -110,15 +110,6 @@ CASES = [
     ("odd base on code repo", {"base": "release"}, 1, {"merged": False, "says": "not this repo's merge target"}),
     ("docs repo merges to main", {"name": "kalpa-docs", "base": "main"}, 0, {"merged": True}),
     ("docs repo refuses develop", {"name": "kalpa-docs", "base": "develop"}, 1, {"merged": False}),
-    ("floor hit -> one-way packet", {"floor": True}, 1, {"merged": False, "packet": "one-way", "says": "proto"}),
-    # CI definitions never auto-merge, but a CI edit is reversible: a two-way "CI change" packet,
-    # not the one-way floor (10.3-r2-04; the floor rows moved here from test_door)
-    *[(f"PR edits CI {p} -> two-way", {"path": p}, 1, {"merged": False, "packet": "two-way", "says": pat})
-      for p, pat in [(".github/workflows/ci.yml", ".github/workflows/"),
-                     (".github/actions/setup/action.yml", ".github/actions/"),
-                     (".github/CODEOWNERS", "CODEOWNERS"), (".circleci/config.yml", ".circleci/"),
-                     (".gitlab-ci.yml", ".gitlab-ci.yml"), ("Jenkinsfile", "Jenkinsfile"),
-                     ("buildspec-dev.yml", "buildspec*.yml")]],
     # --quick-fix: no scope, so no finish table for the gate to read; the review half still holds
     ("quick fix merges on review alone", {"quick": True, "gate": (1, {"verdict": "blocked"})}, 0,
      {"merged": True, "says": "verify gate n/a"}),
@@ -128,8 +119,12 @@ CASES = [
     ("degraded review merges, flagged", {"reviewer": "claude-lean subscription"}, 0,
      {"merged": True, "event": "degraded review: claude-lean"}),
     ("no reviewer is no review", {"reviewer": "none codex down"}, 1, {"merged": False}),
-    ("DO NOT SHIP not accepted", {"verdict": "DO NOT SHIP"}, 1, {"merged": False, "packet": "two-way"}),
-    ("non-SHIP accepted merges", {"verdict": "SHIP AFTER BLOCKING", "accepted": True}, 0, {"merged": True}),
+    ("DO NOT SHIP not accepted", {"verdict": "DO NOT SHIP"}, 1, {"merged": False}),
+    ("non-SHIP accepted merges", {"verdict": "SHIP AFTER BLOCKING", "accepted": "Alex"}, 0, {"merged": True}),
+    ("non-SHIP the session accepted", {"verdict": "SHIP AFTER BLOCKING", "accepted": "Alex (standing policy)"}, 1,
+     {"merged": False, "says": "not accepted by the user"}),  # 13.6-cards-r1-07
+    ("non-SHIP a lane accepted", {"verdict": "SHIP AFTER BLOCKING", "accepted": "lane cards"}, 1,
+     {"merged": False, "says": "not accepted by the user"}),  # 13.6-cards-r2-01
     ("gate blocked", {"gate": (1, {"verdict": "blocked"})}, 1, {"merged": False, "says": "blocked (exit 1)"}),
     # advisory exits 0 on every block: "reported" is not "passed" (10.3-r1-01)
     ("gate advisory refused", {"gate": (0, {"verdict": "advisory", "marker": "⚠ verify advisory: 1 blocked"})}, 1,
@@ -150,7 +145,7 @@ CASES = [
     # --admin only when GitHub says a review approval is what is missing (Alex 83, 10.3-r3-01)
     ("admin: only review missing, checks green", {"state": "BLOCKED"}, 0, {"merged": True, "admin": True}),
     ("BLOCKED but approved: something else blocks", {"state": "BLOCKED", "review": "APPROVED"}, 1,
-     {"merged": False, "packet": "two-way", "says": "reviewDecision APPROVED"}),
+     {"merged": False, "says": "reviewDecision APPROVED"}),
     ("BLOCKED, no review required", {"state": "BLOCKED", "review": None}, 1,
      {"merged": False, "says": "reviewDecision none"}),
     # every entry of a required name must be satisfied: GitHub requires a same-named status AND run
@@ -272,23 +267,23 @@ CASES = [
     ("dirty refused", {"state": "DIRTY"}, 1, {"merged": False}),
     ("unknown state after retries", {"state": "UNKNOWN"}, 1, {"merged": False}),
     ("draft refused", {"draft": True}, 1, {"merged": False}),
-    ("non-driver refused before gh", {"driver": False}, 1, {"merged": False, "no_gh": True, "packet": None}),
+    ("non-driver refused before gh", {"driver": False}, 1, {"merged": False, "no_gh": True}),
     # inside herdr only a pane registered as the driver on this host merges; every other pane is a
     # lane, refused before any gh call; an unreadable log refuses (Alex 86, 10.3-r4-03)
     ("registered driver pane merges", {"herdr": "driver"}, 0, {"merged": True}),
     *[(f"herdr pane {m} refused", {"herdr": m}, 1,
-       {"merged": False, "no_gh": True, "packet": None, "says": "no driver registration on this host"})
+       {"merged": False, "no_gh": True, "says": "no driver registration on this host"})
       for m in ("lane", "unregistered", "reused", "none", "alias", "blank-host", "other-host")],
     # the registration is bound to the session that made it: a reused pane id is not the driver (Alex 97)
     *[(f"herdr pane {m} refused", {"herdr": m}, 1,
-       {"merged": False, "no_gh": True, "packet": None, "says": "a reused pane is not the driver"})
+       {"merged": False, "no_gh": True, "says": "a reused pane is not the driver"})
       for m in ("new-session", "no-session")],
     ("dispatch log unreadable refused", {"herdr": "unreadable"}, 1,
-     {"merged": False, "no_gh": True, "packet": None, "says": "fail closed"}),
+     {"merged": False, "no_gh": True, "says": "fail closed"}),
     ("herdr pane without --driver refused", {"herdr": "none", "driver": False}, 1,
-     {"merged": False, "no_gh": True, "packet": None, "says": "no --driver"}),
+     {"merged": False, "no_gh": True, "says": "no --driver"}),
     ("gh error -> no merge", {"gh_view_rc": 1}, 1, {"merged": False, "says": "could not evaluate"}),
-    ("merge call fails", {"merge_rc": 1, "readback": "OPEN"}, 1, {"merged": False, "packet": "two-way",
+    ("merge call fails", {"merge_rc": 1, "readback": "OPEN"}, 1, {"merged": False,
                                                                   "says": "gh pr merge failed"}),
     # gh can exit non-zero after GitHub merged: the read-back decides (10.3-r1-06)
     ("merge rc!=0 but landed", {"merge_rc": 1}, 0, {"merged": True, "event": "gh pr merge failed"}),
@@ -296,11 +291,11 @@ CASES = [
     # only a read-back AT the checked head is this run's merge: a failed gh may mean the head moved
     # and someone merged it there — no `merged` event for commits no condition checked (10.3-r2-02)
     ("merge rc!=0, landed at another head", {"merge_rc": 1, "readback_head": "e" * 40}, 1,
-     {"merged": False, "packet": "two-way", "says": "MERGED-ELSEWHERE"}),
+     {"merged": False, "says": "MERGED-ELSEWHERE"}),
     ("merge rc=0, read back at another head", {"readback_head": "e" * 40}, 1,
-     {"merged": False, "packet": "two-way", "says": "not the checked head"}),
+     {"merged": False, "says": "not the checked head"}),
     ("read-back head unreadable", {"merge_rc": 1, "readback_head": None}, 1,
-     {"merged": False, "packet": "two-way", "says": "an unreadable head"}),
+     {"merged": False, "says": "an unreadable head"}),
     # Alex 74 A (11.1-cfix item 4): no --admin where the promote App is installed for the owner —
     # the App approves the judged head, the branch is updated when the base moved, the required
     # checks are re-waited on the new head, and the merge runs without --admin
@@ -335,7 +330,7 @@ CASES = [
                                 ("head not fetchable", "unfetchable", "its commits could not be fetched")]],
     # 11.1-gfix item 2: --driver without --method is refused — no silent squash
     ("driver without --method -> usage refusal", {"method": None}, 2,
-     {"merged": False, "no_gh": True, "packet": None, "says": "needs an explicit --method"}),
+     {"merged": False, "no_gh": True, "says": "needs an explicit --method"}),
     ("explicit --method squash still honoured", {"method": "squash"}, 0, {"merged": True, "squash": True}),
     ("app: config missing on an org -> refuse, never --admin", {"state": "BLOCKED", "owner_type": "Organization"},
      1, {"merged": False, "says": "never falls back to --admin"}),
@@ -386,8 +381,6 @@ ROUTES = [
     ("draft", {"draft": True}, "alex"),
     ("review not SHIP", {"verdict": "DO NOT SHIP"}, "alex"),
     ("verdict gate says no", {"gate": (0, {"verdict": "advisory"})}, "alex"),
-    ("floor path beats a red check", {"floor": True, "checks": RED}, "alex"),
-    ("CI change beats a red check", {"path": ".github/workflows/ci.yml", "checks": RED}, "alex"),
     ("prod base beats a red check", {"base": "main", "checks": RED}, "alex"),
     ("gh unreadable", {"gh_view_rc": 1}, "alex"),
 ]
@@ -458,7 +451,7 @@ class DriverMergeTest(unittest.TestCase):
         base = commit(repo, "README.md", "x\n", "base")
         git(repo, "checkout", "-q", "-b", "feature/x")
         rbase = commit(repo, o["pre_base"], "p\n", "before the review base") if o.get("pre_base") else base
-        head = commit(repo, o.get("path") or ("proto/a.proto" if o.get("floor") else "app/a.go"), "y\n", "change")
+        head = commit(repo, o.get("path") or "app/a.go", "y\n", "change")
         mid = head
         if o.get("split_review"):
             head = commit(repo, "app/b.go", "b\n", "fix round")
@@ -480,7 +473,7 @@ class DriverMergeTest(unittest.TestCase):
             with open(os.path.join(scope, "artifacts", "review-10.2.jsonl"), "w") as f:
                 f.write(json.dumps(dict(rv, review_id="10.2-r1", range={name: f"{base}..{rbase}"})) + "\n")
         if o.get("accepted"):
-            recs.append({"record": "acceptance", "by": "Alex (standing policy)"})
+            recs.append({"record": "acceptance", "by": o["accepted"]})
         with open(os.path.join(scope, "artifacts", "review-10.3.jsonl"), "w") as f:
             f.write("".join(json.dumps(r) + "\n" for r in recs))
         self.shas = dict(SHAS)
@@ -640,8 +633,6 @@ class DriverMergeTest(unittest.TestCase):
             argv.append("--driver")
         if o.get("method", "merge"):
             argv += ["--method", o.get("method", "merge")]
-        if o.get("handoff"):
-            argv.append("--handoff")
         if o.get("quick"):
             argv.append("--quick-fix")
         out = io.StringIO()
@@ -755,16 +746,7 @@ class DriverMergeTest(unittest.TestCase):
                     self.assertEqual(self.merge_log, [])
                     if not o.get("merge_rc") and not o.get("readback") and "readback_head" not in o:
                         self.assertEqual(merges, [], "a refused PR must never reach gh pr merge")
-                    door = want.get("packet", "two-way") if "packet" in want else "two-way"
-                    if door is None:
-                        self.assertEqual(packets, [])
-                    else:
-                        self.assertEqual([p["door"] for p in packets], [door], out)
-                        if door == "one-way":
-                            self.assertIn(o.get("path") or "proto/a.proto", packets[0]["evidence"])
-                        if o.get("path"):  # a CI change: Alex reviews and merges by hand
-                            self.assertIn(o["path"], packets[0]["evidence"])
-                            self.assertIn("CI change", json.dumps(packets[0]))
+                    self.assertEqual(packets, [], out)
 
     def test_skill_commands_merge_with_merge_commits(self):  # 11.1-gfix item 2
         """The commands /promote §3.2 and /plan run parse to --method merge — the CLI path itself,
@@ -793,25 +775,16 @@ class DriverMergeTest(unittest.TestCase):
         self.assertRegex(self.run_case("check", {})[1], r"(?m)^next: merge\b")
         self.assertNotIn("next:", self.run_case("merge", {})[1])
 
-    def test_handoff_writes_a_packet_only_for_alex(self):
-        for o, packets_want, route in (({"checks": RED}, 0, "ship"), ({"checks": RUNNING}, 0, "wait"),
-                                       ({"after_review": "app/fix.go"}, 0, "review"),
-                                       ({"floor": True, "checks": RED}, 1, "alex"), ({"gh_view_rc": 1}, 1, "alex")):
+    def test_a_refused_merge_names_who_acts_and_raises_no_card(self):  # 13.6-cards-r1-04
+        behind = {"state": "BLOCKED", "app": "installed", "behind": 1}
+        for o, route in (({"checks": RED}, "ship"), ({"checks": RUNNING}, "wait"), ({"after_review": "app/fix.go"}, "review"),
+                         ({"base": "main", "checks": RED}, "alex"), ({"gh_view_rc": 1}, "alex"),
+                         ({"merge_rc": 1, "readback_head": "e" * 40}, "review"),
+                         (dict(behind, wait=[RED]), "ship"), (dict(behind, wait=[RUNNING]), "wait")):
             with self.subTest(route=route, o=o):
-                rc, out, calls, packets, _ = self.run_case("merge", dict(o, handoff=True))
-                self.assertEqual(rc, 1, out)
+                rc, out, _, packets, events = self.run_case("merge", o)
+                self.assertEqual((rc, packets, events), (1, [], []), out)
                 self.assertRegex(out, rf"(?m)^next: {route} — ")
-                self.assertIn("NOT MERGED", out)
-                self.assertEqual(len(packets), packets_want, out)
-                self.assertEqual([c for c in calls if c[:2] == ("pr", "merge")], [])
-
-    def test_handoff_routes_a_failure_after_the_branch_update(self):
-        base = {"state": "BLOCKED", "app": "installed", "behind": 1, "handoff": True}
-        for wait, route in ((RED, "ship"), (RUNNING, "wait")):
-            with self.subTest(route):
-                _, out, _, packets, _ = self.run_case("merge", dict(base, wait=[wait]))
-                self.assertRegex(out, rf"(?m)^next: {route} — ")
-                self.assertEqual(packets, [])
 
     def test_check_never_merges_or_writes(self):
         for name, o, want_rc, _ in CASES:
@@ -824,78 +797,6 @@ class DriverMergeTest(unittest.TestCase):
                 self.assertEqual([c for c in calls if c[:2] == ("pr", "merge") or c[0] == "AS"
                                   or "-X" in c], [], "check approves, updates and merges nothing")
                 self.assertEqual((packets, events), ([], []))
-
-    def test_refusal_then_merged_elsewhere_is_a_second_packet(self):  # 10.3-r3-03
-        # a re-run after a two-way refusal on head H finds the PR merged past H: the old card
-        # must not be re-sent in place of "Merged past the checked head"
-        built = self.build({})
-        with mock.patch.object(self, "build", lambda o: built):
-            rc1, out1, _, p1, _ = self.run_case("merge", {"checks": []})
-            rc2, out2, _, p2, _ = self.run_case("merge", {"merge_rc": 1, "readback_head": "e" * 40})
-        self.assertEqual((rc1, rc2), (1, 1), out2)
-        self.assertIn("MERGED-ELSEWHERE", out2)
-        self.assertEqual(len(p1), 1)
-        self.assertEqual(len(p2), 2, out2)
-        new = [p for p in p2 if p["id"] != p1[0]["id"]][0]
-        self.assertIn("merge past the checked head", new["title"])
-        self.assertIn("was merged at", new["context"])  # 10.3-r5-01: not "did not merge"
-        self.assertIn("f" * 12, new["id"])  # keyed on the merge commit that landed
-
-    def test_refusal_id_tracks_the_case(self):  # 10.3-r3-03 siblings: what differs must reach the id
-        repo = self.build({})[0]
-        label = "Some-Long-Organisation/a-rather-long-repository-name#1234"
-        cases = [([("checks", "pending")], "a" * 40), ([("checks", "x")], "a" * 40),
-                 ([("mergeable", "UNSTABLE")], "a" * 40), ([("checks", "pending")], "b" * 40)]
-        with contextlib.redirect_stdout(io.StringIO()):
-            ids = [dm.emit_packet(repo, "10.3", label, failed, [], None, head) for failed, head in cases]
-        self.assertTrue(all(ids), ids)
-        self.assertEqual(ids[0], ids[1], "same failed conditions, same head: idempotent")
-        self.assertEqual(len({ids[0], ids[2], ids[3]}), 3, ids)  # another condition / head: a new card
-        # 10.3-r4-06: the new card for the same head supersedes the open one; another head's stays open
-        outbox = os.path.join(repo, ".decision-queue", "outbox")
-        status = lambda pid: readj(os.path.join(outbox, f"{pid}.state.json"))["status"]
-        self.assertEqual([status(i) for i in (ids[0], ids[2], ids[3])], ["stale", "open", "open"])
-        stale_ev = [readj(os.path.join(outbox, f)) for f in os.listdir(outbox) if f.startswith("evt-")]
-        self.assertIn(f"superseded by {ids[2]}", [e["body"] for e in stale_ev if e.get("packet_id") == ids[0]])
-        with contextlib.redirect_stdout(io.StringIO()):  # another PR on the same head is not superseded
-            other = dm.emit_packet(repo, "10.3", label + "5", [("checks", "y")], [], None, "b" * 40)
-        self.assertEqual((status(ids[3]), status(other)), ("open", "open"))
-        with contextlib.redirect_stdout(io.StringIO()):  # the first case comes back: a fresh open card
-            back = dm.emit_packet(repo, "10.3", label, [("checks", "pending")], [], None, "a" * 40)
-        self.assertNotIn(back, ids)
-        self.assertEqual((status(back), status(ids[2])), ("open", "stale"))
-
-    def test_card_fields_stay_within_caps(self):  # 10.3-r5-02/03
-        repo = self.build({})[0]
-        label = "Some-Very-Long-Organisation-Name/an-exceptionally-long-repository-name-for-caps#123456"
-        failed = [(f"cond{i}", "x" * 1500) for i in range(4)]
-        hits = [{"path": "db/migration/001_floor.sql", "pattern": "migration/", "change": "M"}]
-        with contextlib.redirect_stdout(io.StringIO()):
-            pid = dm.emit_packet(repo, "10.3", label, failed, hits, None, "c" * 40)
-        self.assertTrue(pid, "a capped card must still be written, not refused by packet.py")
-        outbox = os.path.join(repo, ".decision-queue", "outbox")
-        card = readj(os.path.join(outbox, f"{pid}.json"))
-        self.assertLessEqual(len(card["title"]), 100)
-        self.assertLessEqual(len(card["context"]), 400)
-        self.assertLessEqual(len(card["evidence"]), 4000)
-        self.assertIn("db/migration/001_floor.sql", card["evidence"])  # floor paths survive the cut
-        self.assertTrue(card["evidence"].endswith("(truncated)"))
-        self.assertFalse([f for f in os.listdir(outbox) if f.endswith(".sent")],
-                         "a test must never POST: _helpers scrubs DECISION_QUEUE_URL and HERDR_*")
-        # the question leads, the label goes last and takes the cut (10.3-r7-03)
-        self.assertTrue(card["title"].startswith("Merge by hand? It touches a floor path: Some-Very"), card["title"])
-        self.assertTrue(card["title"].endswith("…"), card["title"])
-
-    def test_context_cap_cuts_a_long_caller_context(self):  # 10.3-r7-01
-        # the merged-elsewhere path passes its own context with a free-text `why`: nothing else bounds it
-        repo = self.build({})[0]
-        with contextlib.redirect_stdout(io.StringIO()):
-            pid = dm.emit_packet(repo, "10.3", "o/r#1", [("merged-elsewhere", "x")], [], None, "c" * 40,
-                                 kind="merge-elsewhere", context="o/r#1 was merged elsewhere: " + "y" * 1000)
-        self.assertTrue(pid, "a long context is cut, not refused by packet.py")
-        card = readj(os.path.join(repo, ".decision-queue", "outbox", f"{pid}.json"))
-        self.assertEqual(len(card["context"]), 400)
-        self.assertTrue(card["context"].startswith("o/r#1 was merged elsewhere: ") and card["context"].endswith("…"))
 
     def test_transport_errors_are_ridden_out(self):  # 11.2-fix2 item 3
         """A lost read is repeated. A lost mutation is read back first, and repeated only if it did
@@ -977,7 +878,7 @@ class DriverMergeTest(unittest.TestCase):
 
     def test_a_lasting_outage_still_refuses(self):
         rc, out, calls, packets, events = self.run_case("merge", {"flaky": {"merge": ["lost"]}})
-        self.assertEqual((rc, events, len(packets)), (1, [], 1), out)
+        self.assertEqual((rc, events, len(packets)), (1, [], 0), out)
         self.assertIn("NOT MERGED", out)
         self.assertIn("connection reset", out)
 

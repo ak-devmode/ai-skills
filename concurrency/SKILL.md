@@ -1,6 +1,6 @@
 ---
 name: concurrency
-version: 0.14.2
+version: 0.15.0
 description: |
   ONE responsibility: map what can run in parallel and what cannot, against a
   clear set of rules — re-derived from repo ground truth on every run, never
@@ -248,12 +248,11 @@ Per partition, in this order (syntax authority: `herdr --skill`):
    run `~/Projects/ai-skills/scripts/herdr-pane.sh helper` (prints the
    id of the next free pane in the lanes grid) — never `herdr pane split`, a new tab or a new
    workspace, and never close a pane."
-   Every brief also carries the decision-packet rule (§7.2.1) with the lane's range
-   filled in: "At a one-way door or a decision this brief does not settle, run
-   `~/Projects/ai-skills/scripts/packet.py new --door one-way … --range <base>..HEAD`,
+   Every brief also carries the decision-packet rule (§7.2.1): "At a choice that neither
+   this brief nor the scope answers (`/plan` §6.9 says what counts; a changed screen, table or
+   contract does not), run `~/Projects/ai-skills/scripts/packet.py new --door one-way …`,
    then print `PARKED <id>` and stop — no commits outside `plans/` until the reply
-   arrives. A two-way call: `--door two-way`, print the card, continue." `<base>` is the
-   ref the worktree was created from (step 1's `--base`).
+   arrives. If it is cheap to undo: `--door two-way`, print the card, continue."
    Every brief also carries the output rule (`herdr` §6.2): "Keep tool output small —
    every token you read is re-read on every later turn. Run tests and lint with
    quiet or failures-only flags and pipe through `| tail -40`; grep logs instead of
@@ -318,7 +317,7 @@ panes. Workers never `SendMessage` the supervisor.
 > counter productive." The pane read was the primary channel all along.
 
 - **Markers** (one line each, printed verbatim): `GATE-PASSED <task> — <evidence>`
-  · `GATE-BLOCKED <task> — <what Alex must do>` (emits a packet, then parks — §7.2.1)
+  · `GATE-BLOCKED <task> — <what Alex must do>` (a packet only for a choice `/plan` §6.9 names — §7.2.1)
   · `PACKET <id>` (printed by `packet.py new`, with its card) · `PARKED <id>` (stopped
   on a one-way packet) · `FIX-DONE <task>
   <ids> <shas>` · `REVIEW-DONE <task> — <verdict>, <N findings>, <report path>` ·
@@ -349,15 +348,12 @@ panes. Workers never `SendMessage` the supervisor.
 
 **7.2.1 Decision packets — lanes park, the driver posts and relays (scope 10)**
 A lane's question to Alex is a packet, not prose in a pane. `scripts/README.md` has
-`packet.py`'s and `door.py`'s contracts; this is the wiring.
-- **One-way door** (door.py says so, or the brief does not settle it): the lane runs
+`packet.py`'s contract, `/plan` §6.9 says when a card is raised; this is the wiring.
+- **One-way**: the lane runs
   `packet.py new --door one-way --type generic --title "<the question>" --unit <task>
-  --context … --option "label::why" … --recommended N --evidence … --blocks …
-  --range <base>..HEAD` (a data-model packet adds `--type data-model --payload-file <F>`; F is JSON
+  --context … --option "label::why" … --recommended N --evidence … --blocks …` (a data-model packet adds `--type data-model --payload-file <F>`; F is JSON
   `{"tables":[{"name","change","columns":[{"name","before","after","changed"}]}]}`,
-  see `scripts/tests/fixtures/packets/valid/data-model-one-way.json`). **Always pass
-  `--range`**: it is what makes door.py promote a mislabelled two-way claim (a migration
-  under `--door two-way` goes out one-way). The lane prints `PARKED <id>` and stops that
+  see `scripts/tests/fixtures/packets/valid/data-model-one-way.json`). The lane prints `PARKED <id>` and stops that
   line of work. **While parked it makes no commits outside `plans/`** — `check-reply`
   refuses a reply to a one-way packet once code has moved past the packet's sha, and the
   only way out is `packet.py stale <id>` and a fresh packet.
@@ -365,13 +361,12 @@ A lane's question to Alex is a packet, not prose in a pane. `scripts/README.md` 
   rules): one decision per packet — two questions are two packets; the title is the
   question; `--context` is the situation in plain words; each option's why says what
   changes for Alex. Task ids, doc section numbers, finding ids, file:line and SHAs go in
-  `--evidence` only. Calls already made go out as a separate `--door info` packet.
-- **`GATE-BLOCKED`** is a one-way packet: emit as above, print `GATE-BLOCKED <task> —
-  <what> (PACKET <id>)`, then `PARKED <id>`.
-- **Two-way call**: `packet.py new --door two-way … --range <base>..HEAD`, leave the card
+  `--evidence` only. Calls already made go in the hand-back.
+- **`GATE-BLOCKED`**: with or without a packet as `/plan` §6.9 step 2 says. Without one the driver acts
+  on the line itself, and tells Alex in the terminal when it is a step only he can do.
+- **Two-way call**: `packet.py new --door two-way …`, leave the card
   it prints in the pane, keep working. After each later commit, `packet.py touch <id>`
-  refreshes the card's reversal cost (commits stacked since). If door.py promotes it,
-  the card says one-way: park.
+  refreshes the card's reversal cost (commits stacked since).
 - **Only the driver POSTs.** Every lane writes to its own worktree's
   `.decision-queue/outbox/`; codex and review panes have no queue env or network, so one
   path serves all. On each wake: `packet.py flush --driver --outbox <lane worktree>/.decision-queue/outbox`
@@ -482,7 +477,8 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
 
 ## 8. Collection & teardown
 
-- **Promotion after the merges is `/promote <scope> --to staging`** (scope 11): it picks exactly the scope's PRs per repo in tier order, waits for CI, merges
+- **Promotion after the merges: ask Alex** "Should I run /promote to staging?" and wait for his yes
+  (`/promote` §1). `/promote <scope> --to staging` (scope 11) picks exactly the scope's PRs per repo in tier order, waits for CI, merges
   with the review App, proves each deploy on the serving colour (chatwoot excepted: its adapter
   promotes the whole tip and prod deploys on cron, D27) and heals the ladder, then prints
   `DONE` or one `STOP` line to diagnose. The main leg is Alex's to type. A footprint that follows
@@ -496,7 +492,8 @@ zero-cost-basis silent defeat that build/test/disjointness passes all missed).
   to touch a local branch of that name that is checked out or has diverged. Its review
   pane (§7.3) runs on the box, in the lane's worktree, before the fetch.
 - Landing is MANUAL and Alex's: hand him per-branch merge commands, bare.
-- **When Alex delegates merge-on-green to trunk** (e.g. "merge on green to dev"), green CI
+- **When Alex delegates merge-on-green to a trunk that is not production** (e.g. "merge on green to
+  dev"; a merge that deploys to production is his own, `/plan` §6.9), green CI
   covers only what CI tests. Before each merge: every §7.3 red-then-green proof has been
   checked, every re-review is done, and every hand-back "unverified" item is closed. After
   each merge: **smoke-test dev.** Wait for the deploy (the service's image `sha-` tag changes),

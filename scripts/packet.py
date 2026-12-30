@@ -48,7 +48,7 @@ Failure stances (each is fail-closed unless it says otherwise):
   * check-reply on a ONE-WAY packet also compares the lane repo's HEAD with the packet's
     head_sha (the lane is parked): HEAD may advance only by commits touching the plans folder alone
     (bookkeeping); a code path, a non-ancestor HEAD or unreadable git refuses. Two-way packets skip this: work continues past them by design (see `touch`)
-  * --range classification failure -> door.py returns one-way (promote-only)
+  * --range is accepted and decides nothing: the door is the one the caller names
 
   packet.py new --door D --type T --title QUESTION --unit U --context S
                 [--option "LABEL::WHY" ...] [--recommended N] [--evidence S | --evidence-file F]
@@ -666,12 +666,6 @@ def cmd_new(args):
     except (RuntimeError, OSError, subprocess.SubprocessError) as e:
         print(f"packet.py: cannot read repo state ({e}); run inside a git worktree", file=sys.stderr)
         return 1
-    door, door_note = args.door, ""
-    if args.range:
-        res = _load("door").classify(toplevel(), args.range, args.door)
-        if res["door"] != args.door:
-            door_note = f"door promoted to {res['door']} by door.py: {res['reason']}"
-        door = res["door"]
     pid = args.id or new_id("pk")
     m, w, a = lane_identity()
     if a == "session-none":
@@ -725,14 +719,14 @@ def cmd_new(args):
     prefill = f"Option {rec['id']}: {REC_TEXT.sub('', rec['label'])}." if rec else "ack"
     doc = {"schema_version": args.schema_version, "id": pid, "created_at": now(), "machine": m, "workspace": w,
            "agent": a, "repo": repo, "branch": branch, "head_sha": head, "unit": args.unit,
-           "door": door, "type": args.type, "title": args.title, "options": options,
+           "door": args.door, "type": args.type, "title": args.title, "options": options,
            "blocks": args.blocks, "continues_on": args.continues_on, "payload": payload,
            "reply": f"{lane_tag(m, w, a, pid)} {prefill}"}
     if v2:
         doc["context"] = args.context
         if evidence:
             doc["evidence"] = evidence
-    if door == "two-way":
+    if args.door == "two-way":
         doc["reversal_cost"] = {"commits_stacked": 0, "as_of": now()}
     errs = schema_check.validate(doc)
     if args.type == "ui":
@@ -746,7 +740,7 @@ def cmd_new(args):
     write_json(d / f"{pid}.json", doc)
     write_json(d / f"{pid}.state.json", {"status": "open"})
     note = try_send(args, d, pid=pid)
-    show(doc, " | ".join(x for x in (door_note, note) if x))
+    show(doc, note)
     return 0
 
 
@@ -991,7 +985,7 @@ def main(argv):
     n.add_argument("--payload-file")
     n.add_argument("--blocks", default="")
     n.add_argument("--continues-on", default="")
-    n.add_argument("--range")
+    n.add_argument("--range", help="accepted, decides nothing")
     n.add_argument("--id")
     for name in ("close", "touch"):
         sub.add_parser(name, parents=[common]).add_argument("id")

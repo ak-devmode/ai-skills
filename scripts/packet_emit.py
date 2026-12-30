@@ -6,8 +6,8 @@ DECISION_QUEUE_URL unset the outbox write is all that happens). Harness errors n
 caller: every failure (no packet.py output, nonzero exit, timeout, no git repo) returns None
 after a stderr warning, and the caller keeps its inline numbered question — the fail-open
 direction is deliberate, because the packet is an add-on to a question the user can still be
-asked inline. On success it prints `PACKET <id>` (packet.py's own first stdout line) and
-returns the id.
+asked inline. On success it prints all packet.py printed — `PACKET <id>`, then the card with the
+`reply:` tag an answer needs (13.6-cards-r2-04) — and returns the id.
 """
 import os
 import re
@@ -23,7 +23,7 @@ def stable_id(*parts):
     return ("pk-" + "-".join(re.sub(r"[^A-Za-z0-9_-]", "-", str(x)) for x in parts))[:64]
 
 
-def emit(repo, unit, title, options, body, door="one-way", range_=None, blocks="", pid=None, timeout=30):
+def emit(repo, unit, title, options, body, door="one-way", blocks="", pid=None, timeout=30):
     """Write a `generic` packet into `repo`'s outbox. `options` is [label, ...]; the first is the
     recommendation. Returns the packet id, or None (warned on stderr) on any failure."""
     # v1 on purpose: these titles, options and bodies are machine-built and longer than v2's caps;
@@ -34,8 +34,6 @@ def emit(repo, unit, title, options, body, door="one-way", range_=None, blocks="
         cmd += ["--option", label]
     if pid:
         cmd += ["--id", pid]
-    if range_:
-        cmd += ["--range", range_]
     if blocks:
         cmd += ["--blocks", blocks]
     try:
@@ -48,5 +46,5 @@ def emit(repo, unit, title, options, body, door="one-way", range_=None, blocks="
         why = next((x.strip() for x in reversed(p.stderr.splitlines()) if x.strip()), f"exit {p.returncode}")
         print(f"packet_emit: warning: packet not written ({why[:200]}); ask the question inline", file=sys.stderr)
         return None
-    print(first)
+    print(p.stdout.rstrip("\n"))
     return first.split(None, 1)[1].split()[0]

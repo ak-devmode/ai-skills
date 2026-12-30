@@ -328,20 +328,29 @@ panes. Workers never `SendMessage` the supervisor.
 **7.2.1 Cards from lanes**
 A lane's question to Alex is a card, not prose in a pane. `/plan` §6.9 says when, and how to raise, read
 and close one; this is what lanes add.
+- **The driver takes the scope over first** (`/plan` §5.8.2), also when `/concurrency` was started directly or the driver
+  moved. Tasks without a scope: the card's scope is `<plans repo>/0`, the answer comes to the lane that asked, and that
+  lane reads and decides it itself.
 - **The lane raises it itself**, for the scope, and prints `PARKED <id>` when it cannot go on. A lane on the
-  other machine does the same there: that machine has its own outbox and sends its own cards.
+  other machine does the same there: that machine has its own outbox and sends its own cards. A headless seat ends there.
 - **On `PARKED`** the driver sets the phase's index row to `⏸ Waiting (<date>) — card <id>`, so `next-work.py` sees it,
-  and gives other work to other lanes (`/plan` §6.10). It puts the row back when it passes the answer on.
-- **The answer comes to the driver**, also for a lane's card. Pass it on as a file, so no shell reads his words:
-  1. `card.py read <id> > ~/.cache/lane-briefs/<run>/answer-<id>.md`, then read that file. It may say `ALREADY READ`:
-     do what it says first.
-  2. A lane on the other machine: `ssh <host> 'cat > ~/.cache/lane-briefs/<run>/answer-<id>.md' < <that file>`.
-  3. `herdr-ui.py send <lane> "Alex answered card <id>: read ~/.cache/lane-briefs/<run>/answer-<id>.md, act on it, then
-     run the card.py decide line in it"` (`--machine <host>` for the other machine).
+  and gives other work to other lanes (`/plan` §6.10). The row goes back at step 4 below, if no other card holds the phase.
+- **The answer comes to the driver**, also for a lane's card, and only the driver can decide it. His words go to the
+  lane as a file nobody else can read, so no shell runs them:
+  1. `(umask 077; card.py read <id> > ~/.cache/lane-briefs/<run>/answer-<id>.md)`, then read that file. Do first what it says
+     under `ALREADY READ`. It names the terminal that asked, and the commit.
+  2. A lane on the other machine: `lane-brief.py put --machine <host> --dir '~/.cache/lane-briefs/<run>' <that file>`. Go on
+     only after its `ok`.
+  3. `herdr-ui.py read <that terminal>` must show an agent that stopped at `PARKED <id>`. Then `herdr-ui.py send <it>
+     "Alex answered card <id>: read ~/.cache/lane-briefs/<run>/answer-<id>.md, act on it, report with your markers"`
+     (both take `--machine <host>`). No such agent (headless, or closed): a fresh lane in the same worktree, with that
+     path in its brief.
+  4. Once you have checked what the lane reports: `card.py decide <id> "<what was decided>"`, the row, and delete the
+     file, on both machines.
 - **`GATE-BLOCKED` without a card**: the driver acts on the line itself, and tells Alex in the terminal when it is a
   step only he can do.
 - **No queue on the lane's machine** (`raise` exits 4): the lane asks in its own pane and prints `PARKED <task>`; the
-  driver asks Alex in the terminal and sends his answer the same way, as a file.
+  driver asks Alex in the terminal, writes his answer to such a file and goes on from step 2, with no card to decide.
 
 **7.3 Per-partition review gate — a fresh, VISIBLE pane, before close**
 Every partition's work runs through `/review` BEFORE it is accepted or landed —
@@ -526,7 +535,7 @@ mechanics as §6 with these deltas:
   `herdr pane wait-output <agent-pane> --regex "PARTITION-DONE|PARKED "
   --timeout 43200000 && herdr notification show "overnight done or parked: <task>"
   --sound done &` — a parked lane is not `blocked` in herdr's sense, so the second
-  alarm misses it. Its card is with Alex already; the answer waits for the driver.
+  alarm misses it. Its card is with Alex, or still in the outbox (`card.py list`); the answer waits for the driver.
   `herdr agent wait <agent-pane> --until blocked && herdr notification show
   "overnight blocked: <task>" --sound request &`
 - Notifications need `[ui.toast] delivery` ≠ "off" (set 2026-08-23). Toasts

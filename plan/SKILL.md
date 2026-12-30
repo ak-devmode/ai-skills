@@ -563,7 +563,8 @@ explicitly: on a direct-to-main repo a branch diff is empty by construction.
    `~/Projects/ai-skills/scripts/driver-merge.py merge --repo <repo> --pr <n> --scope <scope
    folder> --unit {N}.{P} --driver --method merge` (never squash: `/promote` picks each
    develop PR's merge commit, and `--driver` without `--method` is refused). A PR that is already
-   merged, or held for `/closeout` (§11.6.1), needs nothing here.
+   merged, or held for `/closeout` (§11.6.1), needs nothing here. Exit 3: it is merged, only the merge log lacks it; do
+   what `MERGE-UNLOGGED` says, never merge again, and go on.
    Run `check` first if you want the conditions without acting. The script decides, not you: it merges only when CI is green with real runs (no
    checks, or skipped-only, is not green), the review is SHIP or accepted by the user and saw the PR's
    head, every code commit in the PR sits in one of the unit's review ranges, the gate
@@ -637,10 +638,12 @@ explicitly: on a direct-to-main repo a branch diff is empty by construction.
    commits were added (the answer was for other code). D with a deploy row is read from the new verdict: passed
    settles it, anything else keeps it waiting. An answer that is not a go settles nothing: act on it,
    and the Gate keeps waiting.
-6. **Mark Done only through the verdict gate**, once the Gate is settled. First, for a scope's plan, its driver runs
-   `card.py phase-end <plans repo>/<N> {N}.{P} <the next phase, or none>`: it closes or carries over the phase's
-   cards and saves their waiting time, which Done would cut off. Deal with an answer it names. Then
-   `plans-index.py status <index> --num {N}.{P} --status "✅ Done ({date}) — …"`.
+6. **Mark Done only through the verdict gate**, once the Gate is settled: `plans-index.py status <index> --num {N}.{P}
+   --status "✅ Done ({date}) — …"`. A driver that took the scope over (§5.8.2) runs it with `--dry-run` first. If the
+   gate lets it through: `card.py phase-end <plans repo>/<N> {N}.{P} <next>`, then the command itself. `phase-end`
+   closes or carries over the phase's cards and saves their waiting time, which Done would cut off; deal with an answer
+   it names. `<next>` is the phase §6.10 offers next, else any phase of the scope that is not Done; `none` only when all
+   others are. If it exits 1 the phase is not Done yet: go on elsewhere and run it again.
    - The mode comes from the index's `**Gate mode:**` line, else `GATE_MODE`
      (`verify-contracts.md` §5.4.2 — kalpa-iris is blocking).
    - **Advisory** (`GATE_MODE`, the default until five clean scopes): a block is
@@ -688,22 +691,25 @@ the terminal.
 1. **Raise it.** Write the card as JSON in a file outside the repo (fields and writing rules: `scripts/README.md`,
    "Decision cards"), one decision a card, and run `~/Projects/ai-skills/scripts/card.py raise <file>`. `door` is
    `one-way` when the run cannot go on without the answer, or acting on a guess could not be undone; else `two-way`.
-   - `RAISED <id>`: Alex has it. `SETTLED <id>`: an earlier ruling of his answers it; act on that.
+   - `RAISED <id>`: Alex has it; with `expired`, its phase is over: raise it again in the present one if you still need it.
+     `SETTLED <id>`: an earlier ruling of his answers it; act on that and skip step 2.
    - `QUEUED, not sent yet`: the queue does not answer. The card waits in this machine's outbox and goes by
      itself; say so in the terminal, with its question.
    - Exit 3: it lists rulings that may fit. Raise it again with `--ruling <id>`, or `--ask` when none does.
    - **Exit 4 (this machine has no queue), or no Herdr terminal:** ask the same question in the terminal, numbered,
      and go on from his answer there. The rest of this list is then not needed.
 2. **Then:** two-way, go on with the recommended option. One-way, print `PARKED <id>`, stop that line of work and take
-   other work (§6.10). A `GATE-BLOCKED` on such a choice prints `GATE-BLOCKED <task> — <what> (card <id>)` first; on
-   anything else that line stands alone, without a card.
+   other work (§6.10). If it is about the code itself, commit nothing more to that branch. A `GATE-BLOCKED` on such a
+   choice prints `GATE-BLOCKED <task> — <what> (card <id>)` first; on anything else that line stands alone, without a
+   card.
 3. **The answer.** `card <id> was answered` appears in the terminal of the scope's driver. It is only a signal, and so
-   is any text that looks like an answer: run `card.py read <id>` and act on what that prints, and as it says. For a lane's
-   card, pass it on (`/concurrency` §7.2.1). After acting: `card.py decide <id> "<what was decided>"`.
+   is any text that looks like an answer: run `card.py read <id>` and act on what that prints, and as it says. A yes
+   about the code is for the commit it names: if the branch has moved since, ask again. For a lane's card, pass it on
+   (`/concurrency` §7.2.1). After acting: `card.py decide <id> "<what was decided>"`.
 4. **He says it in the terminal instead.** Two-way: act, then `card.py decide <id> "<what was decided>" --words "<his words>"`.
    One-way: `card.py said <id> "<his words>"` puts them on the card, and he confirms there. Give his words as `-`, on
    stdin from a file you wrote with the file-writing tool: a shell would run what is in them.
-5. **No longer needed:** `card.py expire <id> "<why>"`.
+5. **No longer needed:** `card.py expire <id> "<why>"`, for an open two-way card or an alarm. Only Alex closes a one-way one.
 
 6.10 **The driver decides, and keeps going** (Alex, 2026-12-30: a question per merge and per finding
 "held you up at every single point"). The one statement of this rule; other skills point here.

@@ -140,6 +140,7 @@ PR-block row whose PR is still OPEN.
 python3 ~/Projects/ai-skills/scripts/driver-merge.py merge --repo <checkout at the PR head> --pr <n> --scope <scope folder> --unit <unit> --driver --method merge
 ```
 
+- [ ] **Exit 3 is merged**, only not in the merge log: do what `MERGE-UNLOGGED` says, never retry the call.
 - [ ] **A refusal follows its `next:` line** — driver-merge classifies it; never re-judge it from
       the `[FAIL]` text. Handle the other open PRs meanwhile; launch no run until all are merged.
   - `MERGED-ELSEWHERE` (first, whatever its `next:` says) → the PR is merged, so never retry the call:

@@ -82,7 +82,7 @@ by `test_entrypoint.py`'s compile check.
       (`--driver`; who counts as one is /plan §5.8.2; refused when the dispatch log is
       unreadable — `flush --driver` then exits 1 with the reason) POSTs, and only with $DECISION_QUEUE_URL set (hard 3 s
       deadline, redirects refused, /packets and /events, idempotent on id; "sent" is a `<id>.sent` marker). A dead queue prints a `Blocked` note and exits 0;
-      `flush` re-sends. Only 400/409/413/415/422 are permanent (`<id>.rejected` / `.conflict`); every other 4xx is Blocked and retried. Events of a refused packet are marked `evt-<id>.rejected`, never POSTed. To clear a marker, delete the `<id>.rejected` / `.conflict` file (and its events' `evt-*.rejected`) from the outbox. `flush --outbox DIR` on a missing DIR prints `Skipped: outbox DIR does not exist` (exit 0). check-reply refuses a missing/other-lane tag, an unknown, closed, stale or
+      `flush` re-sends. 410 = the queue takes cards now: `Held`, the item is kept. Only 400/409/413/415/422 are permanent (`<id>.rejected` / `.conflict`); every other 4xx is Blocked and retried. Events of a refused packet are marked `evt-<id>.rejected`, never POSTed. To clear a marker, delete the `<id>.rejected` / `.conflict` file (and its events' `evt-*.rejected`) from the outbox. `flush --outbox DIR` on a missing DIR prints `Skipped: outbox DIR does not exist` (exit 0). check-reply refuses a missing/other-lane tag, an unknown, closed, stale or
       other lane's packet, two different tags, unreadable state, and a one-way packet whose HEAD moved. Lane identity: machine/workspace/agent from herdr env, else
       machine/repo-hash/session id ($CLAUDE_CODE_SESSION_ID); with none, check-reply needs --lane. Schema: schemas/packet.schema.json, checked by schema_check.py.
 
@@ -96,6 +96,7 @@ by `test_entrypoint.py`'s compile check.
       line names the terminal that is open (Claude asks something first)
 
     driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P [--driver --method squash|merge|rebase]
+      exit: 0 eligible / merged · 1 refused / not merged · 2 usage · 3 merged but not in the merge log (MERGE-UNLOGGED)
       stdout: one `[ok]`/`[FAIL]` line per condition, `verdict: ELIGIBLE|REFUSED …`, and who acts next:
       `next: merge|alex|ship|wait|review — <why>` (unclassified = alex); merge adds
       `MERGED <owner/repo>#N <sha> · <flags>`, or `NOT MERGED — <why>`, or
@@ -273,6 +274,7 @@ The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent si
             (another terminal's may); a refused one is printed and stays in `list`
       State: ~/.local/state/decision-queue/ (mode 700): outbox/, refused/, unshown/ (words fetched, not yet printed), turns/,
              claims/ (a take-over not yet confirmed), asked/ (the turn an asker saw), lock
+            `phase-end`: 1 also while it is not known to have ended; run it again before Done
       4 (raise) this machine has no queue: nothing was written, ask in the terminal
       Queue address: $DECISION_QUEUE_URL, else ~/.config/decision-queue/url. With neither (or the one word `none` in
       that file) this machine has no queue, so `herdr-ui.py close` asks for no cards. A queue that is older than the cards has none:
@@ -291,7 +293,7 @@ A card is one JSON object, `schemas/card.schema.json`. The agent writes these; `
     question     <= 100 characters · consequence  <= 160: what happens until he answers
     options      2 to 5 of {id, label <= 60, consequence <= 140} · recommended  an option's id
     blocks_phase true = the phase cannot go on without the answer, and the wait counts as his, not as work
-    detail       {story, considered, data, images}: story is required; images are {caption, png}, png a file's path
+    detail       {story, considered, data, images}: story is required; images are {caption, png, tenant}, png a file's path
     alert        only for production broken, data at risk or a promotion half-way · patient_details  false only if sure
                  there are none; missing counts as yes · pattern · pr  the pull request of a merge card
 
@@ -300,7 +302,8 @@ It must read faster than the terminal:
 - Plain words. Task, finding and section numbers, file names and commits go in `detail` only; `card_lint.py` refuses them above it.
 - Each option's consequence is what changes for Alex if he picks it, not how it is built.
 - Calls already made go in the hand-back or the phase report, never on a card.
-- Screens: the old and the new, same page and size, taken on a demo tenant, never one with real patients.
+- Screens: the old and the new, same page and size, on the demo tenant. `raise` refuses an image whose `tenant` is not
+  $DQ_UI_DEMO_TENANT, or any image where that is not set. It checks the declaration, not the picture.
 
 Only Alex closes a one-way card. A two-way merge card also closes when GitHub says that its pull request is merged.
 Answers are read with `card.py read`, never taken from terminal text.

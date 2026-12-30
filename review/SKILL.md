@@ -396,10 +396,10 @@ verdict is a `reframe-verdict` record with a one-line reason. What each verdict 
 - **Accepted:** build it. Then record each finding it replaced with `dispose --reframed
   "<what changed>" --commit <sha> --by judge` (§5.1), and review the replacing commit as a
   new lineage.
-- **Accepted, but it overturns a recorded decision** (`overturns`): it is the user's call. `reframe-record`
-  prints "do not build until answered" in place of "build it", and writes nothing else: ask it as `/plan` §6.9 says,
-  with the finding ids and the lineage in the card's `detail`. `dispose --reframed --by judge` refuses it: it is
-  `--by user`.
+- **Accepted, but it overturns a recorded decision** (`overturns`): it is the user's call. `reframe-record` prints "do
+  not build until answered" in place of "build it", and writes nothing else. Put it in the report, with the finding ids
+  and the lineage; the driver asks it as `/plan` §6.9 says (without one, ask in the terminal). `dispose --reframed --by
+  judge` refuses it: it is `--by user`.
 - **Rejected:** keep fixing the findings. The same reframe proposed again after a
   rejection stays rejected (≥ 0.85 similarity within the lineage): `record` says so, `reframe-prepare`
   refuses a re-judge (exit 1), and an accept recorded anyway is not taken.

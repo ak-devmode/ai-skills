@@ -9,6 +9,7 @@ Test names carry the finish-table selectors: output_format, prod_gate, pr_block,
 """
 import contextlib
 import io
+import gc
 import json
 import time
 import os
@@ -1501,6 +1502,65 @@ class ProdGate(Fixture):
             fh.write(was)
         self.answer = "yes"
         self.assertEqual(self.ship("resume", rid), 0, self.out)
+
+    def test_a_resume_refuses_a_repo_that_goes_out_another_way(self):  # 13.3-ship-r2-01
+        """After the yes the repo gets a script of its own, or loses a level: the kept yes was not for that."""
+        def boom(eng, lv):
+            raise Stop("simulated")
+        with mock.patch.object(ship.Engine, "level", boom):
+            self.assertEqual(self.run_to("main", "s1"), 1)
+        rid = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+        real = ship.load_config
+
+        def scripted(path):
+            cfg = real(path)
+            cfg["repos"]["svc"]["script"] = "/bin/echo"
+            return cfg
+
+        def short(path):
+            cfg = real(path)
+            del cfg["repos"]["svc"]["levels"]["main"]
+            return cfg
+        for changed in (scripted, short):
+            with self.subTest(changed.__name__), mock.patch.object(ship, "load_config", changed), \
+                    mock.patch.object(ship.Engine, "run", side_effect=AssertionError("it went on")):
+                self.assertEqual(self.ship("resume", rid), 1)
+                self.assertIn("svc is promoted another way", self.out[-1])
+        self.assertEqual(self.ship("resume", rid), 0, self.out)
+        self.assertEqual(len(self.asked), 1)
+
+    def test_a_run_is_locked_before_its_id_can_be_seen(self):  # 13.3-ship-r2-11
+        inner = []
+
+        def out(line):
+            self.out.append(line)
+            if line.startswith("run ") and not inner:
+                inner.append(None)
+                inner[0] = self.ship("resume", line.split()[1])
+        self.answer = "no"
+        self.assertEqual(ship.main(["run", "--config", self.cfg, "--to", "main", "s1"], gh=self.gh, host=self.host, ask=lambda p: self.asked.append(p) or "no", out=out), 1)
+        self.assertEqual((inner, len(self.asked)), ([1], 1))
+        self.assertIn("another ship.py process is driving this run", self.stop())
+
+    def test_a_resume_says_what_was_decided_before_it_can_stop(self):  # 13.3-ship-r2-10
+        self.answer = "no"
+        self.assertEqual(self.run_to("main", "s1"), 1)
+        rid = next(ln.split()[1] for ln in self.out if ln.startswith("run "))
+        for name in ("validate", "scope_rows"):
+            told = []
+            gc.collect()                                              # the run before let go of its lock, as its process would
+            with self.subTest(name), mock.patch.object(ship.prod_yes, "settle", lambda eng: told.append(eng._held is not None)), \
+                    mock.patch.object(ship, name, side_effect=Stop("GitHub is away")):
+                self.assertEqual(self.ship("resume", rid), 1)
+                self.assertEqual(told, [True])
+
+    def test_a_path_that_starts_with_a_space(self):  # 13.3-ship-r2-03
+        """The first of the list, so nothing but the raw output has its space."""
+        self.feature("svc", 5, [(" a/migrations/1.sql", "", "select 1;\n")])
+        g = ship.sl.Git(ship.load_config(self.cfg)["repos"]["svc"]["path"])
+        g.run("fetch", "-q", "origin")
+        tip = g.run("log", "--all", "-1", "--no-merges", "--format=%H", "--", " a/migrations/1.sql")
+        self.assertEqual(ship.changed(g, f"{tip}^1", tip), [" a/migrations/1.sql"])
 
     def test_two_scopes_that_name_one_pr_name_it_once(self):  # 13.3-ship-r1-19
         self.scope("s2", [("svc", 1), ("svc", 2)])

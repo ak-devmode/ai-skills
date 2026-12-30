@@ -295,12 +295,12 @@ def prblock_set(text, repo, pr, level, value):
 
 
 class Git:
-    """git against one checkout. run() raises Stop on failure unless check=False."""
+    """git against one checkout. run() raises Stop on failure unless check=False. raw: the output as it is, for paths."""
 
     def __init__(self, path, push_timeout=120):
         self.path, self.push_timeout = path, push_timeout
 
-    def run(self, *args, check=True, timeout=300, inp=None):
+    def run(self, *args, check=True, timeout=300, inp=None, raw=False):
         try:
             p = subprocess.run(["git", "-C", self.path, *args], capture_output=True, text=True,
                                input=inp, timeout=timeout)
@@ -308,7 +308,7 @@ class Git:
             raise Stop(f"git {args[0]} in {self.path} hung over {timeout}s") from None
         if check and p.returncode:
             raise Stop(f"git {' '.join(args[:3])} failed in {self.path}: {clip(p.stderr or p.stdout, 300)}")
-        return p if not check else p.stdout.strip()
+        return p if not check else p.stdout if raw else p.stdout.strip()
 
     def ok(self, *args):
         return self.run(*args, check=False).returncode == 0

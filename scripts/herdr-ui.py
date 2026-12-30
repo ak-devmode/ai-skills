@@ -249,7 +249,13 @@ class Ui:
     trial = None        # selftest only: the log its throwaway lanes are recorded in. They run no agent, so no clone is checked
 
     def __init__(self, machine=None, run=None):
-        self.m, self.run = machine, run or sh
+        self.m, self.run, self.said = machine, run or sh, set()
+
+    def say(self, line):
+        """Once per command: close() asks everything twice."""
+        if line not in self.said:
+            self.said.add(line)
+            print(line, file=sys.stderr)
 
     def ssh(self, machine):
         """What ssh calls a machine the program knows by `machine`: its own name for one need not be that. None: this one, which is
@@ -335,7 +341,7 @@ class Ui:
         why += ask(lambda: on_check(there[0], "op_left", address=own, folders=[(rec or {}).get("worktree"), *here],
                                     rec=rec, handback=handback, finished=not force and bool(rec))) or []
         why += ask(lambda: load("close_check").open_cards(load("card"), [f"{self.host_of(there[0], host or self.m)}/{own}"],
-                                                             elsewhere=bool(there[0]) and not on_check(there[0], "no_queue"))) or []
+                                                             far=on_check(there[0], "op_queue") if there[0] else None, say=self.say)) or []
         return why
 
     def host_of(self, ssh, machine):
@@ -357,8 +363,9 @@ class Ui:
         if self.made_by(g, me):
             return []
         scope, check, other = (rec or {}).get("scope"), load("close_check"), self.other_driver(g)
-        # While the driver that made it is there, a number alone is not enough: `13` may be another repo's scope.
-        if any(scope == s if other else check.one_scope(scope, s) for s in self.scopes(me)):
+        # While the driver that made it is there, only the queue can have given the scope to this conversation, and a number alone is
+        # not enough: `13` may be another repo's. A registration is this terminal's own word and takes nothing from another.
+        if scope in self.taken() if other else any(check.one_scope(scope, s) for s in self.scopes(me)):
             return []
         if other:
             return [f"it is a lane of the driver in {other}, which does not drive this terminal's scope but its own"]
@@ -380,11 +387,17 @@ class Ui:
         return [g.get("cwd"), now]
 
     @staticmethod
-    def scopes(me):
-        """The scopes this terminal drives: its registration's, and what this conversation took over in the queue."""
-        rec, _ = load("packet").driver_registration(me)
+    def taken():
+        """The scopes this conversation took over in the queue."""
         card = load("card")
-        return [h["scope"] for h in card.held() if h["session"] and h["session"] == card.session()] + ([rec["scope"]] if rec and rec.get("scope") else [])
+        return [h["scope"] for h in card.held() if h["session"] and h["session"] == card.session()]
+
+    def scopes(self, me):
+        """The scopes this conversation drives: those it took over, and the one it registered for."""
+        packet = load("packet")
+        rec, _ = packet.driver_registration(me)
+        mine = rec and rec.get("scope") and rec.get("session") and rec["session"] == packet.session_id()
+        return self.taken() + ([rec["scope"]] if mine else [])
 
     def may_close(self, lane, handback=None, force=False):
         why = self.unfinished(lane, handback, force)
@@ -414,7 +427,7 @@ class Ui:
         g = self.get(me)
         ask(lambda: check.op_left(me, [*self.folders(g), os.getcwd()], finished=False))
         ask(lambda: self.lanes_left(scope, me))
-        ask(lambda: check.open_cards(load("card"), [f"{this_machine()}/{me}"], scope))
+        ask(lambda: check.open_cards(load("card"), [f"{this_machine()}/{me}"], scope, say=self.say))
         return why
 
     def lanes_left(self, scope, me):
@@ -680,6 +693,8 @@ class Tui(Ui):
                                 + (["--force"] if force else []) + (["--handback", handback] if handback else []), timeout=600)
         if rc:
             raise Stop(f"{lane} not closed: {(err or out).strip()[:2000]}")
+        if err.strip():
+            self.say(err.strip())
 
     def pids(self, pane):
         info = run_json(self.h + ["pane", "process-info", "--pane", pane], run=self.run).get("process_info") or {}
@@ -1184,7 +1199,15 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
         return [pid] if pid else []
 
     def end_self(self, lane, scope, pids):
+        """The terminal goes, and then its registration, if it had one: a driver whose terminal does not end is still one."""
+        rec, why = load("packet").driver_registration(lane)
+        if rec is None:
+            raise Stop(f"{lane} stays open: whether it is registered as a driver is not known: {why}")
         self.end(lane)
+        if rec:
+            rc, out, err = self.run([os.path.join(HERE, "dispatch-log.py"), "--scope", scope, "--task", "driver", "--status", "done", "--terminal", lane])
+            if rc:
+                raise Stop(f"{lane} is closed, but still registered as a driver: {(err or out).strip()[:200]}")
 
     def close(self, lane, force=False, handback=None):
         g = self.get(lane)

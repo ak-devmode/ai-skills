@@ -20,6 +20,20 @@ from test_herdr_ui import UI, World, git
 
 CC = load("close_check.py")
 KINDS = ("app", "tui")
+LOG = ".config/herdr/concurrency-log.jsonl"
+STATS = {"machines_seen": 1, "machines": [], "open": 0, "parked": 0, "time_to_answer_s": None, "time_parked_s": None}
+
+
+class Clock:
+    """Time that passes only while somebody waits: how long a look takes on a busy machine changes nothing."""
+    def __init__(self):
+        self.now = 1000.0
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
 
 
 class Lanes(World):
@@ -37,16 +51,31 @@ class Lanes(World):
 
     def test_a_queue_older_than_the_cards_has_none_and_says_so(self):
         env, lane = self.finished("app")
-        handle = self.store.handle
-
-        def older(path, body):
-            if path == "/healthz":
-                return 200, {"ok": True}
-            return (404, {"error": "not found"}) if path.startswith("/api/cards") else handle(path, body)
-        self.store.handle = older
+        self.older()
         self.assertIn("may be closed", self.ui(env, "finished", lane))
-        self.assertEqual([x for x in self.warned.splitlines() if "older than the cards" in x], self.warned.splitlines())
-        self.assertEqual(len(self.warned.splitlines()), 1, self.warned)
+        self.once()
+        self.ui(env, "close", lane)
+        self.assertNotIn(lane, self.now()["t"])
+        self.once()
+        for step in ("close", "free"):                  # 13.4-start-r1-13: the terminal version asks in a process of its own
+            env, lane = self.finished("tui")
+            self.older()
+            self.put(lane, agent=None, status=None, prog="")
+            if step == "close":
+                self.ui(env, "close", lane)
+            else:
+                p = run("herdr-slot.py", "free", lane, env=env)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.warned = p.stderr
+            self.once()
+
+    def older(self):
+        """The queue as it was before it had cards."""
+        old = {"/healthz": (200, {"ok": True}), "/api/stats": (200, STATS)}
+        self.store.handle = lambda path, body: old.get(path, (404, {"error": "not found"}))
+
+    def once(self):
+        self.assertEqual((len(self.warned.splitlines()), "older than the cards" in self.warned), (1, True), self.warned)
 
     def test_a_lane_that_is_not_finished_closes_only_by_force(self):
         done, back = ".cache/lanes/9/fix-a.done", ".cache/lane-briefs/9/handback-fix-a.md"
@@ -140,6 +169,32 @@ class Lanes(World):
                 self.ui(env, "finished", lane, rc=0 if may else 1)
                 Path(self.tmp, ".local/state/decision-queue/turns", session + ".json").unlink()
 
+    def test_a_registration_takes_no_lane_from_a_driver_that_is_there(self):         # 13.4-start-r1-01
+        for name, session, there, may in (("its driver is there", "sess-driver", True, False), ("it is gone", "sess-driver", False, True),
+                                          ("an earlier conversation's registration", "sess-old", False, False)):
+            with self.subTest(name=name):
+                env, lane = self.finished("app")
+                p = run("dispatch-log.py", "--scope", "9", "--status", "driver", "--terminal", "t1", env={**env, "CLAUDE_CODE_SESSION_ID": session})
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.put(lane, labels={**self.now(lane)["labels"], "driver": "ak-mba2025/t55"})
+                if there:
+                    st = self.now()
+                    self.put(t={**st["t"], "t55": {**st["t"]["t1"]}})
+                self.ui(env, "finished", lane, rc=0 if may else 1)
+                self.ui(env, "close", lane, "--force", rc=0 if may else 1)
+                self.assertEqual(lane in self.now()["t"], not may)
+                self.assertEqual(json.loads(Path(self.tmp, LOG).read_text().splitlines()[-1])["status"], "released" if may else "driver")
+
+    def test_a_take_over_of_that_very_scope_does(self):
+        env, lane = self.finished("app")
+        UI.on_log(None, "op_lane", address=lane, task="fix-a", scope="docs/9", status="dispatched", cwd=str(self.repo), log=str(Path(self.tmp, LOG)))
+        st = self.now()
+        self.put(t={**st["t"], "t55": {**st["t"]["t1"]}})
+        self.put(lane, labels={**self.now(lane)["labels"], "driver": "ak-mba2025/t55"})
+        self.assertIn("does not drive", self.ui(env, "finished", lane, "--force", rc=1))
+        self.held("docs/9", "sess-driver")
+        self.ui(env, "finished", lane, "--force")
+
     def test_a_terminal_no_lane_has_is_left_alone(self):
         env, lane = self.finished("app")
         self.put("t1", x=1)
@@ -163,6 +218,14 @@ class Lanes(World):
         (there / "f").write_text("x")
         self.assertIn("uncommitted work", self.ui(env, "close", lane, "--force", rc=1))
         (there / "f").unlink()
+        url = Path(self.tmp, "box/.config/decision-queue/url")          # 13.4-start-r1-03: its cards are in the queue it uses
+        url.parent.mkdir(parents=True)
+        for text in ("https://other.example", env["DECISION_QUEUE_URL"], "nonsense"):       # each computer's 127.0.0.1 is another one
+            url.write_text(text + "\n")
+            for step in ("finished", "close"):
+                self.assertIn("queue", self.ui(env, step, lane, "--force", rc=1), text)
+            self.assertIn(lane, self.now()["t"])
+        url.unlink()
         self.ui(env, "close", lane)
         self.assertNotIn(lane, self.now()["t"])
 
@@ -325,9 +388,10 @@ class Myself(World):
             step(len(looks))
             return real(ui, lane)
         with unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(os, "getcwd", lambda: str(self.repo)), \
-                unittest.mock.patch.object(UI.App, "status", status), unittest.mock.patch.object(UI.App, "end_self", lambda *a: ended.append(a[1])):
+                unittest.mock.patch.object(UI.App, "status", status), unittest.mock.patch.object(UI.App, "end_self", lambda *a: ended.append(a[1])), \
+                unittest.mock.patch.object(UI, "time", Clock()):
             try:
-                UI.App().close_self("9", str(self.report), **{"quiet": 2, "limit": 9, "poll": 0.02, **how})       # a look is a program: up to 0.2 s, and the 4th must come
+                UI.App().close_self("9", str(self.report), **{"quiet": 2, "limit": 9, "poll": 0.25, **how})
             except UI.Stop as exc:
                 return ended, str(exc)
         return ended, ""
@@ -337,7 +401,7 @@ class Myself(World):
         ended, turns = [], iter([("old", 1)] + [("new", 5)] * 50)
         with unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(UI.Tui, "turn", lambda *a: next(turns)), \
                 unittest.mock.patch.object(UI.Tui, "self_unfinished", lambda *a: []), unittest.mock.patch.object(UI.Tui, "pids", lambda *a: [7]), \
-                unittest.mock.patch.object(UI.Tui, "end_self", lambda *a: ended.append(a)):
+                unittest.mock.patch.object(UI.Tui, "end_self", lambda *a: ended.append(a)), unittest.mock.patch.object(UI, "time", Clock()):
             with self.assertRaisesRegex(UI.Stop, "another turn"):
                 UI.Tui().close_self("9", "x", quiet=0.05, limit=3, poll=0.01)
         self.assertEqual(ended, [])
@@ -351,13 +415,35 @@ class Myself(World):
                                     ("two turns between two looks", lambda n: self.put(me, turn=2, status="working") if n == 1 else self.put(me, status="idle"),
                                      {}, "another turn"),
                                     ("a question", lambda n: self.put(me, status="blocked") if n == 3 else None, {}, "its agent is blocked"),
-                                    ("no end", lambda n: self.put(me, status="working"), {"limit": 0.2}, "did not end"),
+                                    ("no end", lambda n: self.put(me, status="working"), {"limit": 1}, "did not end"),
                                     ("dirt", lambda n: (self.repo / "f").write_text("x"), {}, "uncommitted")):
             with self.subTest(name=name):
                 env, me, _ = self.mine("app")
                 ended, said = self.closer(env, act, **how)
                 self.assertEqual(ended, [])
                 self.assertIn(why, said)
+
+    def test_an_app_driver_that_ends_is_registered_no_more(self):          # 13.4-start-r1-14
+        for registered in (True, False):
+            with self.subTest(registered=registered):
+                env, me, _ = self.mine("app")
+                if registered:
+                    self.assertEqual(run("dispatch-log.py", "--scope", "9", "--status", "driver", env=env).returncode, 0)
+                log = Path(self.tmp, LOG)
+                before = log.read_text().splitlines()
+                with unittest.mock.patch.dict(os.environ, env, clear=True):
+                    UI.App().end_self(me, "9", [])
+                self.assertNotIn(me, self.now()["t"])
+                new = [json.loads(x) for x in log.read_text().splitlines()[len(before):]]
+                self.assertEqual([(r["task"], r["status"], r["terminal_id"]) for r in new], [("driver", "done", me)] * registered)
+
+    def test_an_app_driver_that_does_not_end_stays_registered(self):
+        env, me, _ = self.mine("app")
+        run("dispatch-log.py", "--scope", "9", "--status", "driver", env=env)
+        self.put(immortal=True)
+        with unittest.mock.patch.dict(os.environ, env, clear=True), self.assertRaises(UI.Stop):
+            UI.App().end_self(me, "9", [])
+        self.assertEqual(json.loads(Path(self.tmp, LOG).read_text().splitlines()[-1])["status"], "driver")
 
     def test_the_command_refuses_at_once_and_starts_nothing(self):
         env, me, report = self.mine("app")
@@ -372,9 +458,9 @@ class Myself(World):
 class Queue(unittest.TestCase):
     """What the queue answers, taken literally."""
 
-    def ask(self, cards, url="http://q", scope=None, reply=None, healthy=(200, {"ok": True}), **more):
+    def ask(self, cards, url="http://q", scope=None, reply=None, healthy=(200, {"ok": True}), stats=(200, STATS), **more):
         """What open_cards says when the cards route answers `reply`, or 200 with `cards`."""
-        answer = lambda method, path: healthy if path == "/healthz" else reply or (200, {"cards": cards})
+        answer = lambda method, path: healthy if path == "/healthz" else stats if path == "/api/stats" else reply or (200, {"cards": cards})
         card = unittest.mock.Mock(WAITING="open", queue_url=lambda: url, call=answer)
         with unittest.mock.patch.dict(os.environ, {"HOME": self.home}), contextlib.redirect_stderr(io.StringIO()) as self.err:
             os.environ.pop("DECISION_QUEUE_URL", None)
@@ -390,7 +476,8 @@ class Queue(unittest.TestCase):
         self.assertEqual((self.ask([]), self.ask([good])), ("", ""))
         self.assertIn("card c is open", self.ask([{**good, "owner": "M/t1"}]))
         for bad in ({}, "", None, ["x"], [{}], [{**good, "asked_by": None}], [{**good, "asked_by": ["m/t1"]}], [{**good, "owner": 5}], [{**good, "scope": None}],
-                    [{**good, "owner": ""}], [{**good, "asked_by": " "}], [{**good, "asked_by": "t1"}], [{**good, "scope": "1"}]):
+                    [{**good, "owner": ""}], [{**good, "asked_by": " "}], [{**good, "asked_by": "t1"}], [{**good, "scope": "1"}],
+                    [{**good, "state": "decided"}], [{**good, "state": "opened"}]):
             self.assertIn("not known", self.ask(bad), bad)
 
     def none(self, text=None, env=None):
@@ -410,7 +497,7 @@ class Queue(unittest.TestCase):
 
     def test_no_address_is_no_card_and_a_bad_one_is_not_known(self):
         self.assertEqual(self.ask([], url=""), "")
-        self.assertIn("the lane's machine has a queue", self.ask([], url="", elsewhere=True), "this one says nothing about another machine's lane")
+        self.assertIn("the lane's machine", self.ask([], url="", far="https://q.example"), "this one says nothing about another machine's lane")
         self.none("queue.example\n")
         self.assertIn("not an address", self.ask([], url=""))
 
@@ -429,15 +516,43 @@ class Queue(unittest.TestCase):
         self.none("none\n")
         self.assertEqual(self.ask([], url=""), "", "the word says it no longer does")
 
+    def test_a_card_that_was_sent_from_here_means_a_queue(self):       # 13.4-start-r1-02
+        card = load("card.py")
+        env = {k: v for k, v in os.environ.items() if k != "DECISION_QUEUE_URL"}
+        with unittest.mock.patch.dict(os.environ, {**env, "HOME": self.home, "HC_TERMINAL_ID": "t1"}, clear=True):
+            self.assertEqual(card.held(), [])
+            self.assertTrue(CC.no_queue(), "looking for take-overs is no use of a queue")
+            with card.locked():                 # as every raise and every delivery; what was sent leaves nothing in it
+                pass
+            self.assertFalse(CC.no_queue())
+        self.assertIn("has used one", self.ask([], url=""))
+        self.none("none\n")
+        self.assertEqual(self.ask([], url=""), "")
+
+    def test_the_other_machines_queue_must_be_this_one(self):          # 13.4-start-r1-03
+        for here, far, same in (("https://q.example", None, True), ("https://q.example", "https://q.example/", True), ("https://q.example", "https://r.example", False),
+                                ("https://q.example", "", False), ("http://127.0.0.1:1", "http://127.0.0.1:1", False), ("http://localhost:1", "http://localhost:1", False),
+                                ("http://[::1]:1", "http://[::1]:1", False)):
+            self.assertEqual(self.ask([], url=here, far=far) == "", same, (here, far))
+
+    def test_what_a_machine_says_of_its_queue(self):
+        for text, env, said in ((None, None, None), ("none\n", None, None), ("https://q\n", None, "https://q"), (None, "https://e", "https://e"), ("", None, ""), ("q.example", None, "")):
+            self.none(text)
+            with unittest.mock.patch.dict(os.environ, {"HOME": self.home, "DECISION_QUEUE_URL": env or ""}):
+                self.assertEqual(CC.op_queue(), said, (text, env))
+
     def test_only_a_queue_that_says_not_found_is_older_than_the_cards(self):
         for error in ("not found", "not_found"):
             self.assertEqual(self.ask([], reply=(404, {"error": error})), "")
             self.assertEqual(len(self.err.getvalue().splitlines()), 1)
         for reply in ((0, {"why": "no reply"}), (404, {}), (404, {"error": "no_card"}), (404, {"error": ["not found"]}), (403, {"error": "not found"}), (503, {"error": "unavailable"}),
-                      (200, {}), (200, {"error": "not found"})):
+                      (200, {}), (200, {"error": "not found"}), (200, {"cards": [], "error": "unavailable"})):
             self.assertIn("gave no list", self.ask([], reply=reply), reply)
-        for healthy in ((404, {"error": "not found"}), (0, {}), (200, {}), (200, {"ok": False}), (503, {"ok": True})):       # a wrong path, or something else at that address
+        for healthy in ((404, {"error": "not found"}), (0, {}), (200, {}), (200, {"ok": False}), (200, {"ok": 1}), (503, {"ok": True})):       # a wrong path, or something else at that address
             self.assertIn("gave no list", self.ask([], reply=(404, {"error": "not found"}), healthy=healthy), healthy)
+        for stats in ((404, {"error": "not found"}), (0, {}), (200, {}), (200, {**STATS, "open": "0"}), (200, {**STATS, "open": True}), (200, {**STATS, "machines": {}}),
+                      (200, {k: v for k, v in STATS.items() if k != "parked"}), (200, {**STATS, "error": "x"})):        # healthy, and not this queue
+            self.assertIn("gave no list", self.ask([], reply=(404, {"error": "not found"}), stats=stats), stats)
 
 
 class Parts(unittest.TestCase):

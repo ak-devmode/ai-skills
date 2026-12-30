@@ -14,7 +14,8 @@ commit (never `--admin`: a review-only bot identity approves, D64), prove the de
 serving colour (D45/D58), then converge every downward edge top-down with `merge -X ours`
 heals whose hotfix edits must survive on the result tree (D37/D54/D55); a hotfix `-X ours`
 would drop is first cherry-picked down in its own PR (`downpick`). A run to main asks Alex's
-`yes` on this process's TTY for the plan's intent hash (D42) ONCE, before it writes anything, so
+`yes` for the plan's intent hash (D42) ONCE, typed on this process's TTY or, where a decision queue is
+set up, pressed on its card (prod_yes.py), whichever is first; and before it writes anything, so
 nothing waits on a person mid-run; every main merge re-checks that hash and refuses a changed one.
 `[after.<level>] script` in ship.toml runs once a level is proven, given the repos it moved. A lock commit at
 refs/ship/locks/<level> in a repo (D59) is held only while the run writes that level there: its

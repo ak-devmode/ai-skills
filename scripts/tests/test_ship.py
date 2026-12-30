@@ -1537,7 +1537,7 @@ class ProdGate(Fixture):
                     fh.write(sl.prblock_add(text, ["develop", "staging", "main"], "svc", 2, "1.2", "pr 2"))
         self.gh.on_merge = grow
         self.assertEqual(self.run_to("main", "s1"), 1)
-        self.assertIn("intent (scopes, PRs, repos, migrations) changed", self.stop())
+        self.assertIn("intent (scopes, PRs, repos, migrations, after script) changed", self.stop())
         self.assertEqual(len(self.asked), 1)
         self.assertNotIn("main", [b for _, b, _ in self.gh.merges])
 
@@ -1554,7 +1554,7 @@ class ProdGate(Fixture):
         self.assertEqual(self.ship("run", "--config", self.cfg, "--to", "main", "--fast", "s1"), 1, self.out)
         old = self.stop().split()[1].rstrip(":")
         for _ in range(2):  # the old run stays refused, and says the same each time
-            self.assertIn("intent (scopes, PRs, repos, migrations) changed", self.stop())
+            self.assertIn("intent (scopes, PRs, repos, migrations, after script) changed", self.stop())
             self.assertNotIn("ship.py resume", self.stop())
             step = shlex.split(self.stop().split(" — then: ship.py ")[1])
             self.assertEqual(step, ["run", "--config", self.cfg, "--to", "main", "--fast", "s1"])
@@ -1581,7 +1581,7 @@ class ProdGate(Fixture):
         self.assertEqual(len(self.asked), 1)
         self.assertEqual(main_merges, [], "gh.merge must never be called for main")
         self.assertNotIn("main", [b for _, b, _ in self.gh.merges])
-        self.assertIn("intent (scopes, PRs, repos, migrations) changed", self.stop())
+        self.assertIn("intent (scopes, PRs, repos, migrations, after script) changed", self.stop())
         self.assertEqual(sum(1 for ln in self.out if ln.startswith("STOP")), 1)
 
     def test_intent_change_after_the_yes_and_before_the_main_merge_refuses(self):  # verify 11.1

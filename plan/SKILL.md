@@ -367,6 +367,7 @@ almost never read the rows — a stamp that cost a turn per scope and per revisi
 - If the branch already exists locally: `git checkout <branch>`
 - If it doesn't exist locally: `git checkout -b <branch>`
 - **Never execute tasks on `main` or `master`** UNLESS the repo's recent commit history shows main is the active development branch (e.g., solo-dev repos where all features land directly on main). When uncertain, halt and ask. Working on the user's current branch is preferred over creating new ones.
+- **Never work directly on a `main` that deploys to production**, whatever the history, the plan's `**Branch:**` field or the current checkout says: use a feature branch. Landing it is the user's (§6.9). The repo's deploy workflows and `CLAUDE.md` say whether it deploys; if they do not settle it, treat it as one that does.
 - Log the branch name in the progress file under Phase 0.
 
 5.8.1 **herdr worktree (when running inside a herdr pane)** — if
@@ -590,7 +591,7 @@ explicitly: on a direct-to-main repo a branch diff is empty by construction.
    merges), or when review or verify ends short of that (the report then names what blocks it, the
    unit stays open, and the run stops here), run `~/Projects/ai-skills/scripts/phase-report.py --scope <scope folder> --unit
    {N}.{P} --plan "$PLAN_FILE"`, with one `--changed "<screen|data|contract>: <what>"` for each screen, data
-   change and contract the phase changed. At an earlier phase end add `--phase <n>`, from its `## Phase <n>`
+   change and contract the phase changed, and `--blocked "<what blocks it>"` when the unit stays open. At an earlier phase end add `--phase <n>`, from its `## Phase <n>`
    heading: the report then says that review and verify are still to come. It saves `phase-report-{N}.{P}.md` beside the unit's verify report (`artifacts/`,
    or the private evidence home, `verify-contracts.md` §7.4; it says where) and prints the same
    text: the outcome in one sentence, what is not covered (weak rows too), what is next, then
@@ -831,7 +832,7 @@ This bias reflects the structural truth that trunk leads, leaves inherit. Parall
 
 8.5 **Commit after each task.** If git is initialized, commit after each completed AI task with message format: `plan: [Task X.Y] [brief description]`. When to push depends on which repo the commit is in:
 
-8.5a **Code repo — push after each phase.** The run owns its feature branch, so at every CHECKPOINT run `git push origin <branch>` to back up progress. PRs are created manually — do not open them.
+8.5a **Code repo — push after each phase.** The run owns its feature branch, so at every CHECKPOINT run `git push origin <branch>` to back up progress. Never push to a `main` that deploys to production (§5.8): that push is the release. PRs are created manually — do not open them.
 
 8.5b **Plans repo — publish every write.** Any commit that touches the plans directory (progress per §8.2, the ledger per §8.3, the scope `progress.md` per §6.8 step 7, the index record per §11.4 — in a rendered graph, the scope's `progress.md`; `local` mode also re-renders `PLANS-INDEX.md` and `archive/INDEX.md`, so name both; `bot` mode drops them from the commit) goes through one call, never a bare `git commit`:
 ```bash

@@ -143,7 +143,9 @@ PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scri
 - [ ] **A refusal follows its `next:` line** — driver-merge classifies it; never re-judge it from
       the `[FAIL]` text. Handle the other open PRs meanwhile; launch no run until all are merged.
   - `MERGED-ELSEWHERE` (first, whatever its `next:` says) → the PR is merged, so never retry the call:
-    `/review` what landed, `/verify` if the verdict gate asks for it, then go on to "All merged" below.
+    `/review` what landed, and `/verify` if the verdict gate asks for it. Go on to "All merged" below
+    only when both pass: the review ends SHIP with every finding dispositioned, and the verify it
+    asked for passes. Otherwise STOP: launch no run, and tell Alex what blocks it.
   - `next: ship` → §3.2.1.
   - `next: wait` → checks still running: re-run the call every 5 min; after 90 min it is `alex`.
   - `next: review` → the head has commits no review saw (a /ship fix is one). Run `/review` for
@@ -153,7 +155,8 @@ PACKET_OUTBOX=<primary>/.decision-queue/outbox python3 ~/Projects/ai-skills/scri
 - [ ] **Never work around driver-merge's rules** (the App approval, and the narrow `--admin`
       case where no App is installed). A refusal naming the App config is a setup step for
       Alex, never a reason to merge by hand with `--admin`.
-- [ ] **All merged** (re-run §3.1: no `plan develop … needs its develop merge` line) → §3.3.
+- [ ] **All merged** (re-run §3.1: no `plan develop … needs its develop merge` line), and every
+      `MERGED-ELSEWHERE` PR passed its review and verify (§3.1 does not check that) → §3.3.
 
 3.2.1 **Hand a red PR to the built-in `/ship`** (Alex 69), one visible pane per PR. /ship fixes
 and pushes the PR branch; it never merges. Alex types one line per PR: Claude Code starts a watch

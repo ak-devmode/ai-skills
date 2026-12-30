@@ -315,9 +315,13 @@ def earlier_phase(plan, n):
             + stop_gate(text[this.end():after.start()]) + ".")
 
 
-def next_line(scope, unit, plan=None):
+def next_line(scope, unit, plan=None, blocked=None, gate_open=False):
     """The next plan of this scope not marked Done, and the gate this phase ends at if it waits
-    for a person, a deploy or a one-way step (/plan §6.8 step 5)."""
+    for a person, a deploy or a one-way step (/plan §6.8 step 5). `blocked`: the driver's reason the
+    unit stays open, so nothing comes next. `gate_open`: the gate has open problems, which the driver
+    may go past (advisory), but the scope is not called ready to close (13.6-cards-r3-07)."""
+    if blocked:
+        return f"**Next:** {unit} stays open: {cell(blocked)}. The run stops here."
     rows, own, plans = index_rows(scope), plan, []
     for name in os.listdir(scope):
         m = re.match(r"(\d+)\.(\d+)-.*PLAN\.md$", name)
@@ -330,7 +334,8 @@ def next_line(scope, unit, plan=None):
     if own:
         with open(own, encoding="utf-8") as fh:
             gate = stop_gate(fh.read())
-    last = "no phase after this one" if gate else "nothing left in this scope; it can be closed out"
+    last = ("no phase after this one" if gate else "no plan left in this scope, but the problems above are open"
+            if gate_open else "nothing left in this scope; it can be closed out")
     return "**Next:** " + (f"{pending[0]} — {cell(rows[pending[0]][1]) if pending[0] in rows else 'no index row'}"
                            if pending else last) + gate + "."
 
@@ -351,8 +356,9 @@ def changed_section(changed):
             *([f"- {cell(c)}" for c in changed] or ["- none named by the driver"]), ""]
 
 
-def render(scope, unit, projects, plan=None, phase=None, changed=()):
+def render(scope, unit, projects, plan=None, phase=None, changed=(), blocked=None):
     gate = read_gate(scope, unit, projects)
+    gate_open = bool(gate.get("blocks")) or gate["verdict"] not in ("pass", "advisory", "not-judged", "predates-gate")
     verify, path, problem = verify_text(scope, unit, projects)
     logs = review_logs(scope, unit)
     try:  # where driver-merge.py's log_merge writes it
@@ -363,9 +369,10 @@ def render(scope, unit, projects, plan=None, phase=None, changed=()):
     rows = rows_section(scope, unit)
     head = [f"# Phase report — {unit}", "", outcome(unit, gate, logs, merges), "", "**Not covered:**", "",
             *gaps(gate, logs, verify, problem, rows, merge_problem), "",
-            *changed_section(changed), next_line(scope, unit, plan), ""]
+            *changed_section(changed), next_line(scope, unit, plan, blocked, gate_open), ""]
     if phase is not None:
         label, after = earlier_phase(plan, phase)
+        after = next_line(scope, unit, plan, blocked) if blocked else after
         head = [f"# Phase report — {unit}, {label}", "",
                 f"**Outcome:** {unit} {label} has ended; nothing in it is reviewed or verified yet.", "",
                 "**Not covered:**", "",
@@ -390,6 +397,7 @@ def main(argv=None):
     ap.add_argument("--phase", type=int)
     ap.add_argument("--projects", default=vl.PROJECTS)
     ap.add_argument("--changed", action="append", default=[], metavar="screen|data|contract: WHAT")
+    ap.add_argument("--blocked", metavar="WHY", help="what keeps the unit open; the run stops here")
     ap.add_argument("--no-write", action="store_true")
     a = ap.parse_args(argv)
     scope = os.path.abspath(os.path.expanduser(a.scope))
@@ -403,8 +411,11 @@ def main(argv=None):
     if bad:
         print(f"phase-report: --changed wants `screen: …`, `data: …` or `contract: …`, got {bad[0]!r}", file=sys.stderr)
         return 2
+    if a.blocked is not None and not a.blocked.strip():
+        print("phase-report: --blocked wants what blocks the unit, got nothing", file=sys.stderr)
+        return 2
     try:
-        text = render(scope, a.unit, a.projects, a.plan, a.phase, a.changed)
+        text = render(scope, a.unit, a.projects, a.plan, a.phase, a.changed, a.blocked)
     except ValueError as e:  # earlier_phase's; a ContractError is handled where it is raised
         print(f"phase-report: {e}", file=sys.stderr)
         return 2

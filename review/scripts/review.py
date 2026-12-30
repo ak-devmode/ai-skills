@@ -803,7 +803,7 @@ def convergence(recs, unit):
         # 1.1 ran five rounds finding holes in checkers it had added itself
         out.append(f"[CONVERGENCE] {repo} round {last} of {ROUND_CAP}: STOP — no SHIP by round {ROUND_CAP} "
                    f"(verdict {latest['verdict'] or 'unrecorded'}); disposition every finding, "
-                   + ("then one last review, of the fix commits only" if last == ROUND_CAP else
+                   + ("then one last review" if last == ROUND_CAP else
                       "and end the loop: the unit is not done, and what blocks it goes in the phase report")
                    + " (review/SKILL.md §5.1)")
     if last > ROUND_CAP:

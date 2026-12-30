@@ -396,6 +396,9 @@ class TestReview(unittest.TestCase):
         for rnd in (1, 2, 3):
             p = self.record(reviewer="claude-lean mode lean (default)", findings=[], verdict="DO NOT SHIP")
             self.assertEqual("round 3 of 3: STOP" in p.stdout, rnd == 3, p.stdout)
+        stop = next(l for l in p.stdout.splitlines() if "round 3 of 3: STOP" in l)
+        self.assertIn("then one last review (review/SKILL.md §5.1)", stop)  # §5.1 says of what
+        self.assertNotIn("fix commits", stop)  # 13.6-cards-r3-08: there may be none
 
     def test_a_ship_at_round_three_proceeds(self):
         # §5.1 standing policy (WellMed 171, 2026-10-18): the STOP is "no SHIP by round 3"

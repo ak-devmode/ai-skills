@@ -307,8 +307,8 @@ only for a choice the scope does not answer (`/plan` §6.9).
    replace it, narrow what it promises, or cut it. Findings that argue opposite sides
    (fixing one reopens another) are this too: take the side the scope supports.
 3. **No SHIP by round 3** — `record` prints `[CONVERGENCE] <repo> round 3 of 3: STOP`.
-   Disposition every finding, then run one last review: of the fix commits only, or, where every
-   finding was rejected and nothing was fixed, of the same range with those dispositions. If that is no
+   Disposition every finding, then run one last review: of the fix commits only, or, where the
+   dispositions made no fix commit, of the same range with those dispositions. If that is no
    SHIP either, the loop ends: the unit is not done, and the phase report says what blocks it.
    Only the user's own `accept` stands in for a re-review (`verify-contracts.md` §5.2.1); the
    session's never does.

@@ -213,9 +213,10 @@ by `test_entrypoint.py`'s compile check.
     finish-table.py init --scope DIR --phase N.P[=repo,...]... [--rows F] [--test-plan-owner N.P] [--predates N.P,...] [--evidence PATH]
     finish-table.py add  --scope DIR --rows F --change TEXT [--replace]
       exit: 0 written · 2 usage · 3 refused (exists / missing / would not parse — nothing written)
-    phase-report.py --scope DIR --unit N.P [--plan FILE [--phase N]] [--changed "screen|data|contract: WHAT"]... [--projects DIR] [--no-write]
+    phase-report.py --scope DIR --unit N.P [--plan FILE [--phase N]] [--changed "screen|data|contract: WHAT"]... [--blocked WHY] [--projects DIR] [--no-write]
       saves phase-report-<unit>.md where the verify report lives (artifacts/, or the private evidence home) and prints it;
       --phase: the end of an earlier `## Phase N` of a file with several; saved as phase-report-<unit>-p<N>.md
+      --blocked: the unit stays open; `Next` says so and why, never the next plan or closeout
       a missing record says so, never zero. exit: 0 printed · 2 usage (no scope folder, or no such plan or earlier phase) · 3 not saved.
       Reads merges-<unit>.jsonl beside the verify report, which driver-merge.py appends on a merge (never another repo's merge in a public folder).
     dispatch-log.py --scope --task --status {dispatched,done,blocked,failed} (--pane | --terminal, a terminal in the app) [--machine --seat --branch --worktree --tail --log]

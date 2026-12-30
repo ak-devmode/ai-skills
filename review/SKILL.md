@@ -1,6 +1,6 @@
 ---
 name: review
-version: 3.10.0
+version: 3.11.1
 description: |
   Pre-landing code review with codex as the gate: the opposing model family, headless
   and read-only, reviews an explicit revision range against gstack's review checklist,
@@ -309,9 +309,11 @@ only for a choice the scope does not answer (`/plan` §6.9).
 3. **No SHIP by round 3** — `record` prints `[CONVERGENCE] <repo> round 3 of 3: STOP`.
    Disposition every finding, then run one last review: of the fix commits only, or, where the
    dispositions made no fix commit, of the same range with those dispositions. If that is no
-   SHIP either, the loop ends: the unit is not done, and the phase report says what blocks it.
-   Only the user's own `accept` stands in for a re-review (`verify-contracts.md` §5.2.1); the
-   session's never does.
+   SHIP either, the loop ends and the driver decides, without asking (`/plan` §6.10): a
+   blocking finding is fixed or rejected with evidence, any other one may be deferred to `TO-DO.md`.
+   Until the gate passes, the unit stays open, the phase report says
+   what blocks it, and other work goes on. Do not ask the user to accept it: their own `accept`
+   (`verify-contracts.md` §5.2.1) counts when they offer it.
 4. **An edge-case cascade** — a fix for one edge case raises another, sequential or net
    new. `record` prints `[CASCADE] <file>` when a new finding lands on a line an earlier
    finding's fix commit in the unit last changed. That is a local maximum: a better way to

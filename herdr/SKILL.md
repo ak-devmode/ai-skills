@@ -1,6 +1,6 @@
 ---
 name: herdr
-version: 0.8.0
+version: 0.8.2
 description: |
   Alex's herdr WORKFLOW layer — the single source of truth for how we drive
   herdr (terminal workspace manager for AI agents) for agent work: naming, the
@@ -80,7 +80,7 @@ isolation) and opt-in for a solo `/plan`. herdr manages the checkout path under
   `scripts/pretrust.py` (Alex runs it per repo per machine) end the trust-dialog stalls. The
   herdr-managed worktree below is for a solo `/plan` only. A seventh concurrent writer, or a repo
   not yet pre-trusted, gets a plain worktree, `git -C <repo> worktree add <repo>.lanes/<task>
-  -b <branch> origin/<trunk>`, started in like any slot (§5) and removed with `git -C <repo>
+  -b <branch> <the same base>`, started in like any slot (§5) and removed with `git -C <repo>
   worktree remove` once its lane is closed.
   **Never move a pane into the lanes tab:** only a start (§5) makes a pane a lane's, and an
   unclaimed one can register as a driver.
@@ -96,10 +96,8 @@ isolation) and opt-in for a solo `/plan`. herdr manages the checkout path under
   isolation is the point. Branch + commit status then render in the sidebar
   (repo-bound spaces only; a plain space on a non-repo umbrella dir stays blank).
 - **When teardown happens (Alex, 2026-10-05).** Panes stay open after `PARTITION-DONE`,
-  a review, or a fix round, so Alex can read them. When Alex and the driver **move on
-  together** (he accepts a phase's verification or review, approves a merge, or closes a
-  scope or wave), take that as the signal and tear that work down without pinging him
-  again: he has looked at what he wanted to. Free the finished lane and review panes from
+  a review, or a fix round, so Alex can read them. When the driver **moves on** (`/concurrency` §8), it tears that work
+  down without asking. Free the finished lane and review panes from
   the driver's pane (`herdr-ui.py close <lane>`, §5; never from inside the pane or a script),
   and run the scope's teardown script for merged worktrees and branches (`/concurrency`
   §8). If auto mode refuses a step, hand him the single `bash ~/cc/<scope>-teardown.sh`
@@ -190,9 +188,9 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
   `herdr-ui.py close-tabs --scope <scope>` closes the app's lanes tabs without a lane; in the terminal
   version close the tab once every slot is free.
 - **How many (Alex, 2026-12-24):** 4-6 working agents on the MBA is normal, across all
-  workspaces and both Herdrs. 7-8 is a stopgap and prints a warning. Past 8 `start` exits 4: ask Alex,
-  then pass `--over`, or place the lane on homelab2026, which has no limit here. A lane opening its own
-  helper or review always passes `--over`: it never waits for that yes.
+  workspaces and both Herdrs. 7-8 is a stopgap and prints a warning. Past 8 `start` exits 4: place the lane on
+  homelab2026, which has no limit here, or queue it. A lane opening its own
+  helper or review always passes `--over`: it never waits for a place.
 - **Columns first, then rows,** if you ever build a grid by hand: a split divides only the pane it is
   given. `herdr-pane.sh grid` does it for the terminal version. Slots count column by column (a1/a2
   left, a3/a4 middle, a5/a6 right).

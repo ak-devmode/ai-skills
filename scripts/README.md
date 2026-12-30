@@ -26,6 +26,8 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `card_wait.py` | telling the phase's clock how long a card held it up; saves the waits the queue shows as over, never holds up a card | `card.py` (scope 13.2) |
 | `phase-clock.py` | an agent guessing how long a phase takes, or remembering to time it — started by `stamp-executed-by.sh`, stopped by `plans-index.py status` at Done | /scope (`estimate`), /plan §3.1, §6.9, §11.4 (scope 13.0) |
 | `plan-ready.py` | "if it's Draft, stop" prose: a pushed plan run by its own author is ready | /plan §5.3 |
+| `next-work.py` | a driver that stops at the first parked line, or guesses what else can run | /plan §6.10, /concurrency §4.2 (scope 13) |
+| `scope-end.py` | a scope that never says where it is finished | /scope §5.4 (scope 13) |
 | `repo-graph-check.py` | a four-way SHA/branch classification written as steps | /plan §5.6.1 |
 | `ledger-init.sh` | "copy the template, append a phase header" prose; `--repo` records the unit's base SHA for the gate | /plan §5.13 |
 | `dispatch-log.py` | hand-written JSONL lines | /concurrency §6, §7.1 |
@@ -186,6 +188,9 @@ by `test_entrypoint.py`'s compile check.
       exit: 0 ok · 1 a move refused (destination exists) or failed to land · 2 usage
     context-gather.sh [repo-dir]          always exit 0; `== section ==` blocks on stdout
     plan-ready.py <plan-file> [--check]     # 0 may run · 1 may not, reason on stdout · 2 usage
+    next-work.py --scope DIR [--outbox DIR]... [--json]     reads records only: plan index, `**Depends on:**` lines, times.jsonl, packets (own outbox + each named)
+      exit: 0 something to take · 1 nothing left without Alex, or only running/stuck work · 2 usage/unreadable · 3 every phase Done
+    scope-end.py <scope.md>                 # 0 names its end · 1 REFUSED, reason on stdout · 2 usage/unreadable
     stamp-executed-by.sh <plan-file> [--repo DIR]
       also starts the phase's clock; a clock failure is a warning on stderr, never its exit code
       exit: 0 stamped/unchanged · 1 write did not land · 2 usage · 3 no git user.name

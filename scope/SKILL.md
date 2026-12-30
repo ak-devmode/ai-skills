@@ -1,6 +1,6 @@
 ---
 name: scope
-version: 3.17.2
+version: 3.18.1
 effort: xhigh
 description: |
   Task scoping, skill router, and progress tracker. Reads current context (git diff,
@@ -49,7 +49,8 @@ There are exactly six gate types:
   could each be built/tested/committed/PR'd without colliding. Splitting here enables
   parallel execution or clean independent PRs.
 - **C. Review/merge gate** — a chunk that should land as one reviewable PR before the
-  next builds on it (PR-sized, not context-sized).
+  next builds on it (PR-sized, not context-sized). **A phase is about one PR** (Alex, 2026-12-29):
+  where the work is clearly more, this gate splits it at the point where one reviewable PR ends.
 - **D. Deploy/verify gate** — must be deployed and observed in an environment before
   the next step is safe (ship the contract → verify consumers → migrate).
 - **E. Risk/irreversibility gate** — a destructive or one-way step (data migration,
@@ -60,7 +61,7 @@ There are exactly six gate types:
 **Token/context size is NOT a gate.** Automatic context compaction means a single
 phase may span multiple sessions; a large phase may carry save points, added by hand
 inside its one plan file (`/markdown-style` §8.7.1); it does not get split into more phases. Conversely,
-several gate-free chunks of work belong in ONE phase even if that phase is large —
+several gate-free chunks of work belong in ONE phase as long as they make about one PR —
 do not mint a new phase just because you estimate the work won't fit one window.
 
 If a boundary isn't one of A–F, it is not a phase boundary — it's just a long phase.
@@ -600,6 +601,13 @@ lands in — `/plan` reads it to create the isolated herdr worktree-workspace (s
 the `herdr` skill, model B). A docs-only or genuinely multi-repo scope writes
 "none" and `/plan` skips worktree creation.
 
+**`Target end` names where the scope is finished:** `development`, `staging`, `production`, or `merged
+and installed` (a repo that deploys nothing). Take it from the task; ask in Round 2 only if neither it
+nor the repo settles it. §5.8's
+command refuses a scope without one. A `production` end gets a last phase of its own that holds only
+the production step, as a `HUMAN` task ready to run: the phases before it are merged and in the PR
+block by then. The scope is finished only once its end is reached (`/plan` §11.8.5). Naming an end starts nothing: it is no yes to `/promote` (`/promote` §1).
+
 **`Created by` is DERIVED, never hardcoded** — read the name off git config at run
 time (`git config user.name`, falling back to `--global`). If nothing is configured
 anywhere, write `TBD` and say so. Never substitute a name from an example, this file,
@@ -639,6 +647,7 @@ Contract in `scripts/README.md`. After it, nothing for this task is orphaned at 
 ### 5.8 Register the scope — via the script, never by hand
 
 ```bash
+~/Projects/ai-skills/scripts/scope-end.py "$PLANS_DIR/{N}-{slug}/scope.md" && \
 ~/Projects/ai-skills/scripts/plans-index.py add "$PLANS_DIR/PLANS-INDEX.md" \
   --num "$N" --status "📝 Draft ($(date +%F))" --folder "\`{N}-{slug}/\`" \
   --desc "{3–4 sentences: what this is and what it changes}" \
@@ -708,6 +717,10 @@ Example: scope #39, slug `cashier-settlement`, 3 phases →
 Write each from `templates/plan-stub.md.template`; conventions are `/markdown-style`
 §8 and §8.9.
 
+**`Depends on` is required in every stub:** `nothing`, or the phases of this scope that must be Done
+first (`7.1, 7.3 — why`). Name only what the phase truly needs: `next-work.py` reads this line to keep a
+driver going past a parked phase (`/plan` §6.10), and a number too many stops work that could run.
+
 **The Gate field is required on every phase-boundary CHECKPOINT.** `/plan` reads it to
 decide what follows (`/plan` §6.5, §6.8 — the one statement of that rule). A checkpoint
 ends a phase when a `## Phase` heading, or the end of the file, comes next; any other is a
@@ -725,9 +738,8 @@ section, so the person executing the phase sees inherited work as work rather th
 context. An item folded at scope time and absent from every stub is dropped work wearing a
 decision's clothes.
 
-**Sizing is a within-phase concern, never a phasing trigger.** Do not split a phase
-because you estimate it exceeds a context window; compaction plus save points handle that. Split one phase into two files only when the work is *both*
-very large *and* detail-dense, and label the split "same gate, sequential sessions."
+**Context size is never a phasing trigger;** more than about one PR is (gate C). Do not split a phase
+because you estimate it exceeds a context window; compaction plus save points handle that.
 
 Also add an index row for each plan stub, via the script (§5.8) — never the old
 seven-column row, which is the leak §5.8 exists to stop. It lands in the same record:

@@ -307,11 +307,11 @@ def room(host, machine, claims, over=False, ask=True):
     if unknown:
         print(f"herdr-slot: how many agents work on {host} is not known ({unknown})", file=sys.stderr)
         if ask and not over:
-            print("herdr-slot: ask Alex, then rerun with --over (or place it on homelab2026)", file=sys.stderr)
+            print("herdr-slot: place it on the other machine or queue it (--over only on Alex's word)", file=sys.stderr)
             return False
     if most and n > most and ask and not over:
-        print(f"herdr-slot: this would be agent {n} working on {host}; past {most} ask Alex, "
-              "then rerun with --over (or place it on homelab2026)", file=sys.stderr)
+        print(f"herdr-slot: this would be agent {n} working on {host}; past {most} place it on the other machine "
+              "or queue it (--over only on Alex's word)", file=sys.stderr)
         return False
     if normal and n > normal:
         print(f"herdr-slot: warning — agent {n} working on {host} (normal is up to {normal})", file=sys.stderr)
@@ -485,7 +485,7 @@ def cmd_status(a):
     (n, unknown), most = working(h.host, a.machine, claims), LIMITS.get(h.host)
     if unknown:
         raise Refused(f"how many agents work on {h.host} is not known ({unknown})")
-    print(f"{n} working on {h.host}" + (f" (normal to {most[0]}, ask past {most[1]})" if most else ""))
+    print(f"{n} working on {h.host}" + (f" (normal to {most[0]}, at most {most[1]})" if most else ""))
     return 0
 
 

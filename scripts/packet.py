@@ -1,24 +1,22 @@
 #!/usr/bin/env python3
-"""packet.py — decision-queue packets from a lane (scope 10 §4.1, plan 10.1 task 1.2).
+"""packet.py — reads and closes the old decision packets (scope 10 §4.1). Nothing raises one any more: an agent's
+question is a card (`card.py`), and `new` refuses. This file goes when the switch-over to cards is over.
 
-Approach: every packet is written to an outbox in the lane's own worktree
-(<repo>/.decision-queue/outbox/, self-ignoring) and `PACKET <id>` is printed; that is
-the one path for every lane (Claude, codex, review). Only a DRIVER POSTs — `--driver`, from
-where a driver may speak (`/plan` §5.8.2 has the rule, driver_identity decides) — and only when $DECISION_QUEUE_URL is set: packets to
-/packets, events to /events, 3 s timeout, idempotent on the client-generated id. A dead
-queue never fails the caller: the packet is printed with a `Blocked` note, exit 0, and
-`flush` re-sends later. A one-way door still stops the lane — that is a decision, not a
-harness error; the stop is the caller's (`PARKED <id>`), not this script's.
+Approach: every packet lies in an outbox in the lane's own worktree (<repo>/.decision-queue/outbox/, self-ignoring).
+Only a DRIVER POSTs — `--driver`, from where a driver may speak (`/plan` §5.8.2 has the rule, driver_identity
+decides) — and only when $DECISION_QUEUE_URL is set: packets to /packets, events to /events, 3 s timeout, idempotent on
+the id. A dead queue never fails the caller: a `Blocked` note, exit 0, and `flush` re-sends later. A queue that takes
+cards answers 410, and the item is kept.
 
 Lane identity = machine/workspace/agent. In herdr: hostname, $HERDR_WORKSPACE_ID,
 $HERDR_AGENT_NAME (else $HERDR_PANE_ID, else the Herdr app's $HC_TERMINAL_ID). Outside herdr: hostname, cwd-<name>-<hash of the
 repo toplevel>, session-<$CLAUDE_CODE_SESSION_ID | $CLAUDE_SESSION_ID | $CODEX_SESSION_ID>.
-With no session id the agent is `session-none`, which two lanes can share: `new` warns on
-stderr, `check-reply` refuses unless --lane names the lane (cannot prove whose reply it is). The reply the page hands Alex opens with
+With no session id the agent is `session-none`, which two lanes can share: `check-reply` refuses unless --lane names the
+lane (cannot prove whose reply it is). The reply the page hands Alex opens with
 `[lane <machine>/<workspace>/<agent> <packet-id>]`; `check-reply` refuses anything else.
 
 Failure stances (each is fail-closed unless it says otherwise):
-  * invalid packet / unreadable state or packet file -> refuse, exit 1, write nothing
+  * unreadable state or packet file -> refuse, exit 1, write nothing
   * check-reply: wrong or missing tag, unknown packet, another lane's, closed, stale,
     two different lane tags in one reply -> refuse, exit 1
   * POST failure -> FAIL-OPEN by design (Blocked note, exit 0): the queue is a convenience
@@ -40,7 +38,7 @@ Failure stances (each is fail-closed unless it says otherwise):
   * --driver where `/plan` §5.8.2 allows no driver. In a pane of the terminal version: no open driver registration on this host (missing log,
     unreadable log, registration for another machine or none), or whose registration belongs
     to another session (a reused pane id) or with no session id at all -> not a driver (fail
-    closed); `new` names the reason, `flush --driver` prints it, exit 1. The message never
+    closed); `flush --driver` prints the reason, exit 1. The message never
     names the register command: a lane told how to register would do it (r6-05)
   * flush: an unreadable item is reported and skipped, the rest of the outbox still goes
   * stale: git cannot be read -> exit 1 without marking. Fail-open on purpose: marking
@@ -48,19 +46,8 @@ Failure stances (each is fail-closed unless it says otherwise):
   * check-reply on a ONE-WAY packet also compares the lane repo's HEAD with the packet's
     head_sha (the lane is parked): HEAD may advance only by commits touching the plans folder alone
     (bookkeeping); a code path, a non-ancestor HEAD or unreadable git refuses. Two-way packets skip this: work continues past them by design (see `touch`)
-  * --range is accepted and decides nothing: the door is the one the caller names
 
-  packet.py new --door D --type T --title QUESTION --unit U --context S
-                [--option "LABEL::WHY" ...] [--recommended N] [--evidence S | --evidence-file F]
-                [--payload-file F] [--blocks S] [--continues-on S] [--range BASE..HEAD] [--id ID] [--driver]
-  packet.py new --schema-version 1 ... --option LABEL (--body TEXT|--body-file F|--payload-file F)
-                (legacy v1 card; review/verify emitters still write it)
-
-  Schema v2 (the default, 10.4 cards lane) caps the card so it reads faster than the terminal:
-  title = the question <= 100 chars, --context <= 400, each option label <= 60 (no
-  "(recommended)" text: --recommended marks it) + why <= 140, --evidence <= 4000 (file:line, ADR
-  refs, SHAs — collapsed on the card). Over a cap -> refused, "cut <field> to N chars (now M)".
-  --body on v2 is refused (v2 has no body), as are --context/--evidence on v1.
+  packet.py new ...    refused, exit 1: raise a card
   packet.py close ID | stale ID [--force] [--reason TEXT] | touch ID | event --kind K --body S [--packet-id ID]
   packet.py check-reply (--reply TEXT | --file F | -) [--lane M/W/A]
   packet.py flush [--driver]
@@ -160,10 +147,6 @@ def identity_clash():
 def session_agent():
     """The agent part of a lane outside herdr, and of cards made in the app before they carried its terminal id."""
     return f"session-{session_id()[:12] or 'none'}"
-
-
-def lane_tag(m, w, a, pid):
-    return f"[lane {m}/{w}/{a} {pid}]"
 
 
 def git(*args, cwd=None):
@@ -474,7 +457,7 @@ def _refuse_event(d, ev):
 
 def _clear_refusals(d, pid):
     """A delivered packet never coexists with a refusal marker (10.1-r10-01). Every packet POST
-    goes through try_send, so clearing here covers `new --id` and flush alike. Events of this
+    goes through try_send, so clearing here covers all of them. Events of this
     packet that were only marked "packet refused" are released so flush POSTs them; an event's
     own refusal (a verdict on its content) is left alone. Harness errors never stop the caller
     (10.1-r12-01): an undeletable marker is reported in one line and left in place, and an
@@ -549,199 +532,12 @@ def try_send(args, d, ev=None, pid=None):
     return f"Blocked: queue unreachable ({note}); packet kept in outbox, `packet.py flush` re-sends"
 
 
-REC_TEXT = re.compile(r"\s*\(recommended\)", re.I)
-
-
-def show(doc, extra=""):
-    print(f"PACKET {doc['id']}")
-    print(f"  [{doc['door']}] {doc['title']}  ({doc['unit']} @ {doc['head_sha'][:7]})")
-    for i, o in enumerate(doc["options"], 1):
-        label = REC_TEXT.sub("", o["label"])  # the flag is the only marker: a v1 label may say it on any option
-        print(f"  {i}. {label}{'  (recommended)' if o['recommended'] else ''}")
-        if o.get("why"):
-            print(f"     {o['why']}")
-    # v2: the terminal is the card when the queue is unset or down, so it carries the same
-    # decision-order text as the queue's detail page — context, then evidence (10.4-r14-04)
-    for head, text in (("context", doc.get("context")), ("evidence", doc.get("evidence"))):
-        if text:
-            print(f"  {head}:")
-            for line in str(text).splitlines():
-                print(f"    {line}")
-    print(f"  reply: {doc['reply']}")
-    if extra:
-        print(f"  {extra}")
-
-
 # --- commands -------------------------------------------------------------------
-
-PNG_SIG = b"\x89PNG\r\n\x1a\n"
-PNG_CAP_BYTES = 1_500_000  # 2,000,000 base64 chars; same cap as the schema and the queue
-
-
-def ui_payload_errors(payload):
-    """Fail-closed checks the schema pattern cannot make: strict base64, PNG signature, byte cap,
-    and the demo-tenant declaration check (tenant must equal $DQ_UI_DEMO_TENANT; unset -> refuse). It catches a missing or wrong declaration, not a mislabelled shot."""
-    import base64
-    import binascii
-    errs = []
-    demo = os.environ.get("DQ_UI_DEMO_TENANT", "")
-    if not demo:
-        errs.append("DQ_UI_DEMO_TENANT is not set: no UI packet without a declared demo tenant")
-    elif not isinstance(payload, dict) or payload.get("tenant") != demo:
-        errs.append("payload tenant does not equal $DQ_UI_DEMO_TENANT (shots must be declared from the demo tenant)")
-    for k in ("old", "new"):
-        shot = payload.get(k) if isinstance(payload, dict) else None
-        img = shot.get("image") if isinstance(shot, dict) else None
-        if not isinstance(img, str) or not img.startswith("data:image/png;base64,"):
-            errs.append(f"/payload/{k}/image: not a PNG data URI")
-            continue
-        try:
-            raw = base64.b64decode(img.split(",", 1)[1], validate=True)
-        except (binascii.Error, ValueError):
-            errs.append(f"/payload/{k}/image: invalid base64")
-            continue
-        if not raw.startswith(PNG_SIG):
-            errs.append(f"/payload/{k}/image: decoded bytes are not a PNG")
-        elif len(raw) > PNG_CAP_BYTES:
-            errs.append(f"/payload/{k}/image: {len(raw)} bytes exceeds the {PNG_CAP_BYTES}-byte cap")
-    return errs
-
-
-# v2 caps — the same numbers as schemas/packet.schema.json's bounded-repeat patterns
-# (test_packet.py checks they agree). Checked here first so the refusal says what to cut.
-V2_CAPS = {"title": 100, "context": 400, "evidence": 4000, "label": 60, "why": 140}
-
-
-def _cut(field, text):
-    cap = V2_CAPS[field.split()[-1]]
-    return f"cut {field} to {cap} chars (now {len(text)})" if len(text) > cap else None
-
-
-def v2_errors(args, options, evidence):
-    """Refusals for a v2 `new`, each naming what to change. Empty list = go on to the schema."""
-    errs = []
-    if args.body is not None or args.body_file:
-        errs.append("v2 has no body: put the situation in --context (<= 400 chars) and file:line, "
-                    "doc refs and SHAs in --evidence; --schema-version 1 writes the legacy card")
-    if not args.context:
-        errs.append("--context is required: the situation in plain words, about 3 sentences")
-    if "\n" in args.title:
-        errs.append("title must be one line: the question")
-    for field, text in (("title", args.title), ("context", args.context or ""), ("evidence", evidence or "")):
-        errs += [e for e in [_cut(field, text)] if e]
-    for i, o in enumerate(options, 1):
-        if not o["why"]:
-            errs.append(f"option {i} needs a why: --option \"label::what changes for Alex if he picks it\"")
-        if REC_TEXT.search(o["label"]):
-            errs.append(f"drop \"(recommended)\" from option {i}'s label: --recommended N marks it")
-        if "\n" in o["label"]:
-            errs.append(f"option {i} label must be one line")
-        errs += [e for e in (_cut(f"option {i} label", o["label"]), _cut(f"option {i} why", o["why"])) if e]
-    return errs
-
 
 def send_event(args, d, ev):
     """try_send, and a caller that asked to send (--driver) and was not let is told."""
     note = try_send(args, d, ev=ev)
     return None if isinstance(note, Unsent) and not (args.driver and queue_url()) else note
-
-
-def cmd_new(args):
-    dirs = outboxes(args)
-    if args.id:
-        try:
-            d, doc, _ = find_packet(dirs, args.id)
-            note = try_send(args, d, pid=args.id)
-            show(doc, note or "(existing packet re-sent: idempotent on id)")
-            return 0
-        except LookupError:
-            pass
-        except ValueError as e:
-            print(f"packet.py: {e}", file=sys.stderr)
-            return 1
-    try:
-        head = git("rev-parse", "HEAD")
-        repo = os.path.basename(toplevel())
-        branch = git("rev-parse", "--abbrev-ref", "HEAD")
-    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
-        print(f"packet.py: cannot read repo state ({e}); run inside a git worktree", file=sys.stderr)
-        return 1
-    pid = args.id or new_id("pk")
-    m, w, a = lane_identity()
-    if a == "session-none":
-        print("packet.py: warning: no session id in the environment; this lane's identity is "
-              "shared with any other session-none lane in this repo", file=sys.stderr)
-    v2 = args.schema_version == 2
-    if v2:
-        options = []
-        for i, raw in enumerate(args.option, 1):
-            label, _, why = raw.partition("::")
-            options.append({"id": str(i), "label": label.strip(), "why": why.strip(),
-                            "recommended": i == args.recommended})
-        try:
-            evidence = args.evidence if args.evidence is not None else (
-                Path(args.evidence_file).read_text() if args.evidence_file else None)
-        except (OSError, ValueError) as e:
-            print(f"packet.py: evidence file unreadable ({e})", file=sys.stderr)
-            return 1
-        errs = v2_errors(args, options, evidence)
-    else:
-        options = [{"id": str(i), "label": lab, "recommended": i == args.recommended}
-                   for i, lab in enumerate(args.option, 1)]
-        evidence = None
-        errs = ["v1 has no --context/--evidence: drop --schema-version 1 to write a v2 card"] \
-            if (args.context or args.evidence is not None or args.evidence_file) else []
-        # 10.4-r16-03: a marker on a non-selected option is a recommendation conflict; refuse, as v2 does
-        errs += [f"drop \"(recommended)\" from option {o['id']}'s label: --recommended N marks it"
-                 for o in options if REC_TEXT.search(o["label"]) and not o["recommended"]]
-    if errs:
-        print("packet.py: refused:", file=sys.stderr)
-        for e in errs:
-            print(f"  {e}", file=sys.stderr)
-        return 1
-    if args.payload_file:
-        try:
-            payload = json.loads(Path(args.payload_file).read_text())
-        except (OSError, ValueError) as e:
-            print(f"packet.py: payload file unreadable ({e})", file=sys.stderr)
-            return 1
-    elif v2:
-        payload = {}  # generic v2: the card is title + options + context (+ evidence)
-    else:
-        try:
-            body = args.body if args.body is not None else (
-                Path(args.body_file).read_text() if args.body_file else "")
-        except (OSError, ValueError) as e:
-            print(f"packet.py: body file unreadable ({e})", file=sys.stderr)
-            return 1
-        payload = {"body": body}
-    rec = next((o for o in options if o["recommended"]), None)
-    prefill = f"Option {rec['id']}: {REC_TEXT.sub('', rec['label'])}." if rec else "ack"
-    doc = {"schema_version": args.schema_version, "id": pid, "created_at": now(), "machine": m, "workspace": w,
-           "agent": a, "repo": repo, "branch": branch, "head_sha": head, "unit": args.unit,
-           "door": args.door, "type": args.type, "title": args.title, "options": options,
-           "blocks": args.blocks, "continues_on": args.continues_on, "payload": payload,
-           "reply": f"{lane_tag(m, w, a, pid)} {prefill}"}
-    if v2:
-        doc["context"] = args.context
-        if evidence:
-            doc["evidence"] = evidence
-    if args.door == "two-way":
-        doc["reversal_cost"] = {"commits_stacked": 0, "as_of": now()}
-    errs = schema_check.validate(doc)
-    if args.type == "ui":
-        errs = errs + ui_payload_errors(payload)
-    if errs:
-        print("packet.py: refused, packet is invalid:", file=sys.stderr)
-        for e in errs:
-            print(f"  {e}", file=sys.stderr)
-        return 1
-    d = ensure_outbox(dirs[0])
-    write_json(d / f"{pid}.json", doc)
-    write_json(d / f"{pid}.state.json", {"status": "open"})
-    note = try_send(args, d, pid=pid)
-    show(doc, note)
-    return 0
 
 
 def _set_status(args, pid, status, kind, body):
@@ -964,29 +760,14 @@ def cmd_flush(args):
 
 
 def main(argv):
+    if argv[:1] == ["new"]:
+        print("packet.py: refused, nothing was written: questions are cards now, raise it with `card.py raise` (`/plan` §6.9)", file=sys.stderr)
+        return 1
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--outbox", action="append")
     common.add_argument("--driver", action="store_true")
     ap = argparse.ArgumentParser(prog="packet.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    n = sub.add_parser("new", parents=[common])
-    n.add_argument("--door", required=True, choices=["one-way", "two-way", "info"])
-    n.add_argument("--type", default="generic", choices=["data-model", "generic", "ui"])
-    n.add_argument("--title", required=True)
-    n.add_argument("--unit", required=True)
-    n.add_argument("--schema-version", type=int, default=2, choices=[1, 2])
-    n.add_argument("--option", action="append", default=[], help='v2: "LABEL::WHY"; v1: LABEL')
-    n.add_argument("--recommended", type=int, default=1)
-    n.add_argument("--context")
-    n.add_argument("--evidence")
-    n.add_argument("--evidence-file")
-    n.add_argument("--body")
-    n.add_argument("--body-file")
-    n.add_argument("--payload-file")
-    n.add_argument("--blocks", default="")
-    n.add_argument("--continues-on", default="")
-    n.add_argument("--range", help="accepted, decides nothing")
-    n.add_argument("--id")
     for name in ("close", "touch"):
         sub.add_parser(name, parents=[common]).add_argument("id")
     s = sub.add_parser("stale", parents=[common])
@@ -1003,12 +784,10 @@ def main(argv):
     c.add_argument("--lane")
     sub.add_parser("flush", parents=[common])
     args = ap.parse_args(argv)
-    if args.cmd == "new" and args.door != "info" and not args.option:
-        ap.error("new: at least one --option is required for a one-way/two-way packet")
-    if args.cmd in ("new", "close", "stale", "touch", "event") and identity_clash():
+    if args.cmd in ("close", "stale", "touch", "event") and identity_clash():
         print(f"packet.py: refused: {identity_clash()}, so whose card this is is unknown", file=sys.stderr)
         return 1
-    return {"new": cmd_new, "close": cmd_close, "stale": cmd_stale, "touch": cmd_touch,
+    return {"close": cmd_close, "stale": cmd_stale, "touch": cmd_touch,
             "event": cmd_event, "check-reply": cmd_check_reply, "flush": cmd_flush}[args.cmd](args)
 
 

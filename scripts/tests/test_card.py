@@ -838,6 +838,7 @@ class Outbox(CardBase):
         self.assertEqual(len(self.box()), 2)
 
     def test_the_address_from_the_file(self):
+        self.owned()                                             # a machine that has a queue, and no address for it here
         url = self.env.pop("DECISION_QUEUE_URL")
         self.assertIn("QUEUED", self.card("raise", self.file()))
         os.makedirs(self.tmp + "/.config/decision-queue")
@@ -845,6 +846,30 @@ class Outbox(CardBase):
             f.write(url + "\n")
         self.card("send")
         self.assertEqual(len(self.store.cards), 1)
+
+    def test_without_a_queue_the_question_goes_to_the_terminal(self):  # 13.2-switch
+        self.env.pop("DECISION_QUEUE_URL")
+        for text in (None, "none\n"):
+            if text:
+                os.makedirs(self.tmp + "/.config/decision-queue")
+                with open(self.tmp + "/.config/decision-queue/url", "w") as f:
+                    f.write(text)
+            for card in (self.file(), self.tmp + "/no-such-file"):      # said before the card is looked at
+                out = self.card("raise", card, rc=4)
+                self.assertRegex(out, r"\A[^\n]*no decision queue[^\n]*ask[^\n]*terminal[^\n]*\n\Z")
+        self.assertEqual((self.box(), self.store.cards), ([], {}))
+
+    def test_without_a_queue_a_driver_has_no_card_work(self):  # 13.2-switch: every driver runs these
+        self.env.pop("DECISION_QUEUE_URL")
+        for cmd in (("take-over", self.SCOPE), ("phase-end", self.SCOPE, "9.1", "none"), ("list", self.SCOPE)):
+            self.assertRegex(self.card(*cmd), r"\A[^\n]*no decision queue[^\n]*\n\Z")
+        self.assertEqual(self.box(), [])
+        self.assertFalse(os.path.exists(self.tmp + "/.local/state/decision-queue/turns"))
+        # what waits here is never hidden behind it
+        self.env["DECISION_QUEUE_URL"] = "http://127.0.0.1:9"
+        self.card("raise", self.file())
+        self.env.pop("DECISION_QUEUE_URL")
+        self.assertIn("Not sent yet", self.card("list", self.SCOPE, rc=1))
 
 
 class Read(CardBase):

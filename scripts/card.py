@@ -29,6 +29,8 @@ Usage:
   card.py clear ID                                  drop a refused write, once dealt with
   `-` for any text reads it from stdin. Without the queue, --scope REPO/N says whose card it is when you drive several.
 Exit: 0 done, or waiting in the outbox (it says so) · 1 refused or failed · 2 usage · 3 rulings to look at first
+      4 this machine has no queue (close_check.no_queue): nothing was written, ask in the terminal.
+        take-over, phase-end and list then have nothing to do: one line, exit 0
 """
 import argparse
 import base64
@@ -503,7 +505,18 @@ def settle(card, chosen, ask):
     return None
 
 
+def no_queue():
+    """close_check decides. A setting nobody can read is not a missing queue: the card waits in the outbox."""
+    try:
+        return load("close_check").no_queue()
+    except OSError:
+        return False
+
+
 def cmd_raise(a):
+    if no_queue():
+        print("card.py: this machine has no decision queue, nothing was written: ask your question in this terminal", file=sys.stderr)
+        return 4
     try:
         with (sys.stdin if a.card == "-" else open(a.card, encoding="utf-8")) as fh:
             card = json.load(fh)
@@ -822,6 +835,10 @@ def main(argv):
     add("clear", cmd_clear, "id")
     a = ap.parse_args(argv)
     try:
+        # What every driver runs, queue or not. A write left here from before is still listed.
+        if a.cmd in ("take-over", "phase-end", "list") and no_queue() and not (files("outbox") or files("refused")):
+            print("This machine has no decision queue, so there are no cards: nothing to do")
+            return 0
         return a.fn(a)
     except (Refuse, OSError, subprocess.SubprocessError) as exc:
         print(f"card.py: {exc}", file=sys.stderr)

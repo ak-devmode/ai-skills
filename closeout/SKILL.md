@@ -1,6 +1,6 @@
 ---
 name: closeout
-version: 1.9.0
+version: 1.10.0
 effort: high
 description: |
   Local repo self-heal after a /plan run. Consumes closeout-prep.md and leaves the
@@ -803,7 +803,9 @@ command of the turn:
 ~/Projects/ai-skills/scripts/herdr-ui.py close-self --scope <N> --report <file>
 ```
 
-`<file>` holds the scope's end report; with no report of its own, the archived `progress.md`. The command refuses, with each
+`<file>` holds the scope's end report, in the scope's own folder; with no report of its own, the archived `progress.md`. In the
+terminal version the command needs this pane's driver registration: if archiving ended it (`/plan` §11.9), register again first
+(`/plan` §5.8.2). The command refuses, with each
 reason, while the report is not saved and committed, the terminal's folder holds uncommitted work, a lane of the scope is
 open, or a card or an answer waits, and when any of that cannot be read. Do what it names and run it again; if that is not
 yours to do (the user's commit is still pending), leave the terminal open and say why in one line. It never has a `--force`.

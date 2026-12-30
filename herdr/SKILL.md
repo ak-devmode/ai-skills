@@ -1,6 +1,6 @@
 ---
 name: herdr
-version: 0.9.0
+version: 0.10.0
 description: |
   Alex's herdr WORKFLOW layer — the single source of truth for how we drive
   herdr (terminal workspace manager for AI agents) for agent work: naming, the
@@ -184,10 +184,12 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
 - **Finished: `herdr-ui.py close <lane>`, never `herdr pane close`** or closing it by hand. It ends the
   idle agent, releases the terminal (only this does; a `done` record leaves it a lane's) and keeps
   the place, so its neighbours do not grow into the hole. Only the lane's own driver may, and only when the lane has
-  finished: nothing uncommitted in its folders, no open card or packet, no undelivered answer, its hand-back
+  finished: nothing uncommitted in the folder it was started in or works in now, no open card or packet, no undelivered answer, its hand-back
   written (elsewhere than `~/.cache/lane-briefs/<scope>/handback-<task>.md`: `--handback FILE`), `lane-signal.py done`
   run, and an idle agent. What cannot be read counts as a no. `herdr-ui.py finished <lane>` gives the reasons and closes
-  nothing. `--force` is for a helper, a review terminal or an abandoned lane: it does without the hand-back and the signal,
+  nothing. A lane that another driver made, whose terminal is still there, stays that driver's, unless you took over exactly
+  that scope in this conversation. A machine without a decision queue says so with the one word `none` in `~/.config/decision-queue/url`;
+  an address that is only missing refuses. `--force` is for a helper, a review terminal or an abandoned lane: it does without the hand-back and the signal,
   and ends a program that still runs. Nothing passes over uncommitted work, a card or an answer: commit it, or have
   the lane settle it. A lane closes nothing, its own helper included: the driver does.
 - **The driver closes itself last,** when the scope's report is saved (`/closeout` §14.4).
@@ -195,7 +197,7 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
   last terminal when no empty place is left beside it (five ended by themselves, say, and you close the
   sixth); every other one stays: at the end of the run
   `herdr-ui.py close-tabs --scope <scope>` closes the app's lanes tabs without a lane; in the terminal
-  version close the tab once every slot is free.
+  version an empty tab stays for the next lanes, or Alex closes it by hand: an agent's `herdr tab close` is refused.
 - **How many (Alex, 2026-12-24):** 4-6 working agents on the MBA is normal, across all
   workspaces and both Herdrs. 7-8 is a stopgap and prints a warning. Past 8 `start` exits 4: ask Alex,
   then pass `--over`, or place the lane on homelab2026, which has no limit here. A lane opening its own

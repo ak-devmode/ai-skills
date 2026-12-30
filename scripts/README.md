@@ -284,7 +284,8 @@ The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent si
             (another terminal's may); a refused one is printed and stays in `list`
       State: ~/.local/state/decision-queue/ (mode 700): outbox/, refused/, unshown/ (words fetched, not yet printed), turns/,
              claims/ (a take-over not yet confirmed), asked/ (the turn an asker saw), lock
-      Queue address: $DECISION_QUEUE_URL, else ~/.config/decision-queue/url
+      Queue address: $DECISION_QUEUE_URL, else ~/.config/decision-queue/url. The one word `none` in that file says this machine has no
+      queue: `herdr-ui.py close` then asks for no cards. Without it, no address means that open cards are unknown, and it refuses
     answer-collector.py [--once]
     card-hook.py             the event on stdin; any failure is silence and exit 0. It runs only where these lines were added, for each of
                              SessionStart, UserPromptSubmit and Stop:

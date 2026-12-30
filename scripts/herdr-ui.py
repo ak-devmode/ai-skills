@@ -364,7 +364,7 @@ class Ui:
             return [f"only its driver closes a lane: {detail}"]
         scope, check, other = (rec or {}).get("scope"), load("close_check"), self.other_driver(g)
         if self.made_by(g, me):
-            turns = [still for s, still in self.takeovers().items() if check.one_scope(scope, s)]
+            turns = [still for s, still in self.takeovers(earlier=True).items() if check.one_scope(scope, s)]
             return [f"it is a lane of scope {scope}, which another driver took over"] if turns and not any(turns) else []
         # While the driver that made it is there, only the queue can have given the scope to this conversation, and a number alone is
         # not enough: `13` may be another repo's. A registration is this terminal's own word and takes nothing from another.
@@ -390,12 +390,12 @@ class Ui:
         return [g.get("cwd"), now]
 
     @staticmethod
-    def takeovers():
-        """{scope: whether it is still so} of the scopes this conversation took over. The file says it once was: only the queue knows
+    def takeovers(earlier=False):
+        """{scope: whether it is still so} of the scopes this conversation took over, or also an `earlier` one in this terminal. The file says it once was: only the queue knows
         whether somebody else has the scope by now."""
         card, out = load("card"), {}
         for h in card.held():
-            if h["turn"] and h["session"] and h["session"] == card.session():
+            if h["turn"] and h["session"] and (earlier or h["session"] == card.session()):
                 now = card.get(f"/api/scopes/{h['scope']}")
                 if now is None:
                     raise Stop(f"the queue does not say who drives {h['scope']} now")

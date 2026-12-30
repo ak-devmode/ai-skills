@@ -220,6 +220,10 @@ class Lanes(World):
         self.assertIn("another driver took over", self.ui(env, "finished", lane, "--force", rc=1))
         self.assertIn("another driver took over", self.ui(env, "close", lane, "--force", rc=1))
         self.assertIn(lane, self.now()["t"])
+        later = {**env, "CLAUDE_CODE_SESSION_ID": "sess-later"}                 # its terminal in a new conversation: 13-skills-r2-01
+        p = run("dispatch-log.py", "--scope", "9", "--status", "driver", "--terminal", "t1", env=later)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("another driver took over", self.ui(later, "finished", lane, "--force", rc=1))
         p = run("card.py", "take-over", "docs/9", env=env)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.ui(env, "close", lane, "--force")

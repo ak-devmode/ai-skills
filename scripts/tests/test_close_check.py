@@ -174,6 +174,21 @@ class Myself(World):
                 self.ui(env, "start", "late", "--scope", "9", "--cwd", str(self.repo), "--", "claude")
                 self.assertIn("lane late", self.left(env, me, report))
 
+    def test_a_lane_whose_terminal_is_gone_counts_only_for_its_folder(self):
+        """The log is full of lanes nobody released: without this no driver could ever close itself."""
+        for kind, own in (("app", "t99"), ("tui", "w9:p9")):
+            with self.subTest(kind=kind):
+                env, me, report = self.mine(kind)
+                def lane(scope):
+                    UI.on_log(None, "op_lane", address=own, task="old", scope=scope, status="dispatched", cwd=str(self.repo), log=str(Path(self.tmp, ".config/herdr/concurrency-log.jsonl")))
+                lane("9")
+                self.assertEqual(self.left(env, me, report), "")
+                with unittest.mock.patch.object(UI, "sh", lambda cmd, real=UI.sh, **k: (1, "", "no server") if own in cmd else real(cmd, **k)):
+                    self.assertIn("lane old", self.left(env, me, report), "no answer is not gone")
+                (self.repo / "f").write_text("x")
+                self.assertIn("is gone and left something: uncommitted work", self.left(env, me, report))
+                (self.repo / "f").unlink()
+
     def test_a_lane_never_closes_itself_so(self):
         env, me, report = self.mine("app")
         self.put("t1", labels={"lane": "1"})
@@ -228,6 +243,11 @@ class Parts(unittest.TestCase):
             self.assertEqual(CC.number(scope), n, scope)
         for a, b, same in (("13", "docs/13", True), ("docs/13", "app/13", False), ("13.1", "13.3", True), ("x", "x", False), ("1", "13", False)):
             self.assertEqual(CC.one_scope(a, b), same, (a, b))
+
+    def test_whose_lane_an_odd_name_may_be(self):
+        for theirs, may in (("9.1", True), ("x/9", True), (None, True), (" ", True), ("GoLive 9", True), ("GoLive 90", False), ("name-3", False),
+                            ("odds & ends", False), ("19", False)):
+            self.assertEqual(CC.may_be_of(theirs, "9"), may, theirs)
 
     def test_it_is_no_command(self):
         self.assertEqual(run("close_check.py").returncode, 2)

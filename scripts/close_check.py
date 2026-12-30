@@ -211,6 +211,13 @@ def one_scope(a, b):
     return number(a) is not None and number(a) == number(b) and (not (repo(a) and repo(b)) or repo(a) == repo(b))
 
 
+def may_be_of(theirs, scope):
+    """Whether a lane's record may mean `scope`. One that names no scope may; so may a name with the number anywhere in it."""
+    if number(theirs) is None:
+        return not str(theirs or "").strip() or number(scope) in [str(int(n)) for n in re.findall(r"\d+", str(theirs))]
+    return one_scope(theirs, scope)
+
+
 def open_cards(card, addresses, scope=None):
     """[reasons] from the queue: cards that wait, or whose answer nobody has acted on, asked or owned by one of `addresses`
     (<machine>/<terminal>), or of `scope`. `card`: card.py."""

@@ -399,16 +399,34 @@ class Ui:
         return why
 
     def lanes_left(self, scope, me):
-        """[reasons]: lanes of the scope that are open on any machine this Herdr knows."""
-        check, why = load("close_check"), []
-        targets = [m.get("target") for m in self.machines()]
-        if not all(targets):
-            raise Stop("a machine this Herdr knows has no ssh name, so whether a lane is open there is not known")
-        for ssh in dict.fromkeys([None, *targets]):
+        """[reasons]: lanes of the scope that are open on any machine this Herdr knows. One whose terminal is gone runs nothing any
+        more, so only what its folder still holds counts."""
+        check, why, at = load("close_check"), [], {None: None}
+        for m in self.machines():
+            if not m.get("target"):
+                raise Stop("a machine this Herdr knows has no ssh name, so whether a lane is open there is not known")
+            at.setdefault(m["target"], m.get("name") or m.get("label") or m.get("id"))
+        for ssh, machine in at.items():
             for own, rec in on_log(ssh, "op_lanes").items():
-                if check.one_scope(rec.get("scope"), scope) or check.number(rec.get("scope")) is None:
-                    why.append(f"lane {rec.get('task') or own} ({ssh or this_machine()}, {own}) is still open")
+                if not check.may_be_of(rec.get("scope"), scope):
+                    continue
+                lane = f"lane {rec.get('task') or own} ({ssh or this_machine()}, {own})"
+                if not for_address(own, machine, self.run).gone(own):
+                    why.append(f"{lane} is still open")
+                    continue
+                left = on_check(ssh, "op_left", address=own, folders=[rec.get("worktree")], finished=False)
+                why += [f"{lane} is gone and left something: {x}" for x in left]
         return why
+
+    def gone(self, lane):
+        """True only when the program itself says it has no such terminal; no answer, or no such machine, is not that."""
+        rc, *said = self.run(self.asks(lane), timeout=60)
+        for text in said if rc else []:
+            with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError):
+                error = json.loads(text)["error"]
+                if (error.get("code") or error.get("kind")) == self.GONE:
+                    return True
+        return False
 
     def close_self(self, scope, report, quiet=20, limit=900, poll=2):
         """Runs beside the driver, in a process of its own: ends its terminal once its turn is over and it has been still for `quiet`
@@ -514,7 +532,7 @@ class Ui:
 
 
 class Tui(Ui):
-    kind, PROGRAM = "tui", "herdr"
+    kind, PROGRAM, GONE = "tui", "herdr", "pane_not_found"
 
     def __init__(self, machine=None, run=None):
         super().__init__(machine, run)
@@ -545,8 +563,11 @@ class Tui(Ui):
             raise Stop(f"cannot read {lane}: {(err or out).strip()[:200]}")
         return out
 
+    def asks(self, lane):
+        return self.h + ["pane", "get", lane]
+
     def get(self, lane):
-        d = run_json(self.h + ["pane", "get", lane], run=self.run)
+        d = run_json(self.asks(lane), run=self.run)
         p = d.get("pane") if isinstance(d, dict) else None
         p = p if isinstance(p, dict) else {}
         if p.get("pane_id") != lane:
@@ -787,7 +808,7 @@ def full(t):
 
 
 class App(Ui):
-    kind, PROGRAM = "app", "hc"
+    kind, PROGRAM, GONE = "app", "hc", "not_found"
     # Holds a new lane's command until it is claimed: it waits for one word, and runs nothing when it reads another. A command
     # that is not known yet comes behind the word. -icanon: a terminal cuts a longer line at 1024 characters without it.
     # Then it says itself whether the command took its place, in the label `started`: a process of its own, no child of the command,
@@ -842,8 +863,11 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
             raise Stop(f"cannot read {lane}: {(err or out).strip()[:200]}")
         return out
 
+    def asks(self, lane):
+        return ["hc", "get", "--json", self.at(lane)]
+
     def get(self, lane):
-        g = run_json(["hc", "get", "--json", self.at(lane)], run=self.run)
+        g = run_json(self.asks(lane), run=self.run)
         if not isinstance(g, dict):
             raise Stop(f"the Herdr app does not describe {lane}: {str(g)[:80]}")
         if not self.same(g.get("address"), self.at(lane)):

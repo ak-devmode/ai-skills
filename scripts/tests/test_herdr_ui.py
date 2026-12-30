@@ -179,7 +179,7 @@ if me == "herdr":
         if t["agent"] or t["prog"]: fail(1, "", "pane is not at a shell prompt")
         claude(t)
         t["agent_name"] = p
-    elif p not in T: fail(1, "", "no such pane")
+    elif p not in T: fail(1, "", '{"error":{"code":"pane_not_found","message":"no such pane"},"id":"cli:pane:get"}')
     elif two == ["pane", "get"]: out = {"pane": pane(p)}
     elif two == ["agent", "get"]:
         if not T[p]["agent"]: fail(1, "", "agent_not_found")
@@ -512,7 +512,8 @@ class BothPrograms(Base):
     def test_terminal_passes_everything_through(self):
         env = self.world("tui")
         p = run("herdr-ui.py", "terminal", "--machine", "box", "pane", "get", "nope", env=env)
-        self.assertEqual((p.returncode, p.stdout.strip(), p.stderr.strip()), (1, '{"result": {}}', "no such pane"))
+        self.assertEqual((p.returncode, p.stdout.strip()), (1, '{"result": {}}'))
+        self.assertIn("no such pane", p.stderr)
         self.assertEqual(self.calls(), [["herdr", "--machine", "box", "pane", "get", "nope"]])
 
 

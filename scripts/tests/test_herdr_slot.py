@@ -127,6 +127,14 @@ class TestSlot(unittest.TestCase):
         self.addCleanup(env.stop)
         self.s, self.m = Server(), load("herdr-slot.py")
         self.m.sh = self.s.sh
+        real = self.m.herdr_ui
+
+        def ui():
+            """How a pane is emptied, once it may be: test_close_check.py has whether it may."""
+            mod = real()
+            mod.Ui.unfinished = lambda *a, **k: []
+            return mod
+        self.m.herdr_ui = ui
         host = mock.patch.object(self.m.socket, "gethostname", return_value="ak-mba2025.local")
         host.start()
         self.addCleanup(host.stop)
@@ -448,6 +456,12 @@ class TestGate(unittest.TestCase):
         for cmd in ("herdr pane list", "herdr worktree create --cwd x", "herdr pane split --help",
                     "git commit -m 'no herdr pane split'", "grep -rn \"herdr pane split\" .", "cat > f <<'E'\nherdr pane split\nE",
                     "~/Projects/ai-skills/scripts/herdr-pane.sh grid x", "herdr pane run w1:p1 'ls'"):
+            self.assertIsNone(d(cmd), cmd)
+        for cmd in ("herdr pane close w1:p2", "herdr --machine homelab2026 workspace close w3", "cd /x && hc kill t9", "hc rm --json t9", "x=$(hc --json kill t9)",
+                    "herdr-app do space.close --id sp1", "herdr-app do pane.close --pane pn1", "~/Projects/ai-skills/scripts/herdr-ui.py terminal pane close w1:p2",
+                    "herdr-ui.py --ui tui terminal --machine box pane close w1:p2"):
+            self.assertIn("herdr-ui.py close", d(cmd) or "", cmd)
+        for cmd in ("herdr-ui.py close t9", "herdr-slot.py free w1:p2", "herdr tab close w1:t3", "hc get t9", "docker rm -fv x", "echo 'hc kill t9'", "herdr-app do pane.rename --pane x"):
             self.assertIsNone(d(cmd), cmd)
 
 

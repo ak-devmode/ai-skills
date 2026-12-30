@@ -28,12 +28,15 @@ Usage:
   herdr-slot.py claim  [--name TASK] [--scope S] [--workspace ID] [--cwd DIR] [--machine HOST]
                        [--over] [--source SKILL]      prints `<pane> <slot a1..a6> <tab label>`
   herdr-slot.py helper [--cwd DIR] [--name TASK]      prints the pane id only
-  herdr-slot.py free   <pane> [--machine HOST] [--force]
+  herdr-slot.py free   <pane> [--machine HOST] [--handback FILE] [--force]
   herdr-slot.py status [--machine HOST]
     --scope      tab label is `<scope> lanes`; default: the lanes tab the caller sits in, else
                  the workspace's name
     --workspace  default $HERDR_WORKSPACE_ID (required with --machine)
-    --force      free a pane whose agent is still working, or that runs some other program
+    --handback   where the lane wrote its hand-back, when that is not the usual place
+    --force      free a pane whose agent is still working, or that runs some other program, or whose lane has not finished.
+                 `free` always refuses while uncommitted work, an open card or an undelivered answer would be left behind, or
+                 that cannot be found out (herdr-ui.py finished)
 Exit: 0 ok · 1 herdr call failed, or refused · 2 usage · 3 no herdr server · 4 over the limit
 """
 
@@ -432,6 +435,11 @@ def let_go(a, h):
         raise Refused("that is this session's own pane")
     ui = herdr_ui()
     tui = ui.Tui(a.machine, run=sh)
+    try:
+        tui.may_close(a.pane, a.handback, a.force)
+    except ui.Stop as exc:
+        raise Refused(str(exc))
+    p = next((p for p in h.panes() if p["pane_id"] == a.pane), p)       # that took a while
     names, pids, idle = h.foreground(a.pane)
     if not idle:
         if not pids:
@@ -502,6 +510,7 @@ def main(argv):
     s.add_argument("pane")
     s.add_argument("--machine")
     s.add_argument("--force", action="store_true")
+    s.add_argument("--handback")
     sub.add_parser("status").add_argument("--machine")
     try:
         a = ap.parse_args(argv)

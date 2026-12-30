@@ -262,7 +262,7 @@ elif me == "hc":
             fcntl.flock(turn, fcntl.LOCK_EX)
             st = json.load(open(path))
             out = {"started": None if word is None else word == "working", "status": word, "turn": 0}
-        elif a[0] == "get": out = dict(row(t), status=status(x), **({} if st["mute"] else {"labels": x["labels"], "parent": x.get("parent")}), pid=1, exit_code=x.get("exit_code"),
+        elif a[0] == "get": out = dict({k: v for k, v in row(t).items() if k != "state" or not st["nostate"]}, status=status(x), **({} if st["mute"] else {"labels": x["labels"], "parent": x.get("parent")}), pid=1, exit_code=x.get("exit_code"),
                                           foreground=front(x if time.time() > st["behind"] else {"prog": ""}))   # what is in front shows late
         elif a[0] == "read": out = x["screen"]
         elif a[0] == "label":
@@ -363,6 +363,8 @@ OWN = {"tui": {"HERDR_ENV": "1", "HERDR_PANE_ID": "w1:p1", "HERDR_WORKSPACE_ID":
 
 
 class Base(unittest.TestCase):
+    MECHANICS = True        # how a terminal is ended, once it may be: test_close_check.py has whether it may
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -377,7 +379,7 @@ class Base(unittest.TestCase):
         pin.parent.mkdir()
         pin.write_text('import socket\nsocket.gethostname = lambda: "ak-mba2025.local"\n')
         path = unittest.mock.patch.dict(os.environ, PATH=os.pathsep.join([self.tmp, os.environ["PATH"]]), PYTHONPATH=str(pin.parent))
-        for p in (host, path):
+        for p in (host, path) + ((unittest.mock.patch.object(UI.Ui, "unfinished", lambda *a, **k: []),) if self.MECHANICS else ()):
             p.start()
             self.addCleanup(p.stop)
 
@@ -387,12 +389,31 @@ class Base(unittest.TestCase):
         row = lambda: {"name": "", "cwd": "/x", "state": "live", "status": None, "agent": None, "prog": "", "screen": "", "ran": [], "got": [],
                        "labels": {}, "meta": {}, "agent_name": None, "ws": "w1", "tab": "w1:t1"}
         with open(self.state, "w") as f:
-            json.dump({"calls": [], "n": 20, "busy": False, "stuck": False, "dies": False, "behind": 0, "late": False, "linger": 0, "hold": 0, "moved": {}, "shown": {}, "lanes": "x lanes", "mute": False, "nolabel": "",
+            json.dump({"calls": [], "n": 20, "busy": False, "stuck": False, "dies": False, "behind": 0, "late": False, "linger": 0, "hold": 0, "moved": {}, "shown": {}, "lanes": "x lanes", "mute": False, "nostate": False, "nolabel": "",
                        "runs": [], "deaf": False, "mum": False, "blind": False, "immortal": False, "breaks": "", "skip": 0, "window": None,
                        "machines": [{"id": "m1", "label": "box", "name": "box", "target": "box", "state": "connected"}], "s": {"w1": {"name": "x"}} if kind == "tui" else {},
                        "t": {"w1:p1": {**row(), "prog": "claude", "agent": "claude", "status": "idle"}, "w1:p2": row()} if kind == "tui" else {"t1": row()}}, f)
         base = {k: v for k, v in os.environ.items() if not k.startswith(("HERDR_", "HC_"))}
         return {**base, **OWN[kind], "HOME": self.tmp, "FAKE_STATE": self.state, "PATH": os.pathsep.join([self.tmp, os.path.join(self.tmp, "box-bin"), os.environ["PATH"]])}
+
+    def queue(self):
+        from fake_store import FakeStore
+        q = FakeStore()
+        self.addCleanup(q.stop)
+        return q
+
+    def driver(self, env, scope):
+        """The caller's own terminal drives `scope`; what a lane must have done to be closed goes to done()."""
+        p = run("dispatch-log.py", "--scope", scope, "--task", "driver", "--status", "driver", "--pane", env.get("HERDR_PANE_ID") or env["HC_TERMINAL_ID"],
+                env={**env, "CLAUDE_CODE_SESSION_ID": "sess-driver"})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return {**env, "CLAUDE_CODE_SESSION_ID": "sess-driver", "DECISION_QUEUE_URL": self.queue().url}
+
+    def done(self, scope, task, home=""):
+        for path, text in ((f".cache/lanes/{scope}/{task}.done", "exit=0 fine\n"), (f".cache/lane-briefs/{scope}/handback-{task}.md", "# Hand-back\n")):
+            f = Path(self.tmp, home, path)
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(text)
 
     def calls(self, program=None):
         with open(self.state) as f:
@@ -425,14 +446,16 @@ class Base(unittest.TestCase):
 
 class BothPrograms(Base):
     def lane(self, kind, env, *argv):
-        return self.ui(env, "start", "fix-a", "--cwd", self.tmp, "--", *argv)
+        return self.ui(env, "start", "fix-a", "--scope", "9", "--cwd", self.tmp, "--", *argv)
 
     def test_the_same_steps_in_both(self):
         for kind, other in (("tui", "hc"), ("app", "herdr")):
             for argv in (["cat"], ["claude", "--model", "x"]):
                 with self.subTest(kind=kind, argv=argv):
-                    env = self.world(kind)
+                    env = self.driver(self.world(kind), "9") if kind == "tui" else self.world(kind)      # its close is another process
+                    self.put(lanes="9 lanes")
                     lane = self.lane(kind, env, *argv)
+                    self.done("9", "fix-a")
                     self.assertEqual(lane, {"tui": "w1:p2", "app": "t9"}[kind])
                     names = lambda: {r.split("\t")[0]: r.split("\t")[2] for r in self.ui(env, "list").splitlines()}
                     self.assertEqual(names()[lane], "fix-a")
@@ -491,6 +514,84 @@ class BothPrograms(Base):
         p = run("herdr-ui.py", "terminal", "--machine", "box", "pane", "get", "nope", env=env)
         self.assertEqual((p.returncode, p.stdout.strip(), p.stderr.strip()), (1, '{"result": {}}', "no such pane"))
         self.assertEqual(self.calls(), [["herdr", "--machine", "box", "pane", "get", "nope"]])
+
+
+def git(folder, *args):
+    subprocess.run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True, capture_output=True)
+
+
+class World(Base):
+    MECHANICS = False
+
+    def setUp(self):
+        super().setUp()
+        for name, value in (("APP_LAG", 0.02), ("LAUNCH_WAIT", 1), ("sh", in_process)):
+            p = unittest.mock.patch.object(UI, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def finished(self, kind, scope="9", **start):
+        """(env, lane): a lane of this driver with everything done, in a repo of its own with nothing uncommitted."""
+        for old in (".config/herdr/concurrency-log.jsonl",):
+            Path(self.tmp, old).unlink(missing_ok=True)
+        env = self.world(kind)
+        self.put(lanes=f"{scope} lanes")
+        self.repo = Path(self.tmp, "repo-" + os.urandom(4).hex())
+        self.repo.mkdir()
+        git(self.repo, "init", "-q")
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "x")
+        self.store = self.queue()
+        env = {**env, "CLAUDE_CODE_SESSION_ID": "sess-driver", "DECISION_QUEUE_URL": self.store.url}
+        if kind == "tui":
+            self.assertEqual(run("dispatch-log.py", "--scope", scope, "--task", "driver", "--status", "driver", "--pane", "w1:p1", env=env).returncode, 0)
+        lane = self.ui(env, "start", "fix-a", "--scope", scope, "--cwd", str(self.repo), "--", "claude")
+        self.done(scope, "fix-a")
+        self.put(lane, status="idle", cwd=str(self.repo))
+        return env, lane
+
+    def refused(self, env, lane, reason, *args):
+        """`finished` and `close` both refuse for `reason`, and the terminal and its record stay."""
+        self.assertIn(reason, self.ui(env, "finished", lane, *args, rc=1))
+        self.assertIn(reason, self.ui(env, "close", lane, *args, rc=1))
+        t = self.now()["t"]
+        self.assertTrue(lane in t and t[lane]["state"] == "live" and t[lane]["agent"] == "claude", "it still runs")
+        self.assertEqual(json.loads(Path(self.tmp, ".config/herdr/concurrency-log.jsonl").read_text().splitlines()[-1])["status"], "dispatched")
+
+    def card(self, **more):
+        c = {"id": "c-1", "scope": "docs/77", "phase": None, "state": "open", "owner": "far/t77", "decision": None, "answer": None, "said": None,
+             "waits": [], "ruling": None, "reads": [], "delivery": None, "delivery_turn": None, "content": {"asked_by": "far/t77"}, **more}
+        self.store.cards[c["id"]] = c
+
+
+class CloseFinished(World):
+    """Task 3.9's acceptance: a finished lane closes; one with uncommitted work, an open card or an undelivered answer does not."""
+
+    def test_a_finished_lane_closes(self):
+        for kind in ("app", "tui"):
+            with self.subTest(kind=kind):
+                env, lane = self.finished(kind)
+                self.assertIn("may be closed", self.ui(env, "finished", lane))
+                if kind == "app":
+                    self.ui(env, "close", lane)
+                    self.assertNotIn(lane, self.now()["t"])
+                else:                                  # ending its program needs a real one: test_herdr_slot has that
+                    self.put(lane, agent=None, status=None, prog="")
+                    self.ui(env, "close", lane)
+                    self.assertIn(lane, self.now()["t"], "its place stays")
+
+    def test_one_that_would_leave_something_behind_does_not(self):
+        def answer(lane):
+            f = Path(self.tmp, ".local/state/decision-queue/unshown/1.json")
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps({"by": "ak-mba2025/" + lane}))
+        for kind in ("app", "tui"):
+            for act, reason in ((lambda lane: (self.repo / "new.txt").write_text("x"), "uncommitted work"),
+                                (lambda lane: self.card(owner="ak-mba2025/" + lane), "card c-1 is open"), (answer, "not been shown")):
+                with self.subTest(kind=kind, reason=reason):
+                    env, lane = self.finished(kind)
+                    act(lane)
+                    self.refused(env, lane, reason, "--force")
+            Path(self.tmp, ".local/state/decision-queue/unshown/1.json").unlink()
 
 
 class Grid(Base):
@@ -817,6 +918,15 @@ class Grid(Base):
         self.ui(env, "read", lane)
         self.ui(env, "close", lane)
         self.assertNotIn(lane, self.now()["t"])
+
+    def test_a_terminal_without_a_state_gives_a_plain_message(self):
+        env = self.cockpit()
+        lane = self.lane(env, "l0")
+        self.put(nostate=True)
+        for step in (["send", lane, "x"], ["reply", lane, "[lane ak-mba2025/w1/t9 pk-12345678] x"], ["close", lane, "--force"], ["name", lane, "x"]):
+            with self.subTest(step=step):
+                self.assertIn("does not say whether", self.ui(env, *step, rc=1))
+        self.assertIn(lane, self.now()["t"])
 
     def test_only_what_has_nothing_to_lose_ends_without_force(self):
         """An editor, a program without an agent, an agent of which nothing is known: each may hold unsaved work."""
@@ -1472,9 +1582,10 @@ class LaneRecords(Base):
     def test_from_its_start_to_its_close(self):
         for kind, key in (("app", "terminal_id"), ("tui", "pane_id")):
             with self.subTest(kind=kind):
-                env = self.world(kind)
+                env = self.driver(self.world(kind), "9") if kind == "tui" else self.world(kind)
                 self.put(lanes="9 lanes")
                 lane = self.ui(env, "start", "fix-a", "--scope", "9", "--cwd", self.tmp, "--", "claude")
+                self.done("9", "fix-a")
                 r = self.log()[-1]
                 self.assertEqual((r[key], r["task"], r["scope"], r["worktree"], r["status"]), (lane, "fix-a", "9", self.tmp, "dispatched"))
                 if kind == "tui":
@@ -1721,7 +1832,7 @@ class LaneRecords(Base):
                     UI.try_post("0123abcd")
 
     def test_an_answer_of_another_shape_makes_nobody_a_driver(self):
-        pk, right = load("packet.py"), {"address": "t5", "parent": None, "labels": {}}
+        pk, right = load("packet.py"), {"address": "t5", "state": "live", "parent": None, "labels": {}}
         for answer, want in ((right, True), ([right], False), ([], False), ("t5", False), (None, False), (7, False), ({"terminal": right}, False),
                              ({**right, "address": "t6"}, False), ({**right, "address": ["t5"]}, False), ({**right, "address": None}, False)):
             with self.subTest(answer=answer):
@@ -1749,7 +1860,7 @@ class LaneRecords(Base):
                 Path(self.tmp, "hc").write_text(f"""#!/bin/sh
 echo >> '{calls}'
 [ $(wc -l < '{calls}') -eq {fails} ] && {{ echo the app is restarting >&2; exit 1; }}
-echo '{{"address": "t5", "parent": null, "labels": {{}}}}'
+echo '{{"address": "t5", "state": "live", "parent": null, "labels": {{}}}}'
 """)
                 p = run("packet.py", *args, "--driver", "--outbox", box, cwd=repo, env=env)
                 self.assertEqual((p.returncode, q.posts), (rc, []), p.stderr)

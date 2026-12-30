@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""close_check.py: what a terminal would leave behind if it were closed now (scope 13.3).
+
+Approach: op_left runs on the terminal's own machine (snapshot_lib.Host, so only this file and snapshot_lib may be used) and
+returns every reason against closing it; open_cards asks the queue from here. Neither ever answers "probably fine": what cannot
+be read is a reason like any other. herdr-ui.py puts them together and is the only caller; this is no command.
+
+`finished` False (an abandoned lane, a helper) skips the done signal and the hand-back, and nothing else.
+"""
+import datetime
+import glob
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from snapshot_lib import serve  # noqa: E402
+
+STORE = "~/.local/state/decision-queue"          # card.py's folders
+UNSENT = {"outbox": "a card or answer that is not sent", "refused": "a write the queue refused", "unshown": "an answer it has not been shown"}
+CLEAN_CLOSED = ("closed", "stale")               # packet.py: a packet nobody waits for any more
+
+
+def git(folder, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    p = subprocess.run(["git", "--no-optional-locks", "-C", folder, *args], capture_output=True, text=True, timeout=60, errors="replace", env={**env, "LC_ALL": "C"})
+    return p.returncode, p.stdout, p.stderr.strip()
+
+
+def top_of(folder):
+    """(the top of the folder's repo or '' when it is in none, why that is not known or ''). To git a damaged repo is none either,
+    so "not a git repository" is believed only where no `.git` lies above."""
+    rc, out, err = git(folder, "rev-parse", "--show-toplevel")
+    if not rc and out.strip():
+        return out.rstrip("\n"), ""
+    at = os.path.realpath(folder)
+    while not os.path.lexists(os.path.join(at, ".git")) and at != os.path.dirname(at):
+        at = os.path.dirname(at)
+    if rc and "not a git repository" in err and not os.path.lexists(os.path.join(at, ".git")):
+        return "", ""
+    return "", err[:150] or "it names no top folder"
+
+
+def dirty(folder):
+    """Why the repo of `folder` may hold uncommitted work, '' when it holds none. A folder that is gone holds none. One that is in
+    no repo is judged by the repos directly in it, as with a session started above several."""
+    if not os.path.isdir(folder):
+        return f"{folder} is no folder" if os.path.lexists(folder) else ""
+    try:
+        repo, unknown = top_of(folder)
+        if unknown:
+            return f"git does not say what is uncommitted in {folder}: {unknown}"
+        tops = [folder] if repo else [os.path.dirname(x) for x in sorted(glob.glob(os.path.join(glob.escape(folder), "*", ".git")))]
+        for top in tops:
+            rc, out, err = git(top, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", *([":/"] if top == folder else []))
+            if rc:
+                return f"git does not say what is uncommitted in {top}: {err[:150]}"
+            if out.strip():
+                rows = out.splitlines()
+                return f"uncommitted work in {top}: {rows[0].strip()}" + (f" and {len(rows) - 1} more" if rows[1:] else "")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"git does not say what is uncommitted in {folder}: {exc}"
+    return ""
+
+
+def packets(folder):
+    """As dirty(), for the questions packet.py left open in this folder's outbox."""
+    try:
+        repo, unknown = top_of(folder) if os.path.isdir(folder) else ("", "")
+    except (OSError, subprocess.SubprocessError) as exc:
+        repo, unknown = "", str(exc)
+    if unknown:
+        return [f"which packets are open in {folder} is not known: {unknown}"]
+    why = []
+    for at in sorted({folder, repo or folder}):
+        for path in sorted(glob.glob(os.path.join(glob.escape(at), ".decision-queue", "outbox", "*.json"))):
+            if path.endswith(".state.json") or os.path.basename(path).startswith("evt-"):      # an event asks nothing
+                continue
+            try:
+                with open(path[:-5] + ".state.json", encoding="utf-8") as f:
+                    status = json.load(f)["status"]
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                status = f"unknown ({type(exc).__name__})"
+            name = os.path.basename(path)[:-5]
+            if status not in CLEAN_CLOSED:
+                why.append(f"packet {name} in {at} is {status}")
+    return why
+
+
+def unsent(address):
+    """What card.py still holds here for `address` (<machine>/<terminal>)."""
+    why = []
+    for name, what in UNSENT.items():
+        folder = os.path.expanduser(f"{STORE}/{name}")
+        try:
+            files = [os.path.join(folder, x) for x in sorted(os.listdir(folder)) if x.endswith(".json")]
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            why.append(f"{folder} cannot be read: {exc}")
+            continue
+        for path in files:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    by = json.load(f)["by"]
+                if not isinstance(by, str):
+                    raise TypeError("`by` is no address")
+            except FileNotFoundError:
+                why.append(f"{path} went while it was read; ask again")
+                continue
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                why.append(f"{path} cannot be read, so whose it is is not known: {type(exc).__name__}")
+                continue
+            if by.lower() == address.lower():
+                why.append(f"{what}: {path}")
+    return why
+
+
+def when(ts):
+    """The seconds of a dispatch log's time, None when it has none."""
+    try:
+        return datetime.datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def run_name(scope):
+    return os.path.basename(str(scope or "").rstrip("/"))
+
+
+def written(path, since, what):
+    """'' when `path` is a file with something in it from after `since`: a lane before this one may have had the same name."""
+    try:
+        if not os.path.isfile(path) or not os.path.getsize(path):
+            return f"no {what}: {path}"
+        return "" if os.path.getmtime(path) >= int(since) else f"the {what} is older than this lane: {path}"
+    except OSError as exc:
+        return f"the {what} cannot be read: {exc}"
+
+
+def signalled(rec, handback):
+    since, scope, task = when(rec.get("ts")), run_name(rec.get("scope")), rec.get("task")
+    if not (since and scope and task):
+        return ["its record does not say its scope, name and start, so whether it is finished is not known"]
+    done = os.path.expanduser(f"~/.cache/lanes/{scope}/{task}.done")
+    why = [written(done, since, "done signal")]
+    if not why[0]:
+        try:
+            with open(done, encoding="utf-8", errors="replace") as f:
+                said = f.readline().strip()
+        except OSError as exc:
+            said = str(exc)
+        if not re.match(r"exit=0(\s|$)", said):
+            why = [f"its done signal says {said[:80]!r}"]
+    return why + [written(os.path.expanduser(handback or f"~/.cache/lane-briefs/{scope}/handback-{task}.md"), since, "hand-back")]
+
+
+def op_name():
+    return socket.gethostname().split(".")[0].lower()
+
+
+def op_left(address, folders, rec=None, handback=None, finished=True):
+    """[reasons] of this machine. `address`: the terminal without its machine; `rec`: the record by which a lane has it."""
+    here = sorted({os.path.expanduser(x) for x in folders if x})
+    why = [] if here else ["which folder it works in is not known"]
+    for folder in here:
+        if not os.path.isabs(folder):
+            why.append(f"{folder} is not a whole path, so what is uncommitted there is not known")
+            continue
+        why += [dirty(folder), *packets(folder)]
+    why += unsent(f"{socket.gethostname().split('.')[0]}/{address}")
+    if finished:
+        why += signalled(rec or {}, handback)
+    return list(dict.fromkeys(x for x in why if x))
+
+
+def op_saved(path, since=None):
+    """[reasons] why the scope's report is not saved: written, and committed where it is in a repo."""
+    path = os.path.expanduser(path)
+    why = written(path, since or 0, "report")
+    if why:
+        return [why]
+    folder, name = os.path.split(os.path.realpath(path))
+    try:
+        repo, unknown = top_of(folder)
+        if not repo:
+            return [f"git does not say whether the report is committed: {unknown}"] if unknown else []
+        if git(folder, "ls-files", "--error-unmatch", "--", name)[0]:
+            return [f"the report is not committed: {path}"]
+        rc, out, err = git(folder, "status", "--porcelain", "--", name)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [f"git does not say whether the report is committed: {exc}"]
+    return [f"the report has uncommitted changes: {path}"] if rc or out.strip() else []
+
+
+def number(scope):
+    """The scope's number in whatever a record calls it: `13`, `13.3`, `docs/13`, `13-name`, a path to its plan. None: none."""
+    for part in reversed(str(scope or "").rstrip("/").split("/")):
+        m = re.match(r"0*(\d+)(?=[._-]|$)", part)
+        if m:
+            return m[1]
+    return None
+
+
+def one_scope(a, b):
+    """Whether two records mean one scope. Two that name different repos (`docs/13`, `app/13`) do not; with no number, no."""
+    repo = lambda s: m[1] if (m := re.fullmatch(r"([A-Za-z0-9][\w.-]*)/\d+", str(s or ""))) and m[1] != "plans" else None
+    return number(a) is not None and number(a) == number(b) and (not (repo(a) and repo(b)) or repo(a) == repo(b))
+
+
+def open_cards(card, addresses, scope=None):
+    """[reasons] from the queue: cards that wait, or whose answer nobody has acted on, asked or owned by one of `addresses`
+    (<machine>/<terminal>), or of `scope`. `card`: card.py."""
+    try:
+        reply = card.get("/api/cards", state=card.WAITING) if card.queue_url() else None
+        if reply is None:
+            return ["whether it has an open card is not known: " + ("the queue gave no list of cards" if card.queue_url() else "no queue is set")]
+        want, why = {a.lower() for a in addresses}, []
+        for c in reply["cards"]:
+            theirs = {str(c[k] or "").lower() for k in ("asked_by", "owner")}
+            if theirs & want or scope and one_scope(c["scope"], scope):
+                why.append(f"card {c['id']} is {c['state']}")
+        return why
+    except (OSError, KeyError, TypeError, AttributeError) as exc:
+        return [f"whether it has an open card is not known: {type(exc).__name__}: {exc}"]
+
+
+if __name__ == "__main__":
+    served = serve(sys.argv[1:], globals())
+    if served is None:
+        print("close_check.py is not a command: use herdr-ui.py finished LANE", file=sys.stderr)
+        served = 2
+    sys.exit(served)

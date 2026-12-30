@@ -1,6 +1,6 @@
 ---
 name: herdr
-version: 0.8.0
+version: 0.8.1
 description: |
   Alex's herdr WORKFLOW layer — the single source of truth for how we drive
   herdr (terminal workspace manager for AI agents) for agent work: naming, the
@@ -190,9 +190,9 @@ main tab (Alex's)          "<scope> lanes" tab (the skill's)
   `herdr-ui.py close-tabs --scope <scope>` closes the app's lanes tabs without a lane; in the terminal
   version close the tab once every slot is free.
 - **How many (Alex, 2026-12-24):** 4-6 working agents on the MBA is normal, across all
-  workspaces and both Herdrs. 7-8 is a stopgap and prints a warning. Past 8 `start` exits 4: ask Alex,
-  then pass `--over`, or place the lane on homelab2026, which has no limit here. A lane opening its own
-  helper or review always passes `--over`: it never waits for that yes.
+  workspaces and both Herdrs. 7-8 is a stopgap and prints a warning. Past 8 `start` exits 4: place the lane on
+  homelab2026, which has no limit here, or queue it. A lane opening its own
+  helper or review always passes `--over`: it never waits for a place.
 - **Columns first, then rows,** if you ever build a grid by hand: a split divides only the pane it is
   given. `herdr-pane.sh grid` does it for the terminal version. Slots count column by column (a1/a2
   left, a3/a4 middle, a5/a6 right).

@@ -1,6 +1,6 @@
 ---
 name: verify
-version: 0.13.0
+version: 0.13.1
 description: |
   Independent verification of a unit of scoped work. A deterministic runner executes
   every finish-condition row the unit owns and records evidence; a judge from the
@@ -176,8 +176,8 @@ would check. At the STOP:
   accept the gate as reported. Never another run for a nit.
 - **Anything else** — fix a new defect, or reframe where the same check failed twice or a fix
   raised a new edge case, review that change, and run once more. That third run is the last: its verdict, passed or
-  not, is the unit's and goes into the phase report as it stands. The user is asked only for a
-  choice the scope does not answer (`/plan` §6.9).
+  not, is the unit's and goes into the phase report as it stands. The driver decides what
+  to do about it, and goes on (`/plan` §6.10).
 
 Lean and full runs count toward the same cap.
 

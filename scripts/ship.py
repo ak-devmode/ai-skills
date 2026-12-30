@@ -14,8 +14,8 @@ commit (never `--admin`: a review-only bot identity approves, D64), prove the de
 serving colour (D45/D58), then converge every downward edge top-down with `merge -X ours`
 heals whose hotfix edits must survive on the result tree (D37/D54/D55); a hotfix `-X ours`
 would drop is first cherry-picked down in its own PR (`downpick`). A run to main asks Alex's
-`yes` for the plan's intent hash (D42) ONCE, typed on this process's TTY or, where a decision queue is
-set up, pressed on its card (prod_yes.py), where a typed line counts only once the store says that no
+`yes` for the plan's intent hash (D42) ONCE, typed on this process's TTY or, with
+SHIP_PROD_CARD=1 and a decision queue, pressed on its card (prod_yes.py), where a typed line counts only once the store says that no
 press came before it, or gives no whole answer; a list the card cannot show whole has none; and before it writes anything, so
 nothing waits on a person mid-run; every main merge re-checks that hash and refuses a changed one.
 `[after.<level>] script` in ship.toml runs once a level is proven, given the repos it moved. A lock commit at
@@ -76,7 +76,8 @@ class IntentChanged(Stop):
     what already landed. Engine.next_step prints that command."""
 
     def __init__(self, since, effect=""):
-        super().__init__(f"intent (scopes, PRs, repos, migrations, after script) changed since the {since}{effect}; "
+        what = "scopes, PRs, repos, migrations" + (", after script" if prod_yes.on() else "")
+        super().__init__(f"intent ({what}) changed since the {since}{effect}; "
                          "this run cannot resume, start a new one")
 
 
@@ -217,13 +218,14 @@ def scope_rows(cfg, gh, scopes):
 
 
 def intent_of(cfg, spec, plan_rows, migrations):
-    """What Alex's yes is for. `after` is production's script as ship.toml writes it, so the same on every machine."""
+    """What Alex's yes is for. `after`, with the card way on: production's script as ship.toml writes it, so the same on every
+    machine. Off, the hash is the one it always was; a run planned one way and resumed the other STOPs as changed."""
     prs, top = {}, cfg["ladder"][-1]
     for scope, _, row in plan_rows:
         have = prs.setdefault(row["repo"], [])
         if row["pr"] not in have:  # two scopes may name the same PR
             have.append(row["pr"])
-    script = (cfg["after"].get(top) or {}).get("script") if spec["to"] == top else None
+    script = (cfg["after"].get(top) or {}).get("script") if prod_yes.on() and spec["to"] == top else None
     return {"scopes": sorted({s for s, _, _ in plan_rows}), "prs": prs, "migrations": migrations, "after": [script] if script else []}
 
 
@@ -839,8 +841,8 @@ class Engine:
         return False
 
     def prod_gate(self, cur=None):
-        """D42: Alex's `yes` for exactly the plan's intent, asked once per run: typed on the TTY or, where a decision queue
-        is set up, pressed on its card (prod_yes.py; which of the two counts: the queue's contract, section 13). `cur` is the hash the CLI just planned (the
+        """D42: Alex's `yes` for exactly the plan's intent, asked once per run: typed on the TTY or, with SHIP_PROD_CARD=1
+        and a decision queue, pressed on its card (prod_yes.py; which of the two counts: the queue's contract, section 13). `cur` is the hash the CLI just planned (the
         up-front ask); otherwise it is re-observed here."""
         cur = cur or make_intent_hash(self.cfg, self.gh, self.spec["scopes"], self.git, self.spec)
         if cur != self.spec["hash"]:

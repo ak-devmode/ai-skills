@@ -44,14 +44,15 @@ moved, re-waits the required checks and merges without `--admin`. Only an owner 
 
 Prod is gated in the engine, not here: a `--to main` run asks for `yes` on its own TTY ONCE,
 straight after it prints the plan and before any other read, bound to the plan's intent hash
-(scopes, PRs, repos, migrations, the after script), and re-checks that hash before every main merge.
-Where a decision queue is set up, the same question is also a card: Alex presses there or types here.
+(scopes, PRs, repos, migrations; with the card on, below, also the after script), and re-checks that hash before every main merge.
+The yes is typed there. Only with `SHIP_PROD_CARD=1` (off by default; never set it yourself) and a decision queue is the
+same question also a card: Alex presses there or types here.
 Which of the two counts, and every way to a yes, is in the queue's contract (dev-workbench
 `queue/docs/card-contract.md` 13.3, 13.4, 13.7). A list the card cannot show whole
 (`--whole-tip`, a repo with its own `script` or without a production level, a path that is not plain ASCII) gets no card: he types. The run still needs its terminal, and only the run takes a press: never read,
 decide or type for him. The `yes` is
-kept in the run's journal, so a resume of the same intent never asks again; a changed intent
-does (Alex, 2026-12-29). Never write a `prod-confirm` journal line yourself. Everything after the `yes` — staging, main, the deploy proofs,
+kept in the run's journal, so a resume of the same intent does not ask again; a changed intent
+needs a new run, which asks (Alex, 2026-12-29). Never write a `prod-confirm` journal line yourself. Everything after the `yes` — staging, main, the deploy proofs,
 the `[after.main]` script — runs unattended (Alex, 2026-12-25: a run that waits for him halfway
 is a run that did not happen). The run to main is Alex's to launch (§3.3, Alex 72): this skill
 hands him the one `run … --to main` line and never runs it, resumes it or types into its pane
@@ -202,7 +203,7 @@ python3 -u ~/Projects/ai-skills/scripts/ship.py run --config <docs>/ship.toml --
 ```
 
 — never through `herdr-ui.py start` or `send`, `send-keys` or this skill's Bash tool. The `yes` it takes,
-typed or pressed on its card, is the prod gate. Reading that pane to relay events (§3.4) is fine; writing to it is not.
+typed (or, with the card on, pressed), is the prod gate. Reading that pane to relay events (§3.4) is fine; writing to it is not.
 Watch it with the `wait` line below and report its `DONE` or `STOP`. A staging-only run:
 
 ```

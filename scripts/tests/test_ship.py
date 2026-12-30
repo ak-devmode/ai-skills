@@ -1529,6 +1529,21 @@ class ProdGate(Fixture):
         self.assertEqual(self.ship("resume", rid), 0, self.out)
         self.assertEqual(len(self.asked), 1)
 
+    def test_the_after_script_is_in_the_hash_with_the_card_way_on(self):  # 13.1; off, the hash and the words are the ones before
+        gh, spec, seen = self.gh, {"scopes": ["s1"], "to": "main"}, {}
+        for on in ("", "1"):
+            for script in ("", "/bin/echo"):
+                self.config({"svc": ""}, extra="")
+                if script:
+                    with open(self.cfg, "a") as fh:
+                        fh.write(f'[after.main]\nscript = "{script}"\n')
+                with mock.patch.dict(os.environ, SHIP_PROD_CARD=on):
+                    seen[on, script] = ship.make_intent_hash(ship.load_config(self.cfg), gh, spec["scopes"], None, spec)
+                    self.assertEqual("after script" in str(ship.IntentChanged("yes")), bool(on))
+        self.assertEqual(seen["", "/bin/echo"], seen["", ""])
+        self.assertEqual(seen["1", ""], seen["", ""])
+        self.assertNotEqual(seen["1", "/bin/echo"], seen["1", ""])
+
     def test_a_run_is_locked_before_its_id_can_be_seen(self):  # 13.3-ship-r2-11
         inner = []
 
@@ -1662,7 +1677,7 @@ class ProdGate(Fixture):
                     fh.write(sl.prblock_add(text, ["develop", "staging", "main"], "svc", 2, "1.2", "pr 2"))
         self.gh.on_merge = grow
         self.assertEqual(self.run_to("main", "s1"), 1)
-        self.assertIn("intent (scopes, PRs, repos, migrations, after script) changed", self.stop())
+        self.assertIn("intent (scopes, PRs, repos, migrations) changed", self.stop())
         self.assertEqual(len(self.asked), 1)
         self.assertNotIn("main", [b for _, b, _ in self.gh.merges])
 
@@ -1679,7 +1694,7 @@ class ProdGate(Fixture):
         self.assertEqual(self.ship("run", "--config", self.cfg, "--to", "main", "--fast", "s1"), 1, self.out)
         old = self.stop().split()[1].rstrip(":")
         for _ in range(2):  # the old run stays refused, and says the same each time
-            self.assertIn("intent (scopes, PRs, repos, migrations, after script) changed", self.stop())
+            self.assertIn("intent (scopes, PRs, repos, migrations) changed", self.stop())
             self.assertNotIn("ship.py resume", self.stop())
             step = shlex.split(self.stop().split(" — then: ship.py ")[1])
             self.assertEqual(step, ["run", "--config", self.cfg, "--to", "main", "--fast", "s1"])
@@ -1706,7 +1721,7 @@ class ProdGate(Fixture):
         self.assertEqual(len(self.asked), 1)
         self.assertEqual(main_merges, [], "gh.merge must never be called for main")
         self.assertNotIn("main", [b for _, b, _ in self.gh.merges])
-        self.assertIn("intent (scopes, PRs, repos, migrations, after script) changed", self.stop())
+        self.assertIn("intent (scopes, PRs, repos, migrations) changed", self.stop())
         self.assertEqual(sum(1 for ln in self.out if ln.startswith("STOP")), 1)
 
     def test_intent_change_after_the_yes_and_before_the_main_merge_refuses(self):  # verify 11.1

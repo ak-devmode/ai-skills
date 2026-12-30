@@ -1,6 +1,9 @@
 """Alex's one yes for production (scope 13.3): a press on the queue's card, or typed where ship.py waits.
 
-Approach: ship.py's prod_gate makes one Ask per question, only when a queue address is set and it would ask in the terminal.
+Off unless SHIP_PROD_CARD is "1" (`on`): then nothing here opens the queue, the card's code or the terminal, and ship.py asks as
+it did before there were cards. It stays off until the ways to a wrong release or a lost "Not now" that the last review found are closed.
+
+Approach: ship.py's prod_gate makes one Ask per question, only when it is on, a queue address is set and it would ask in the terminal.
 The main thread reads the terminal. A second thread talks to the queue: it raises the card, says every few seconds that this
 run waits, and looks in the reply for a press. A card belongs to its run for good: nothing here reads or closes another run's.
 A queue that is down, slow or talking nonsense costs a line on the terminal and never the typing. A typed line counts only
@@ -344,8 +347,15 @@ def finish(card, cid, scope, body, journal, out):
         out(f"card {cid}: not closed ({how}{': ' + plain(card.explain(reply), 200) if reply else ''}); what counted here stays as it is")
 
 
+def on():
+    """The one switch of the card way: raising a card, telling one what an earlier try decided, the after script in the intent hash."""
+    return os.environ.get("SHIP_PROD_CARD") == "1"
+
+
 def start(eng, promotion):
-    """The Ask for this run's question, or None: no queue address, so the terminal alone, as ever."""
+    """The Ask for this run's question, or None: switched off or no queue address, so the terminal alone, as ever."""
+    if not on():
+        return None
     try:
         card = load_card()
         if not card.queue_url():
@@ -363,7 +373,9 @@ def start(eng, promotion):
 
 def settle(eng, es):
     """What this very run decided before, by its journal `es`, and ended before its card said so. Whatever stops it next, its
-    card says it. The caller holds the run's lock."""
+    card says it. The caller holds the run's lock. Switched off it stays in the journal, for a resume with the card on."""
+    if not on():
+        return
     try:
         left = closing(es)
         card = load_card() if left else None

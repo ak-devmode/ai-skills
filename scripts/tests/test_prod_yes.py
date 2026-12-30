@@ -6,6 +6,7 @@ device: a pty whose far end the test types on. EndToEnd runs whole promotions ov
 """
 import contextlib
 import fcntl
+import gc
 import os
 import select
 import subprocess
@@ -75,6 +76,7 @@ class World(CardBase):
 
     def setUp(self):
         super().setUp()
+        self.env["SHIP_PROD_CARD"] = "1"
         home = mock.patch.dict(os.environ, self.env)
         home.start()
         self.addCleanup(home.stop)
@@ -736,6 +738,52 @@ class WithoutAQueue(World):
         self.assertEqual(len(self.out), 1)
 
 
+class SwitchedOff(World):
+    """A queue address, and SHIP_PROD_CARD not "1": the way without a queue, whatever the address says."""
+
+    def gate(self, line, **env):
+        """What a person and the disk see of one question answered with `line`."""
+        asked, before = [], len(self.out)
+        self.tty.type("a card asked\n")                                # on the terminal only a card's question reads
+        with mock.patch.object(ship, "tty_ask", lambda prompt: asked.append(prompt) or line), self.as_(DRIVER), mock.patch.dict(os.environ, env):
+            os.environ["SHIP_HOME"] = self.tmp + "/ship"
+            self.n += 1
+            eng = self.engine(run=f"r{self.n}")
+            self.assertTrue(eng.hold())
+            try:
+                eng.prod_gate(SAME)
+                end = None
+            except ship.Stop as exc:
+                end = str(exc)
+        kept = [{k: v for k, v in e.items() if k != "t"} for e in self.journal(f"r{self.n}")]
+        return asked, end, self.out[before:], kept, sorted(os.listdir(f"{self.tmp}/ship/runs/r{self.n}"))
+
+    def test_it_is_the_way_without_a_queue(self):
+        for line in ("yes\n", "no\n", "", None):
+            want = self.gate(line, DECISION_QUEUE_URL="none", SHIP_PROD_CARD="1")
+            for value in ("", "0", "yes", "true", " 1"):
+                with self.subTest(line=line, value=value):
+                    self.assertEqual(self.gate(line, SHIP_PROD_CARD=value), want)
+        self.assertEqual((self.store.calls, self.store.cards), ([], {}))
+        self.assertEqual([f for d, _, fs in os.walk(self.tmp + "/.cache") for f in fs], [])
+
+    def test_a_resume_sends_nothing_of_an_earlier_card(self):
+        """Turned off between a press and its resume: the kept yes counts, and the card's end stays in the journal for later."""
+        with mock.patch.object(py.Ask, "close", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.asks(lambda: self.store.press(until(lambda: next(iter(self.store.waits_at), None)), "promote"))
+        quiet()
+        gc.collect()                                                  # the dead run lets go of its lock
+        calls, asked = len(self.store.calls), []
+        for value, sent in (("", False), ("1", True)):
+            with self.subTest(value), self.as_(DRIVER), mock.patch.object(ship, "tty_ask", asked.append), mock.patch.dict(os.environ, SHIP_PROD_CARD=value):
+                eng = self.engine()
+                self.assertTrue(eng.hold())
+                eng.prod_gate(SAME)
+                eng._held.close()
+                self.assertEqual(len(self.store.calls) > calls, sent)
+        self.assertEqual(asked, [])
+
+
 LADDER = 'ladder = ["develop", "staging", "main"]'            # as test_ship.py's config writes it
 
 
@@ -756,7 +804,7 @@ class EndToEnd(test_ship.Fixture):
         os.makedirs(self.t + "/home")
         os.symlink(self.t, self.t + "/home/Projects")
         for patch in (mock.patch.object(py, "TTY", self.tty.name), mock.patch.object(py, "EVERY", 0.1),
-                      mock.patch.dict(os.environ, DECISION_QUEUE_URL=self.store.url, HOME=self.t + "/home", HERDR_PANE_ID=DRIVER)):
+                      mock.patch.dict(os.environ, SHIP_PROD_CARD="1", DECISION_QUEUE_URL=self.store.url, HOME=self.t + "/home", HERDR_PANE_ID=DRIVER)):
             patch.start()
             self.addCleanup(patch.stop)
         real = py.load_card
@@ -840,6 +888,16 @@ class EndToEnd(test_ship.Fixture):
         self.assertEqual(self.resume(run), 1)
         self.assertIn("the ladder was develop > staging > main", self.out[-1])
         self.assertEqual(self.gh.merges, [])
+
+    def test_switched_off_a_whole_run_asks_the_queue_nothing(self):
+        os.environ["SHIP_PROD_CARD"] = ""
+        self.tty.type("a card asked\n")
+        asked = []
+        with mock.patch.object(ship, "tty_ask", lambda prompt: asked.append(prompt) or "yes\n"):
+            self.assertEqual(self.promote("main"), 0, self.out)
+        self.assertEqual((len(asked), self.store.calls), (1, []))
+        self.assertNotIn("Type yes", self.tty.seen)
+        self.assertIn("main", [b for _, b, _ in self.gh.merges])
 
     def test_staging_raises_no_card(self):
         self.assertEqual(self.promote("staging"), 0, self.out)

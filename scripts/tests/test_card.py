@@ -885,6 +885,19 @@ class Outbox(CardBase):
         self.env.pop("DECISION_QUEUE_URL")
         self.assertIn("Not sent yet", self.card("list", self.SCOPE, rc=1))
 
+    def test_a_phase_end_without_its_phase_is_not_readable(self):  # 13.2-switch-r2-15: it was a KeyError
+        self.card("take-over", self.SCOPE)
+        self.store.down = True
+        self.card("phase-end", self.SCOPE, "9.1", "none", rc=1)
+        box = f"{self.tmp}/.local/state/decision-queue/outbox"
+        name, = os.listdir(box)
+        with open(f"{box}/{name}") as f:
+            doc = json.load(f)
+        del doc["body"]["phase"]
+        with open(f"{box}/{name}", "w") as f:
+            json.dump(doc, f)
+        self.assertIn("cannot be read", self.card("phase-end", self.SCOPE, "9.1", "none", rc=1))
+
     def test_what_is_left_here_is_not_hidden_without_a_queue(self):  # 13.2-switch-r1-12
         self.env.pop("DECISION_QUEUE_URL")
         for box in ("outbox", "refused", "unshown"):
@@ -894,6 +907,7 @@ class Outbox(CardBase):
                 with open(folder + "/1.json", "w") as f:
                     f.write("not json")
                 self.assertIn("cannot be read", self.card("list", self.SCOPE, rc=1))
+                self.assertIn("cannot be read", self.card("list", rc=1))        # r2-10: with no scope, too
                 for cmd in (("take-over", self.SCOPE), ("phase-end", self.SCOPE, "9.1", "none")):
                     self.assertNotIn("nothing to do", self.card(*cmd, rc=1))
                 os.unlink(folder + "/1.json")

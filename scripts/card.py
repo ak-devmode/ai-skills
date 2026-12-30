@@ -170,7 +170,8 @@ def whole(name, doc):
     at = {"cards": "/api/cards", "phase-end": f"/api/scopes/{doc['scope']}/phase-end"}.get(what, f"/api/cards/{card}/{what}")
     if what not in DONE or doc["path"] != at or not card and what != "phase-end" or name == "unshown" and what != "read":
         return False
-    return has(doc["body"], {"id": str, **({"question": str} if what == "cards" else {"turn": (str, NONE)} if what == "read" else {})})
+    more = {"cards": {"question": str}, "read": {"turn": (str, NONE)}, "phase-end": {"turn": str, "phase": str, "next_phase": (str, NONE)}}
+    return has(doc["body"], {"id": str, **more.get(what, {})})
 
 
 def files(name, bad=None):
@@ -775,7 +776,7 @@ def line(i):
 
 def cmd_list(a):
     scopes = [check_scope(a.scope)] if a.scope else sorted({h["scope"] for h in held()})
-    lost = False
+    lost, bad = False, []
     for scope in scopes:
         got = get("/api/cards", scope=scope, state=WAITING)
         lost = lost or got is None
@@ -787,9 +788,9 @@ def cmd_list(a):
         print("This terminal drives no scope; name one")
     for name, head in (("outbox", "Not sent yet"), ("refused", "Refused; deal with it, then card.py clear ID"),
                        ("unshown", "His words may not have been shown; card.py read ID")):
-        for n, (_, i) in enumerate(files(name)):
+        for n, (_, i) in enumerate(files(name, bad)):
             print((f"{head}:\n" if not n else "") + f"  {line(i)}")
-    return 1 if lost else 0
+    return 1 if lost or bad else 0
 
 
 def cmd_send(a):

@@ -928,23 +928,32 @@ class Engine:
         if self.proven(lv, repo, sha):
             return "done"
         rc, g, wf = self.rc(repo), self.git(repo), self.cd_workflow(repo, lv)
-        st = self.gh.cd_run(rc["slug"], lv, sha, wf)
+        st, proof = self.gh.cd_run(rc["slug"], lv, sha, wf), sha
         if st in (None, "pending"):
             return self.wait(("cd", lv, repo, sha), f"{repo} CD for {sha[:8]}")
+        if st == "cancelled":  # a later push's run cancelled it; that run deployed `sha` too
+            later = self.carried(g, rc["slug"], lv, sha, wf)
+            if later == "pending":
+                return self.wait(("cd", lv, repo, sha), f"{repo} CD for {sha[:8]} (cancelled; a later run carries it)")
+            if later:
+                self.journal(event="cd-carried", repo=repo, level=lv, sha=sha, by=later)
+                st, proof = "success", later
         self.emit(lv, repo, n, "cd", "ok" if st == "success" else "fail", ref=merged)
+        if st == "cancelled":
+            raise Stop(f"{repo} {lv} CD failed for {sha[:8]}: cancelled, and no later run on {lv} succeeded")
         if st != "success":
             raise Stop(f"{repo} {lv} CD failed for {sha[:8]}")
         t = sl.deploy_target(self.cfg, repo, lv)
         if sl.workflow_proof(self.cfg, repo):
             self.journal(event="proof", repo=repo, level=lv, sha=sha,
-                         why=f'proof = "workflow": {os.path.basename(wf)} succeeded for {sha[:8]}, no host read')
+                         why=f'proof = "workflow": {os.path.basename(wf)} succeeded for {proof[:8]}, no host read')
             self.emit(lv, repo, n, "deploy", "ok", ref=merged)
             return "done"
         nginx = t.get("serve_port") is None
         obs = self.host.serving(self.cfg["envs"].get(lv, lv), t)
-        ok, why, code = sl.judge_proof(obs, sha, rc.get("migrates", False), nginx=nginx)
+        ok, why, code = sl.judge_proof(obs, proof, rc.get("migrates", False), nginx=nginx)
         if not ok and code == "image":
-            later = self.superseded(g, obs, sha)
+            later = self.superseded(g, obs, proof)
             if later:
                 ok, why, code = sl.judge_proof(obs, later, rc.get("migrates", False), nginx=nginx)
                 why = f"superseded by {later[:8]}: {why}"
@@ -984,6 +993,18 @@ class Engine:
         if c and not c.startswith(h):
             return None
         return c if c and c != sha and g.ok("merge-base", "--is-ancestor", sha, c) else None
+
+    def carried(self, g, slug, lv, sha, wf):
+        """For `sha` whose CD run on `lv` was cancelled: the newest later first-parent commit of `lv`
+        whose run succeeded (it deployed `sha` with it), "pending" while a later run is still going,
+        else None. A cancelled run is a later push taking its place, not a failed deploy."""
+        pending = False
+        for c in g.run("rev-list", "--first-parent", "-n", "20", f"{sha}..origin/{lv}").split():
+            st = self.gh.cd_run(slug, lv, c, wf)
+            if st == "success":
+                return c
+            pending = pending or st == "pending"
+        return "pending" if pending else None
 
     def heal(self, hi, lo, repo):
         """One downward edge: `merge -X ours origin/hi` into lo via a PR, hotfixes contained. Done only

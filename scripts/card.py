@@ -938,8 +938,9 @@ def round_trip(wait, pause, stop=(), **more):
             raise Refuse(f"the card is {view['state']}: something else closed it")
         step = "tell this terminal"
         print("Pressed. Waiting for the collector to tell this terminal", flush=True)
-        view = until(lambda v: (v["delivery"] or {}).get("result") == "told", TOLD, lambda v: f"the collector did not within {TOLD} seconds: " + (
+        view = until(lambda v: (v["delivery"] or {}).get("result") in ("told", "read"), TOLD, lambda v: f"the collector did not within {TOLD} seconds: " + (
             f"{v['delivery']['result']} {v['delivery']['why'] or ''}".strip() if v["delivery"] else "it reported nothing. Does it run?"))
+        early = view["delivery"]["result"] == "read"     # only the owner's terminal can, once the collector or the hook has told it
         step = "read the answer"
         code, said = quietly("read", cid)
         if code or f"card {cid}: {question}. Will you?\n" not in said or f", option {want}. His exact words:\n{BUTTONS[want]}\n" not in said \
@@ -963,7 +964,8 @@ def round_trip(wait, pause, stop=(), **more):
             print(f"The test card {cid} is " + (f"NOT known to be closed: {left}" if left else "closed"))
         return 1
     drop(turn_file(TEST))
-    print(f"PASSED: {cid} was raised by {me}, pressed ({BUTTONS[want]}), told to {me}, read there and closed")
+    print(f"PASSED: {cid} was raised by {me}, pressed ({BUTTONS[want]}), told to {me}, read there and closed" + (
+        ". It was read there before this command saw it told" if early else ""))
     return 0
 
 

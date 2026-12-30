@@ -59,11 +59,16 @@ class SelfTest(Collect):
         self.assertEqual((k["environment"], k["kind"], k["door"], k["asked_by"]), ("none", "decision", "two-way", AT[DRIVER]))
         want = {"1": "Green", "2": "Blue"}[self.store.cards[out]["answer"]["option"]]
         self.assertEqual(k["question"], f"Test only: please press {want}. Will you?")   # so he can do it from the phone
-        self.assertNotIn("pattern", k)                          # so he cannot keep the answer as a ruling
+        self.assertFalse(k.get("pattern"))                          # so he cannot keep the answer as a ruling
 
     def card_of(self, out):
         self.assertIn("PASSED", out)
         return re.search(r"Test card (cd-\w+)", out).group(1)
+
+    def test_the_told_agent_reads_it_first(self):
+        out, cid = self.live(self.press, lambda c, w: (self.collect(c, w), CARD.quietly("read", c)), rc=0, told=2)
+        self.assertEqual((self.card_of(out), self.stands(cid)), (cid, "decided"))
+        self.assertIn("read there before this command", out)
 
     def test_nobody_presses(self):
         out, cid = self.live(self.nothing, wait="0")
@@ -84,7 +89,7 @@ class SelfTest(Collect):
         self.failed(out, "tell this terminal.*blocked .*no agent runs there", cid, "decided")
 
     def test_something_else_closed_it(self):
-        out, cid = self.live(lambda c, w: self.store.move(self.store.cards[c], "expired"))
+        out, cid = self.live(lambda c, w: CARD.quietly("expire", c, "x"))
         self.failed(out, "his press. the card is expired", cid, "expired")
 
     def test_he_presses_while_it_gives_up(self):

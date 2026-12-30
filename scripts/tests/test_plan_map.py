@@ -31,7 +31,7 @@ class Map(Base):
 
     def setUp(self):
         super().setUp()
-        self.folder = Path(self.tmp, "plans/90-garden")
+        self.folder = Path(os.path.realpath(self.tmp), "plans/90-garden")
         self.folder.mkdir(parents=True)
         self.mod = Path(self.tmp, ".config/herdr-app/mods/planmap")
         self.mod.mkdir(parents=True)
@@ -121,13 +121,44 @@ class Map(Base):
                 self.assertEqual(self.tabs(), before, "a person divided it so, and it stays where it is")
 
     def test_a_map_whose_driver_has_ended_gives_way(self):
-        """Gone, finished, or a shell with nothing in it. A driver at work, a map of another scope, and one nobody can tell stay."""
-        live = {"prog": "claude", "agent": "claude", "status": "idle"}
-        env = self.app(tab("gone", self.mapped("t99"), "pn2"), tab("other scope", self.mapped("t98", "/other/91-x"), "pn3"), tab("at work", self.mapped("t5"), "pn4"),
-                       tab("finished", self.mapped("t6"), "pn5"), tab("shell", self.mapped("t7"), "pn6"), tab("odd", self.mapped("t1;x"), "pn7"))
-        self.more(t5=live, t6={"state": "finished"}, t7={})
+        """Gone, finished, or a shell with nothing in it. A map of another scope stays."""
+        env = self.app(tab("gone", self.mapped("t99"), "pn2"), tab("other scope", self.mapped("t98", "/other/91-x"), "pn3"),
+                       tab("finished", self.mapped("t6"), "pn5"), tab("shell", self.mapped("t7"), "pn6"))
+        self.more(t6={"state": "finished"}, t7={})
         self.assertEqual(self.register(env), "")
-        self.assertEqual(self.tabs(), ["1", self.NAME, "other scope", "at work", "odd"])
+        self.assertEqual(self.tabs(), ["1", self.NAME, "other scope"])
+
+    def test_a_scope_has_one_map(self):                              # 13.4-start-r2-07
+        """Its other driver is at work, or nobody can tell: that map stays and is the only one."""
+        for name, driver in (("at work", "t5"), ("odd", "t1;x")):
+            for there in (True, False):
+                with self.subTest(name=name, there=there):
+                    env = self.app(*([tab(name, self.mapped(driver), "pn4")] if there else []))
+                    self.more(t5={"prog": "claude", "agent": "claude", "status": "idle"})
+                    if not there:
+                        self.put(s={**self.now()["s"], "sp2": {"name": "y", "folder": "/y", "tabs": {"tb9": tab(name, self.mapped(driver), "pn9")}}})
+                    self.assertIn("has the map of this scope", self.register(env))
+                    self.assertEqual((self.tabs(), self.label()), (["1", name] if there else ["1"], None), "with the label the switch would make a second")
+
+    def test_a_folder_has_one_name(self):                            # 13.4-start-r2-08
+        env = self.app()
+        Path(self.tmp, "link").symlink_to(self.folder.parent)
+        for folder in (Path(self.tmp, "link/90-garden"), self.folder):
+            self.assertEqual(self.register(env, folder=folder), "")
+            self.assertEqual((self.label(), self.tabs()), (str(self.folder), ["1", self.NAME]))
+        self.assertEqual(self.now()["s"]["sp1"]["tabs"][next(k for k, t in self.now()["s"]["sp1"]["tabs"].items() if t["name"] == self.NAME)]["root"]["content"],
+                         self.mapped("t1"))
+
+    def test_what_the_window_shows_in_the_end_counts(self):          # 13.4-start-r2-09
+        for name, state, old, why in (("the old map is still there", {"noop": "pane.close"}, [tab("gone", self.mapped("t99"), "pn2")], "old map"),
+                                      ("another mod came up", {"othermod": "toast"}, [], "does not show")):
+            with self.subTest(name=name):
+                env = self.app(*old)
+                self.put(**state)
+                with unittest.mock.patch.dict(os.environ, env, clear=True), unittest.mock.patch.object(UI, "SHOW_WAIT", 0.3), \
+                        self.assertRaisesRegex(UI.Stop, "the plan map is there, but .*" + why):
+                    UI.App().plan_map(str(self.folder))
+                self.put(noop="", othermod="")
 
     def test_a_terminal_beside_an_old_map_stays(self):               # 13.4-start-r1-06
         env = self.app(tab("both", self.mapped("t99"), "pn2", ({"terminal": "t7"}, "pn3")))

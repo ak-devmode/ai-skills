@@ -317,7 +317,7 @@ else:
     elif a[1] == st.get("noop"): out = {"ok": True}         # it says yes and does nothing
     elif a[1] == "tab.new" and opt("--mod"):
         k, p = "tb%d" % number(), "pn%d" % number()
-        S[opt("--space")]["tabs"][k] = {"name": opt("--name"), "terminals": [], "root": block(p, {"mod": opt("--mod"), "props": json.loads(opt("--props"))})}
+        S[opt("--space")]["tabs"][k] = {"name": opt("--name"), "terminals": [], "root": block(p, {"mod": st.get("othermod") or opt("--mod"), "props": json.loads(opt("--props"))})}
         out = {"space": opt("--space"), "tab": k, "pane": p}
     elif a[1] == "tab.new":
         if st["busy"]: tab(opt("--space"), "someone else's", "/theirs")

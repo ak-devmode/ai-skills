@@ -342,7 +342,8 @@ class Ui:
         why += ask(lambda: on_check(there[0], "op_left", address=own, folders=[(rec or {}).get("worktree"), *here],
                                     rec=rec, handback=handback, finished=not force and bool(rec))) or []
         why += ask(lambda: load("close_check").open_cards(load("card"), [f"{self.host_of(there[0], host or self.m)}/{own}"],
-                                                             far=on_check(there[0], "op_queue") if there[0] else None, say=self.say)) or []
+                                                             far=on_check(there[0], "op_queue") if there[0] else None,
+                                                             used=on_check(there[0], "op_used", address=own), say=self.say)) or []
         return why
 
     def host_of(self, ssh, machine):
@@ -388,17 +389,28 @@ class Ui:
         return [g.get("cwd"), now]
 
     @staticmethod
-    def taken():
-        """The scopes this conversation took over in the queue."""
-        card = load("card")
-        return [h["scope"] for h in card.held() if h["session"] and h["session"] == card.session()]
+    def takeovers():
+        """{scope: whether it is still so} of the scopes this conversation took over. The file says it once was: only the queue knows
+        whether somebody else has the scope by now."""
+        card, out = load("card"), {}
+        for h in card.held():
+            if h["turn"] and h["session"] and h["session"] == card.session():
+                now = card.get(f"/api/scopes/{h['scope']}")
+                if now is None:
+                    raise Stop(f"the queue does not say who drives {h['scope']} now")
+                out[h["scope"]] = now["turn"] == h["turn"] and str(now.get("owner")).lower() == card.address().lower()
+        return out
+
+    def taken(self):
+        return [s for s, still in self.takeovers().items() if still]
 
     def scopes(self, me):
-        """The scopes this conversation drives: those it took over, and the one it registered for."""
-        packet = load("packet")
+        """The scopes this conversation drives: those it took over, and the one it registered for unless somebody took that over since."""
+        packet, one_scope, took = load("packet"), load("close_check").one_scope, self.takeovers()
         rec, _ = packet.driver_registration(me)
         mine = rec and rec.get("scope") and rec.get("session") and rec["session"] == packet.session_id()
-        return self.taken() + ([rec["scope"]] if mine else [])
+        lost = mine and any(one_scope(rec["scope"], s) for s, still in took.items() if not still)
+        return [s for s, still in took.items() if still] + ([rec["scope"]] if mine and not lost else [])
 
     def may_close(self, lane, handback=None, force=False):
         why = self.unfinished(lane, handback, force)
@@ -422,13 +434,17 @@ class Ui:
             return [f"only a driver closes itself: {detail}"]
         rec, _ = packet.driver_registration(me)
         ask(lambda: [] if check.number(scope) else [f"{scope!r} names no scope"])
-        drives = self.scopes(me)
-        ask(lambda: [] if not drives and self.kind == "app" or any(check.one_scope(scope, s) for s in drives) else [f"this terminal does not drive scope {scope}"])
+
+        def driven():
+            drives = self.scopes(me)
+            took = any(check.one_scope(scope, s) for s in self.takeovers())
+            return [] if any(check.one_scope(scope, s) for s in drives) or not drives and not took and self.kind == "app" else [f"this terminal does not drive scope {scope}"]
+        ask(driven)
         ask(lambda: check.op_saved(report, scope, check.when((rec or {}).get("ts"))))
         g = self.get(me)
         ask(lambda: check.op_left(me, [*self.folders(g), os.getcwd()], finished=False))
         ask(lambda: self.lanes_left(scope, me))
-        ask(lambda: check.open_cards(load("card"), [f"{this_machine()}/{me}"], scope, say=self.say))
+        ask(lambda: check.open_cards(load("card"), [f"{this_machine()}/{me}"], scope, used=check.op_used(me), say=self.say))
         return why
 
     def lanes_left(self, scope, me):
@@ -1270,32 +1286,45 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
                 return g["state"] != "live" or self.shell(g)
         return False
 
-    def beside(self, ws, me, pane):
-        """Put the map's tab right behind the driver's, and see it there. One that shares its tab stays where a person put it."""
+    @staticmethod
+    def map_of(props):
+        """(driver, folder) a map is for, the folder by its one real name."""
+        driver, scope = props.get("driver"), props.get("scope")
+        return driver, os.path.realpath(scope) if isinstance(scope, str) and scope else None
+
+    def beside(self, ws, me, pane, mine, closed):
+        """Put the map's tab right behind the driver's, and see in the window that all is as it should be: the map in its place, `mine`
+        in it, the `closed` ones gone. One that shares its tab stays where a person put it."""
         end, moved = time.time() + SHOW_WAIT, False
         while True:
             tabs = self.layout(ws)
             own = next((n for n, (_, ps) in enumerate(tabs) if any(c.get("terminal") and self.same(c["terminal"], me) for _, c in ps)), None)
             at = next((n for n, (_, ps) in enumerate(tabs) if any(p == pane for p, _ in ps)), None)
+            maps = dict(self.maps(None))
+            wrong = [f"the old map {p} is still there" for p in closed if p in maps]
+            if pane not in maps or self.map_of(maps[pane]) != mine:
+                wrong.append("the window does not show it")
             if None not in (own, at):
-                if at == own + 1 or len(tabs[at][1]) > 1:
+                if at != own + 1 and len(tabs[at][1]) == 1:
+                    wrong.append("it is not beside this terminal")
+                elif not wrong:
                     return
-                if not moved:                           # the place counts from 1, without the tab itself
+                if not moved and at != own + 1 and len(tabs[at][1]) == 1:                           # the place counts from 1, without the tab itself
                     self.do("tab.move", "--id", tabs[at][0]["id"], "--index", str(own + 2 - (at < own)))
                     moved = True
                     continue
             if time.time() >= end:
-                raise Stop("it is not beside this terminal" if at is not None else "the window does not show it")
+                raise Stop("; ".join(wrong) or "it is not beside this terminal")
             time.sleep(0.1)
 
     def plan_map(self, folder):
         """The plan map of a scope beside the driver's own terminal, made once and without changing what is in front. Run again, it
-        puts right what is missing. A map of the same scope whose driver has ended goes: its pane only, as a person may have opened
-        something beside it."""
+        puts right what is missing. A scope has one map: that of a driver that has ended goes, its pane only, as a person may have opened
+        something beside it, and that of any other driver stays the only one."""
         me = (os.environ.get("HC_TERMINAL_ID") or "").strip()
         if clash() or not me:
             raise Stop(clash() or "this is no terminal of the Herdr app")
-        folder = os.path.abspath(os.path.expanduser(folder))
+        folder = os.path.realpath(os.path.expanduser(folder))
         if not os.path.isdir(folder):
             raise Stop(f"no folder {folder}")
         if not os.path.isdir(os.path.join(os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app"), "mods", MAP)):
@@ -1305,24 +1334,33 @@ my $why = substr($ARGV[0], 0, 200) . ": $!"; syswrite $w, "no: $why"; print STDE
         space = self.space(None, full(me))
         if not space:
             raise Stop("no space of a Herdr window here shows this terminal")
-        mine = {"driver": me, "scope": folder}
+        mine = (me, folder)
         with slots().Lock():                    # two registrations at once make one map
+            of_it = [(p, self.map_of(props)) for p, props in self.maps(None) if self.map_of(props)[1] == folder]
+            old = [p for p, who in of_it if who != mine and self.ended(who[0])]
+            other = next((who[0] for p, who in of_it if who != mine and p not in old), None)
+            if other:                           # no label either: with it the switch would make a second
+                raise Stop(f"{other} has the map of this scope")
             self.label_it(me, MAP, folder)      # first: with it the switch makes the map at a press, should the rest fail
             if (self.get(me).get("labels") or {}).get(MAP) != folder:
                 raise Stop(f"the label {MAP} is not on {me}")
-            there = self.maps(space["id"])
-            pane = next((p for p, props in there if props == mine), None)
-            if not pane and any(props == mine for _, props in self.maps(None)):
+            here = [p for p, _ in self.maps(space["id"])]
+            pane = next((p for p, who in of_it if who == mine and p in here), None)
+            if not pane and any(who == mine for _, who in of_it):
                 raise Stop("the plan map is there, but in another space")
-            old = [p for p, props in there if props.get("scope") == folder and props.get("driver") != me and self.ended(props.get("driver"))]
             pane = pane or self.made("tab.new", ("tab", "pane"), "--name", f"Plan map {me} {os.path.basename(folder)}", "--space", space["id"],
-                                     "--mod", MAP, "--props", json.dumps(mine), "--focus", "false")["pane"]
-            wrong = []
-            for step in (lambda: self.beside(space["id"], me, pane), *(lambda p=p: self.do("pane.close", "--pane", p) for p in old)):
+                                     "--mod", MAP, "--props", json.dumps({"driver": me, "scope": folder}), "--focus", "false")["pane"]
+            wrong, closed = [], []
+            for p in old:
                 try:
-                    step()
+                    self.do("pane.close", "--pane", p)
+                    closed.append(p)
                 except Stop as exc:
                     wrong.append(str(exc))
+            try:
+                self.beside(space["id"], me, pane, mine, closed)
+            except Stop as exc:
+                wrong.append(str(exc))
             if wrong:
                 raise Stop("the plan map is there, but " + "; ".join(wrong))
 

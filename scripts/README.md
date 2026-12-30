@@ -290,10 +290,12 @@ The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent si
             `send`: 1 = writes of this terminal, its scopes or its lane's scope still wait, 0 = none of those does
             (another terminal's may); a refused one is printed and stays in `list`
       State: ~/.local/state/decision-queue/ (mode 700): outbox/, refused/, unshown/ (words fetched, not yet printed), turns/,
-             claims/ (a take-over not yet confirmed), asked/ (the turn an asker saw), lock
+             claims/ (a take-over not yet confirmed), asked/ (the turn an asker saw), queues/ (which terminal wrote to which
+             queue), lock
       Queue address: $DECISION_QUEUE_URL, else ~/.config/decision-queue/url. With neither (or the one word `none` in
       that file) this machine has no queue, so `herdr-ui.py close` asks for no cards. A queue that is older than the cards has none:
-      one line. An address that is wrong or does not answer, or none here after a take-over was granted here: it refuses
+      one line. An address that is wrong or does not answer, another one than the lane wrote to, or none here (`none` too) after
+      something was sent from here: it refuses. A machine that has given its queue up: delete the State folder
     answer-collector.py [--once]
     card-hook.py             the event on stdin; any failure is silence and exit 0. It runs only where these lines were added, for each of
                              SessionStart, UserPromptSubmit and Stop:

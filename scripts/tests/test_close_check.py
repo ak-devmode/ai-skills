@@ -150,9 +150,11 @@ class Lanes(World):
                 slot.let_go(unittest.mock.Mock(pane=lane, machine=None, handback=None, force=False), h)
 
     def held(self, scope, session):
+        """t1 takes a scope over in the queue, and card.py keeps its turn."""
+        self.store.take(scope, "ak-mba2025/t1")
         f = Path(self.tmp, ".local/state/decision-queue/turns", session + ".json")
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(json.dumps({"scope": scope, "terminal": "t1", "session": session, "turn": None}))
+        f.write_text(json.dumps({"scope": scope, "terminal": "t1", "session": session, "turn": self.store.scopes[scope]["turn"]}))
 
     def test_a_scope_taken_over(self):
         """The driver that made the lane is gone or not, and this terminal took the scope over in this conversation or an earlier one."""
@@ -194,6 +196,33 @@ class Lanes(World):
         self.assertIn("does not drive", self.ui(env, "finished", lane, "--force", rc=1))
         self.held("docs/9", "sess-driver")
         self.ui(env, "finished", lane, "--force")
+        self.store.take("docs/9", "ak-mba2025/t55")                  # 13.4-start-r2-01: and the other took it back
+        self.assertIn("does not drive", self.ui(env, "finished", lane, "--force", rc=1))
+        self.held("docs/9", "sess-driver")
+        self.store.down = True
+        self.assertIn("who drives docs/9", self.ui(env, "finished", lane, "--force", rc=1))
+
+    def test_a_scope_that_was_lost_is_not_driven_by_its_registration(self):      # 13.4-start-r2-01, its sibling
+        env, lane = self.finished("app")
+        self.put(lane, labels={**self.now(lane)["labels"], "driver": "ak-mba2025/t55"})          # made by a driver that is gone
+        p = run("card.py", "take-over", "docs/9", env=env)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.ui(env, "finished", lane, "--force")
+        self.store.take("docs/9", "ak-mba2025/t77")
+        self.assertIn("does not drive", self.ui(env, "finished", lane, "--force", rc=1))
+
+    def test_the_queue_a_lane_wrote_to_is_the_one_asked(self):       # 13.4-start-r2-04
+        """Its agent had another address than this session, or than a login to its machine has."""
+        env, lane = self.finished("app")
+        other = self.queue()
+        card = load("card.py")
+        with unittest.mock.patch.dict(os.environ, {**env, "HC_TERMINAL_ID": lane, "DECISION_QUEUE_URL": other.url}, clear=True):
+            card.post("said", "/api/cards/cd-0000000000000000/said", "docs/9", "cd-0000000000000000", turn="ev-0000000000000000", words="x")      # refused or not: it was sent
+        for box in ("outbox", "refused"):
+            for f in Path(self.tmp, ".local/state/decision-queue", box).glob("*.json"):
+                f.unlink()
+        self.refused(env, lane, "another queue", "--force")
+        self.assertNotIn("another queue", self.ui({**env, "DECISION_QUEUE_URL": other.url}, "finished", lane, "--force"))
 
     def test_a_terminal_no_lane_has_is_left_alone(self):
         env, lane = self.finished("app")
@@ -458,9 +487,10 @@ class Myself(World):
 class Queue(unittest.TestCase):
     """What the queue answers, taken literally."""
 
-    def ask(self, cards, url="http://q", scope=None, reply=None, healthy=(200, {"ok": True}), stats=(200, STATS), **more):
+    def ask(self, cards, url="http://q", scope=None, reply=None, healthy=(200, {"ok": True}), stats=(200, STATS), rulings=None, **more):
         """What open_cards says when the cards route answers `reply`, or 200 with `cards`."""
-        answer = lambda method, path: healthy if path == "/healthz" else stats if path == "/api/stats" else reply or (200, {"cards": cards})
+        answer = lambda method, path: healthy if path == "/healthz" else stats if path == "/api/stats" \
+            else (rulings or reply or (200, {"rulings": []})) if path == "/api/rulings" else reply or (200, {"now": "2026-01-01T00:00:00Z", "cards": cards})
         card = unittest.mock.Mock(WAITING="open", queue_url=lambda: url, call=answer)
         with unittest.mock.patch.dict(os.environ, {"HOME": self.home}), contextlib.redirect_stderr(io.StringIO()) as self.err:
             os.environ.pop("DECISION_QUEUE_URL", None)
@@ -514,7 +544,9 @@ class Queue(unittest.TestCase):
         (turns / "t1__docs__13.json").write_text("{}")
         self.assertIn("has used one", self.ask([], url=""))
         self.none("none\n")
-        self.assertEqual(self.ask([], url=""), "", "the word says it no longer does")
+        self.assertIn("has used one", self.ask([], url=""), "13.4-start-r2-03: the word does not undo what was sent")
+        (turns / "t1__docs__13.json").write_text('{"turn": null}')
+        self.assertEqual(self.ask([], url=""), "", "a card outside a scope that never left")
 
     def test_a_card_that_was_sent_from_here_means_a_queue(self):       # 13.4-start-r1-02
         card = load("card.py")
@@ -522,12 +554,23 @@ class Queue(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {**env, "HOME": self.home, "HC_TERMINAL_ID": "t1"}, clear=True):
             self.assertEqual(card.held(), [])
             self.assertTrue(CC.no_queue(), "looking for take-overs is no use of a queue")
-            with card.locked():                 # as every raise and every delivery; what was sent leaves nothing in it
-                pass
+            self.assertEqual((card.files("outbox"), card.deliver()), ([], {}))
+            self.assertTrue(CC.no_queue(), "13.4-start-r2-02: nor is what the Stop hook and an empty delivery make")
+            it = card.item("/api/cards/cd-1/decide", {"id": "ev-1", "turn": None}, "docs/9", "cd-1", CC.op_name() + "/t1")
+            card.deliver(it)
+            self.assertTrue(CC.no_queue(), "without an address nothing is sent")
+            with unittest.mock.patch.dict(os.environ, {"DECISION_QUEUE_URL": "http://127.0.0.1:9"}):
+                card.deliver()
+            for path, _ in card.files("outbox"):
+                os.unlink(path)
             self.assertFalse(CC.no_queue())
+            self.assertEqual((CC.op_used("T1"), CC.op_used("t2")), (["http://127.0.0.1:9"], []))
+            next(Path(self.home, ".local/state/decision-queue/queues").glob("*.json")).write_text("{")
+            with self.assertRaises(ValueError):
+                CC.op_used("t2")
         self.assertIn("has used one", self.ask([], url=""))
         self.none("none\n")
-        self.assertEqual(self.ask([], url=""), "")
+        self.assertIn("has used one", self.ask([], url=""), "13.4-start-r2-03")
 
     def test_the_other_machines_queue_must_be_this_one(self):          # 13.4-start-r1-03
         for here, far, same in (("https://q.example", None, True), ("https://q.example", "https://q.example/", True), ("https://q.example", "https://r.example", False),
@@ -542,9 +585,15 @@ class Queue(unittest.TestCase):
                 self.assertEqual(CC.op_queue(), said, (text, env))
 
     def test_only_a_queue_that_says_not_found_is_older_than_the_cards(self):
-        for error in ("not found", "not_found"):
-            self.assertEqual(self.ask([], reply=(404, {"error": error})), "")
-            self.assertEqual(len(self.err.getvalue().splitlines()), 1)
+        self.assertEqual(self.ask([], reply=(404, {"error": "not found"})), "")
+        self.assertEqual(len(self.err.getvalue().splitlines()), 1)
+        # 13.4-start-r2-05: one with cards says not_found, and has its other routes when something hides this one
+        self.assertIn("gave no list", self.ask([], reply=(404, {"error": "not_found"})))
+        for rulings in ((200, {"rulings": []}), (0, {}), (404, {"error": "not_found"}), (503, {"error": "unavailable"})):
+            self.assertIn("gave no list", self.ask([], reply=(404, {"error": "not found"}), rulings=rulings), rulings)
+        for more in ({"more": True}, {"more": False}, {"now": None}, {"now": ""}):       # 13.4-start-r2-06: a part of the list
+            self.assertIn("gave no list", self.ask([], reply=(200, {"now": "2026-01-01T00:00:00Z", "cards": [], **more})), more)
+        self.assertIn("gave no list", self.ask([], reply=(200, {"cards": []})))
         for reply in ((0, {"why": "no reply"}), (404, {}), (404, {"error": "no_card"}), (404, {"error": ["not found"]}), (403, {"error": "not found"}), (503, {"error": "unavailable"}),
                       (200, {}), (200, {"error": "not found"}), (200, {"cards": [], "error": "unavailable"})):
             self.assertIn("gave no list", self.ask([], reply=reply), reply)

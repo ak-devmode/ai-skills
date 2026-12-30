@@ -607,3 +607,28 @@ Touches: scripts/verify_lib.py · scripts/verdict-gate.py · scripts/driver-merg
 - [ ] **13.6-cards-r3-02: a hold for the user is lost in the next round.** When a reframe was held because it overturns a recorded decision, and the same reframe comes back in the next review round, a verdict there without `overturns` makes it the judge's to take. Smallest fix: in `_reframe_call`, carry an earlier hold forward with the comparison `repeated_reframe` already uses for rejections.
 - [ ] **13.6-cards-r3-03: a verify retry can check the revision before the fix.** A failed row's printed retry holds the old `--range`; run after the fix was reviewed, it checks the old commit, and the gate can accept that result. Smallest fix: `verify/SKILL.md` §3.9 says to rebuild the range from the newly reviewed head and to compare the pin the runner reports with it.
 - [ ] **13.6-cards-r3-06: an unattended review pane may ask where nobody looks.** `review/SKILL.md` §5.2 says to ask inline when `DECISION_QUEUE_URL` is unset, but lane panes leave it unset on purpose because the driver posts their cards, so the question can appear twice, once in a pane nobody attends. Smallest fix: choose by who is in the session: `--inline` with the user present, otherwise only the packet.
+
+---
+
+## Closing finished lanes: what the check does not see
+
+Source: review of the closing check (`scripts/close_check.py`, `herdr-ui.py close` and `close-self`), 2026-12-30.
+Touches: `scripts/dispatch-log.py`, `scripts/packet.py`, `scripts/herdr-ui.py`, `concurrency/SKILL.md`.
+
+- [ ] [review 13.3-close-r1-03] The terminal version records no driver with a lane, so a driver of `13` counts as the driver of a
+      lane of `docs/13`. Record the driver's address in the lane's dispatch record and compare that. (The app does: label `driver`.)
+- [ ] [review 13.3-close-r1-06] A packet written with `--outbox` or `PACKET_OUTBOX` to a folder outside the lane's own is not found.
+      Have `packet.py` record where it wrote.
+- [ ] [review 13.3-close-r1-13] In the terminal version a dispatch log that is missing on another machine reads as "no lanes there"
+      when a driver closes itself. Tell a missing log from an empty one in `dispatch-log.py lanes`.
+- [ ] [review 13.3-close-r2-04] In the terminal version a short turn that begins and ends before the first idle look goes unseen when a
+      driver closes itself: its `revision` is no count of turns. Needs one from Herdr.
+- [ ] [review 13.3-close-r2-05] The report check compares the scope's number only, and any committed file of that folder passes.
+- [ ] [review 13.3-close-r2-07] The done signal is looked for under the scope's name and number, not under a run named otherwise
+      (`/concurrency` `<run>`); `/promote` §3.2.1 closes a helper that writes neither file and needs `--force`.
+- [ ] [review 13.3-close-r2-08] Where no queue is used, `/concurrency` §7.2.1 does not yet say to put `none` in
+      `~/.config/decision-queue/url`. Without it every lane stays open.
+- [ ] [review 13.3-close-r2-12] In the terminal version an agent that reports idle while another program is in front counts as idle.
+- [ ] One record would settle most of these: the dispatch record of a lane holds its driver's session, repository, scope, run,
+      hand-back and outbox, and closing reads only that.
+- [ ] [review 13.3-close-r1-17] `/concurrency` §8 describes another moment for closing a lane than `herdr` §5. Point it there.

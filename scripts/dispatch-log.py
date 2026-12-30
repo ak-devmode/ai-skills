@@ -150,6 +150,14 @@ def op_open_lanes(log=None):
         raise Stop(f"dispatch log unreadable: {exc}")
 
 
+def op_lanes(log=None):
+    """{terminal: the record by which a lane has it}, for a driver that asks which of them are its scope's."""
+    try:
+        return open_lanes(log)
+    except ValueError as exc:
+        raise Stop(f"dispatch log unreadable: {exc}")
+
+
 def op_release(addresses, log=None):
     """Release whichever of these terminals, all closed now, a lane still has."""
     for address in addresses:

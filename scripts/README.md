@@ -37,8 +37,9 @@ already caused real data loss. Prose cannot enforce itself — the same reasonin
 | `heavy.py` | big tests and builds piling up on the laptop, and lanes starting their own Postgres — runs a command on another machine with the folder's exact files: one queue per machine, a memory limit per job, own database and broker, reattach; exit 75 with a last line "THE QUEUE FAILED" = no test result. Private config in dev-workbench, none = run here | /plan §6.3.1, /concurrency, /review, herdr |
 | `heavy_vm.py` (`heavy.py vm …`) | a full or unreachable queue — one AWS machine on demand (stack `heavy-vm.yaml`, tools `heavy-vm-setup.sh`): needs a person's yes, a monthly cap, and its end arranged in AWS before it starts; ends when idle, results stay in the bucket 7 days | /plan §6.3.1 |
 | `heavy-vm-gate.py` | (PreToolUse hook) a session starting that machine by itself: puts `heavy.py vm up` to the person each time, refuses lanes and subagents | dev-workbench `settings.json` |
+| `close_check.py` | (library, not a CLI) what a terminal would leave behind if it were closed now: uncommitted work, open packets and cards, undelivered answers, no hand-back or done signal; what cannot be read counts as a reason | `herdr-ui.py` finished, close, close-self; `herdr-slot.py` free |
 | `snapshot_lib.py` | (library, not a CLI) a working tree's exact files on another machine: tree hash without touching the index, secret-looking files left out, transfer over ssh, `Host.op` to run a script's functions there | `heavy.py`, `port-driver.py` |
-| `herdr-grid-gate.py` | PreToolUse hook: refuses a raw `herdr pane split` / `tab create` / `workspace create` and names the slot command. Wired in dev-workbench settings.json | herdr §5 |
+| `herdr-grid-gate.py` | PreToolUse hook: refuses a raw `herdr pane split` / `tab create` / `workspace create` and names the slot command, and a raw close (`herdr pane close` / `workspace close`, `hc kill` / `rm`, `herdr-app do pane.close` …) and names `herdr-ui.py close`. Wired in dev-workbench settings.json | herdr §5 |
 | `herdr-pane.sh` | the two-call pane naming rule (the second call was the recurring miss) + the grid builder | /concurrency §6, herdr §2/§5 |
 | `repo-survey.sh` | default-branch + survey cascade + MERGED/LIVE shell — **its `\|\| echo main` never fell back** | /cross-repo-init §2.1–2.2 |
 | `lint-skill.py` | eyeballing SKILL.md quality — CLAUDE.md §6 said "no linter currently" while the skills accreted past obey-able size | any skill edit; `/scope`, `/plan`, `/closeout` bodies |
@@ -232,9 +233,9 @@ by `test_entrypoint.py`'s compile check.
       --pane is required; machine defaults to this host. Who is a driver, and when a pane stops being a lane's,
       is /plan §5.8.2. `--status driver` refuses (exit 3) a pane a lane has, no session id, and an
       unreadable log. The driver writes a lane's record BEFORE launching it.
-    herdr-ui.py [--ui app|tui] [--machine HOST] start NAME [--cwd --scope --workspace --over] -- CMD  |  name | read | send | reply | wait [--output TEXT | --regex PATTERN] | list | close [--force]  |  close-tabs [--scope --workspace]  |  terminal ARGS  |  selftest
-        exit 3: the environment names neither Herdr, or both · 4 start: past 8 working agents on the MBA (--over)
-    herdr-slot.py claim [--scope --name --cwd --workspace --machine --over]  |  helper  |  free <pane> [--force]  |  status
+    herdr-ui.py [--ui app|tui] [--machine HOST] start NAME [--cwd --scope --workspace --over] -- CMD  |  name | read | send | reply | wait [--output TEXT | --regex PATTERN] | list | finished LANE [--handback FILE] [--force] | close LANE [--handback FILE] [--force]  |  close-self --scope S --report FILE  |  close-tabs [--scope --workspace]  |  terminal ARGS  |  selftest
+        exit 1: refused, with the reasons (`finished`: it may not be closed) · 3: the environment names neither Herdr, or both · 4 start: past 8 working agents on the MBA (--over)
+    herdr-slot.py claim [--scope --name --cwd --workspace --machine --over]  |  helper  |  free <pane> [--handback FILE] [--force]  |  status
     heavy.py [--db VERSION] [--mq] [--bring PATH]... [--history] [--timeout MIN] [--here] -- COMMAND  |  status  |  result <id> [--json]  |  cancel <id>
       exit: the command's own · 75 with a last line "THE QUEUE FAILED": no test result. A command may exit 75 itself, so programs
       read `result --json`: state done = the command ended by itself with `code`; failed, stopped, lost = it did not. `result`
@@ -288,7 +289,8 @@ The queue's `docs/card-contract.md` (v3) decides; these scripts are its agent si
             (another terminal's may); a refused one is printed and stays in `list`
       State: ~/.local/state/decision-queue/ (mode 700): outbox/, refused/, unshown/ (words fetched, not yet printed), turns/,
              claims/ (a take-over not yet confirmed), asked/ (the turn an asker saw), lock
-      Queue address: $DECISION_QUEUE_URL, else ~/.config/decision-queue/url
+      Queue address: $DECISION_QUEUE_URL, else ~/.config/decision-queue/url. The one word `none` in that file says this machine has no
+      queue: `herdr-ui.py close` then asks for no cards. Without it, no address means that open cards are unknown, and it refuses
     answer-collector.py [--once]
     card-hook.py             the event on stdin; any failure is silence and exit 0. It runs only where these lines were added, for each of
                              SessionStart, UserPromptSubmit and Stop:

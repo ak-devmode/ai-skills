@@ -1,6 +1,6 @@
 ---
 name: closeout
-version: 1.8.5
+version: 1.10.0
 effort: high
 description: |
   Local repo self-heal after a /plan run. Consumes closeout-prep.md and leaves the
@@ -793,6 +793,26 @@ pending, and the validator's verdict quotes exactly what remains.
 14.3 If `--dry-run`, header changes to "🔍 /closeout dry-run complete — no files
 written" and the "Edits in working tree" section becomes "Edits that WOULD be applied"
 with the same content.
+
+14.4 **The driver then closes its own terminal** (inside Herdr, not under `--dry-run`, and only when 14.0 passed). A `/closeout`
+run by a lane, for one plan of a running scope, or inside another workflow (`/closeout-extended`) skips this: the workflow that
+started it does it as its own last step. First close the lanes (`herdr` §5), have the edits of this
+run committed (§17.2: by the user, or by the caller that has their word), and print the whole summary. Then, as the last
+command of the turn:
+
+```bash
+~/Projects/ai-skills/scripts/herdr-ui.py close-self --scope <N> --report <file>
+```
+
+`<file>` holds the scope's end report, in the scope's own folder; with no report of its own, the archived `progress.md`. In the
+terminal version closing the lanes and this command need the pane's driver registration, so leave out `/plan` §11.9 in the
+archive step: `close-self` ends the registration itself. If it was ended all the same, leave the terminals open and say so: a new
+registration is later than the report, which is then refused. The command refuses, with each
+reason, while the report is not saved and committed, the terminal's folder holds uncommitted work, a lane of the scope is
+open, or a card or an answer waits, and when any of that cannot be read. Do what it names and run it again; if that is not
+yours to do (the user's commit is still pending), leave the terminal open and say why in one line. It never has a `--force`.
+Accepted, it ends the terminal about 20 seconds after the turn, unless something new begins in it. In the terminal version
+the pane stays, as an empty shell.
 
 ## 15. Resumability
 

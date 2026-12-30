@@ -28,12 +28,15 @@ Usage:
   herdr-slot.py claim  [--name TASK] [--scope S] [--workspace ID] [--cwd DIR] [--machine HOST]
                        [--over] [--source SKILL]      prints `<pane> <slot a1..a6> <tab label>`
   herdr-slot.py helper [--cwd DIR] [--name TASK]      prints the pane id only
-  herdr-slot.py free   <pane> [--machine HOST] [--force]
+  herdr-slot.py free   <pane> [--machine HOST] [--handback FILE] [--force]
   herdr-slot.py status [--machine HOST]
     --scope      tab label is `<scope> lanes`; default: the lanes tab the caller sits in, else
                  the workspace's name
     --workspace  default $HERDR_WORKSPACE_ID (required with --machine)
-    --force      free a pane whose agent is still working, or that runs some other program
+    --handback   where the lane wrote its hand-back, when that is not the usual place
+    --force      free a pane whose agent is still working, or that runs some other program, or whose lane has not finished.
+                 `free` always refuses while uncommitted work, an open card or an undelivered answer would be left behind, or
+                 that cannot be found out (herdr-ui.py finished)
 Exit: 0 ok · 1 herdr call failed, or refused · 2 usage · 3 no herdr server · 4 over the limit
 """
 
@@ -432,11 +435,19 @@ def let_go(a, h):
         raise Refused("that is this session's own pane")
     ui = herdr_ui()
     tui = ui.Tui(a.machine, run=sh)
+    try:
+        turn = None if a.force or not p.get("agent") else tui.turn(a.pane)
+        tui.may_close(a.pane, a.handback, a.force)
+        if turn and tui.turn(a.pane) != turn:
+            raise ui.Stop(f"{a.pane} stays open: something else began in it meanwhile. Try again")
+    except ui.Stop as exc:
+        raise Refused(str(exc))
+    p = next((p for p in h.panes() if p["pane_id"] == a.pane), p)       # that took a while
     names, pids, idle = h.foreground(a.pane)
     if not idle:
         if not pids:
             raise Refused(f"cannot read what runs in {a.pane}")
-        if not a.force and (p.get("agent_status") in ("working", "blocked") or not p.get("agent")):
+        if not a.force and not (p.get("agent") and p.get("agent_status") in ("idle", "done")):
             raise Refused(f"{a.pane} still runs {', '.join(names)} ({p.get('agent_status')}); --force to end it")
         if h.there:
             sh(ssh_argv(h.there, "kill " + " ".join(map(str, pids))))
@@ -502,6 +513,7 @@ def main(argv):
     s.add_argument("pane")
     s.add_argument("--machine")
     s.add_argument("--force", action="store_true")
+    s.add_argument("--handback")
     sub.add_parser("status").add_argument("--machine")
     try:
         a = ap.parse_args(argv)

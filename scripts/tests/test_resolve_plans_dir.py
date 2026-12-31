@@ -17,6 +17,7 @@ PLANS = {
     "wellmed": "Projects/wellmed/kalpa-docs/plans",
     "iris": "Projects/wellmed/kalpa-iris/iris-docs/plans",
     "ai-skills": "Projects/ai-skills/plans",
+    "workbench": "Projects/dev-workbench/plans",
 }
 
 
@@ -27,7 +28,8 @@ class ResolvePlansDir(unittest.TestCase):
         for rel in PLANS.values():
             os.makedirs(os.path.join(self.home, rel))
         for rel in ("Projects/wellmed/wellmed-backbone", "Projects/wellmed/kalpa-iris/services/spine",
-                    ".herdr/worktrees/kalpa-iris/feature-x", "elsewhere"):
+                    ".herdr/worktrees/kalpa-iris/feature-x", "Projects/dev-workbench/config/bin",
+                    ".herdr/worktrees/dev-workbench/feature-x", "elsewhere"):
             os.makedirs(os.path.join(self.home, rel), exist_ok=True)
         self.env = {**os.environ, "HOME": self.home}
 
@@ -45,6 +47,9 @@ class ResolvePlansDir(unittest.TestCase):
             (".herdr/worktrees/kalpa-iris/feature-x", "iris"),
             ("Projects/pmg/pmg-docs", "pmg"),
             ("Projects/ai-skills", "ai-skills"),
+            ("Projects/dev-workbench", "workbench"),
+            ("Projects/dev-workbench/config/bin", "workbench"),
+            (".herdr/worktrees/dev-workbench/feature-x", "workbench"),
         ]
         for rel, graph in cases:
             with self.subTest(rel=rel):

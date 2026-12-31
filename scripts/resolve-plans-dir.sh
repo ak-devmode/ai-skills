@@ -24,9 +24,12 @@ case "$target" in
                                                plans="$HOME/Projects/wellmed/kalpa-iris/iris-docs/plans" ;;
   */Projects/wellmed/*|*/Projects/wellmed)     plans="$HOME/Projects/wellmed/kalpa-docs/plans" ;;
   */Projects/ai-skills/*|*/Projects/ai-skills) plans="$HOME/Projects/ai-skills/plans" ;;
+  # The private workbench keeps its own plans folder; its herdr worktrees resolve to the main checkout.
+  */Projects/dev-workbench/*|*/Projects/dev-workbench|*/.herdr/worktrees/dev-workbench/*)
+                                               plans="$HOME/Projects/dev-workbench/plans" ;;
   *)
     echo "resolve-plans-dir: unrecognized project for '$target'" >&2
-    echo "  known: ~/Projects/{pmg,wellmed,wellmed/kalpa-iris,ai-skills}. Ask the user where plans live." >&2
+    echo "  known: ~/Projects/{pmg,wellmed,wellmed/kalpa-iris,ai-skills,dev-workbench}. Ask the user where plans live." >&2
     exit 3
     ;;
 esac

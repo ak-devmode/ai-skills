@@ -197,8 +197,11 @@ class Limits(WithDocker):
         self.assertIn("memory limit", err)
 
     def test_children_that_detach_end_with_the_job(self):
-        self.assertEqual(self.run_("--", "setsid nohup sleep 6543 >/dev/null 2>&1 & sleep 0.5")[0], 0)
-        self.assertEqual(subprocess.run(["pgrep", "-f", "sleep 6543"], capture_output=True).stdout, b"")
+        # pgrep sees every process on the machine, so a fixed sleep made two suites running side by side fail
+        # each other. This one's length is this process's own, and the pattern is the whole command line.
+        nap = f"sleep {700000 + os.getpid()}"
+        self.assertEqual(self.run_("--", f"setsid nohup {nap} >/dev/null 2>&1 & sleep 0.5")[0], 0)
+        self.assertEqual(subprocess.run(["pgrep", "-f", f"^{nap}$"], capture_output=True).stdout, b"")
 
 
 if __name__ == "__main__":

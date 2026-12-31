@@ -24,7 +24,7 @@ case "$target" in
                                                plans="$HOME/Projects/wellmed/kalpa-iris/iris-docs/plans" ;;
   */Projects/wellmed/*|*/Projects/wellmed)     plans="$HOME/Projects/wellmed/kalpa-docs/plans" ;;
   */Projects/ai-skills/*|*/Projects/ai-skills) plans="$HOME/Projects/ai-skills/plans" ;;
-  # The private workbench: its scopes share one number sequence with ai-skills.
+  # The private workbench keeps its own plans folder; its herdr worktrees resolve to the main checkout.
   */Projects/dev-workbench/*|*/Projects/dev-workbench|*/.herdr/worktrees/dev-workbench/*)
                                                plans="$HOME/Projects/dev-workbench/plans" ;;
   *)

@@ -43,12 +43,20 @@ def scope_lines(card, h, sessions):
             card.drop(card.turn_file(scope))      # nothing left to remind of
         return []
     say = lambda v: f"  {v['id']}  {v['summary']['question']}"
-    answered = [v for v in cards if v["state"] == "answered"]
-    waiting = [v for v in cards if v["state"] != "answered"]
+    gone = [v for v in cards if v["kind"] == "promotion" and not v.get("waited")]
+    pressed = [v for v in cards if v["state"] == "answered" and v["kind"] == "promotion" and v not in gone]
+    answered = [v for v in cards if v["state"] == "answered" and v["kind"] != "promotion"]
+    waiting = [v for v in cards if v["state"] != "answered" and v not in gone]
     out = []
     if answered:
         out += [f"Alex answered these cards of {scope}, and they are not decided yet. For each: {TOOL} read ID, act on his words, then "
                 f"{TOOL} decide ID \"...\""] + [say(v) for v in answered]
+    if pressed:
+        out += [f"Alex pressed on these production cards of {scope}. Wait: the ship.py run that asked takes the press and closes the card:"]
+        out += [say(v) for v in pressed]
+    if gone:
+        out += [f"No ship.py run waits at these production cards of {scope} now, so a press there does nothing. Only the run that asked closes them: "
+                "nothing for you to do. A release starts or goes on only when Alex says so:"] + [say(v) for v in gone]
     if waiting:
         out += [f"Cards of {scope} that wait for Alex (go on with other work):"] + [say(v) for v in waiting]
     return out

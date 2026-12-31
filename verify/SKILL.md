@@ -1,6 +1,6 @@
 ---
 name: verify
-version: 0.12.0
+version: 0.13.1
 description: |
   Independent verification of a unit of scoped work. A deterministic runner executes
   every finish-condition row the unit owns and records evidence; a judge from the
@@ -18,8 +18,7 @@ description: |
   **Lean is the default** (plan 7): the runner and gate are unchanged, and the judge is
   one Sonnet subagent reading one packed bundle (every input inlined, the diff capped at
   1,500 lines), with no codex. `AI_SKILLS_REVIEW_MODE=full` or `--full` restores the codex
-  judge. A unit's fix loop runs to 2 runs on its own; past that it asks, unless only
-  process nits are left (noted as accepted).
+  judge. A unit's fix loop is capped at 2 runs, plus one after a last reviewed fix (§3.9).
 allowed-tools:
   - Bash
   - Read
@@ -167,21 +166,18 @@ Its exit status is the gate's — `1` blocked, `3` the gate itself errored (the 
 
 3.9 **Run cap — standing policy at 2 runs.** From a unit's second finalized run on, `report`
 prints `[CONVERGENCE] verify <unit> run <n> of 2: STOP` (`verify-contracts.md` §4.10). Run 2
-follows run 1 without asking: fix what the first run found, then run again. At the STOP:
+follows run 1 without asking: fix what the first run found, then run again. **Every fix goes through `/review` before the run
+that checks it:** the runner pins to the latest reviewed head, so an unreviewed fix is not what it
+would check. At the STOP:
 
+- **It passed** — the loop is over.
 - **Only process nits left** — a comment that doesn't match, a stale table, a timestamp more
   than an hour old, doc wording: note each as accepted in the unit's closing summary and
   accept the gate as reported. Never another run for a nit.
-- **Anything else** — a failed or downgraded check that is not a nit, a design decision, the
-  same check failing in both runs, or a fix that raised a new edge case (propose the reframe):
-  bring it to the user, inline: `1.` one more run, or `2.` stop here and accept the gate as
-  reported. Ask again before each further run.
-
-At the STOP, when the gate is not a clean PASS, `report` also writes one one-way `generic`
-packet (`scripts/packet_emit.py`, outbox in the repo it runs in, `PACKET <id>` printed, stable
-id per run): options stop-and-accept, one more run, propose a reframe. The inline question
-above still applies when `DECISION_QUEUE_URL` is unset; a packet that cannot be written only
-warns. A clean PASS at the cap is the nit-only case and writes none.
+- **Anything else** — fix a new defect, or reframe where the same check failed twice or a fix
+  raised a new edge case, review that change, and run once more. That third run is the last: its verdict, passed or
+  not, is the unit's and goes into the phase report as it stands. The driver decides what
+  to do about it, and goes on (`/plan` §6.10).
 
 Lean and full runs count toward the same cap.
 
@@ -192,7 +188,7 @@ like any other finding at the stop above. It never triggers another run on its o
 
 > **Why (Alex, 2026-10-18, WellMed scope 171).** A per-run check-in stopped every unit for
 > a yes that was always given, and nits drew whole extra runs. The loop now runs on its own
-> and stops only where the user's judgment is the input (`review/SKILL.md` §5.1).
+> and ends at its cap.
 
 ---
 

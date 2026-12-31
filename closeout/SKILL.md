@@ -1,6 +1,6 @@
 ---
 name: closeout
-version: 1.8.4
+version: 1.10.0
 effort: high
 description: |
   Local repo self-heal after a /plan run. Consumes closeout-prep.md and leaves the
@@ -668,9 +668,8 @@ version, /closeout follows automatically. The point of factoring archive logic
 into /plan §11 is exactly to avoid two skills having drifting implementations.
 
 13.6 **herdr worktree teardown (when the scope had one).** If this scope's work
-ran in an isolated herdr worktree-workspace (model B — created by `/plan` §5.8.1
-per the `herdr` skill), tear it down once the branch has merged and the scope is
-archived, so nothing dangles:
+ran in a herdr worktree-workspace (`/plan` §5.8.1, terminal version only), tear it down once
+the branch has merged and the scope is archived, so nothing dangles:
 - `herdr worktree remove --workspace <id>` (find it via `herdr workspace list`);
 - then `git -C <primary-repo> branch -D <scope-branch>` and
   `git -C <primary-repo> worktree prune`;
@@ -794,6 +793,28 @@ pending, and the validator's verdict quotes exactly what remains.
 14.3 If `--dry-run`, header changes to "🔍 /closeout dry-run complete — no files
 written" and the "Edits in working tree" section becomes "Edits that WOULD be applied"
 with the same content.
+
+14.4 **The driver then closes its own terminal** (inside Herdr, not under `--dry-run`, and only when 14.0 passed). A `/closeout`
+run by a lane, for one plan of a running scope, or inside another workflow (`/closeout-extended`) skips this: the workflow that
+started it does it as its own last step. In this order: have the edits of this run committed (§17.2: by the user, or by the
+caller that has their word); follow `/plan` §11.6.1 to its end: the last merge if it waited for this closeout, the end
+reached, `/ready-to-clear` passed (without its `READY` close nothing); close the lanes (`herdr` §5); in the app, close the tabs that leaves empty (`~/Projects/ai-skills/scripts/herdr-ui.py
+close-tabs --scope <scope>`, once for each way the lanes were started with it: `9`, `docs/9`); print the whole summary. Then, as the last command of the turn:
+
+```bash
+~/Projects/ai-skills/scripts/herdr-ui.py close-self --scope <N> --report <file>
+```
+
+`<file>` is the scope's archived `progress.md`, committed. A standalone plan in a folder without a number has none that
+the command takes: leave the terminal open and say so. In the
+terminal version closing the lanes and this command need the pane's driver registration, so leave out `/plan` §11.9 in the
+archive step, as it says itself: `close-self` ends the registration. If it was ended all the same, leave the terminals open and say so: a new
+registration is later than the report, which is then refused. The command refuses, with each
+reason, while the report is not saved and committed, the terminal's folder holds uncommitted work, a lane of the scope is
+open, or a card or an answer waits, and when any of that cannot be read. Do what it names and run it again; if that is not
+yours to do (the user's commit is still pending), leave the terminal open and say why in one line. It never has a `--force`.
+Accepted, it ends the terminal about 20 seconds after the turn, unless something new begins in it. In the terminal version
+the pane stays, as an empty shell.
 
 ## 15. Resumability
 

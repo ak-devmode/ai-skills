@@ -25,7 +25,7 @@ Usage:
   review.py dispose ... --fixed SHA --fixed-in REPO_PATH     (the fix lives in another repo)
   review.py dispose ... --reframed WHAT --commit SHA --by judge|user   (an accepted reframe or [CASCADE] replaced
                     the code: any round, any severity; the replacing commit is reviewed as a new lineage)
-  review.py accept  --scope DIR --unit N.P --by NAME     (the outcomes accepted — the user, or the standing policy, §6.4)
+  review.py accept  --scope DIR --unit N.P --by "user: NAME"     (the outcomes accepted — the user, or the standing policy, §6.4)
   review.py misfiled --scope DIR --unit N.P              (rejections that say "fixed/resolved <sha>" → dispose lines)
   review.py reframe-prepare --scope DIR --unit N.P --review ID [--objective TEXT] [--out-dir DIR]
                     the fresh judge's prompt for review ID's reframe (SKILL.md §5.2); run it through codex-exec.py
@@ -58,7 +58,6 @@ SKILL = os.path.dirname(HERE)
 SCRIPTS = os.path.join(os.path.dirname(SKILL), "scripts")
 sys.path.insert(0, SCRIPTS)
 import verify_lib as vl  # noqa: E402
-import packet_emit  # noqa: E402
 
 PROMPT = os.path.join(SKILL, "prompts", "review.md")
 LEAN_PROMPT = os.path.join(SKILL, "prompts", "review-lean.md")
@@ -117,7 +116,7 @@ def repo_key(repo):
 
 def repo_top(repo):
     """The checkout `repo` names, as an absolute path — the worktree itself, never its primary
-    checkout: a packet lands in the outbox of the tree that was reviewed (review 10.2-r3-02)."""
+    checkout (review 10.2-r3-02)."""
     code, top, _ = git(repo, "rev-parse", "--show-toplevel")
     return os.path.realpath(top if code == 0 and top else repo)
 
@@ -663,20 +662,20 @@ def cmd_record(a):
     for line in convergence(recs, a.unit) + cascades(recs, review_id, a.repo, key, a.range.split("..")[1]) \
             + chains(recs, a.unit, review_id):
         print(line)
-    kind = None
     if doc.get("reframe"):
-        # vl.reframe_call decides before the judge-it line: a rejected idea back again (or a check
-        # that cannot tell) is the user's call, and a judge-it line would send the loop to re-judge it
-        call, kind, why = vl.reframe_call(recs, review_id, rounds(recs, a.unit)[1])
+        # vl.reframe_call decides before the judge-it line, which would send the loop to re-judge a
+        # rejected idea that is back again, or one a check cannot tell about
+        call, _, why = vl.reframe_call(recs, review_id, rounds(recs, a.unit)[1])
         if call == "unjudged":
             print(f"[REFRAME] {review_id} proposes a simpler design that removes {len(doc['reframe']['removes'])} "
                   f"finding(s): judge it before fixing them — `review.py reframe-prepare --scope {a.scope} --unit "
                   f"{a.unit} --review {review_id}` (review/SKILL.md §5.2)")
+        elif call == "rejected":
+            print(f"[REFRAME] {review_id}'s reframe {why}: that rejection stands — do not re-judge it, fix the "
+                  "findings (review/SKILL.md §5.2)")
         else:
             print(f"[REFRAME] {review_id}'s reframe is the user's call ({why}), not the loop's — do not re-judge "
-                  "it (reframe-prepare refuses) and do not build until answered: the packet, or the inline "
-                  "question (review/SKILL.md §5.2)")
-    emit_review_packets(recs, a.unit, review_id, repeat=kind == "repeat")
+                  "it (reframe-prepare refuses) and do not build until answered (review/SKILL.md §5.2)")
     return vl.EXIT_PASS
 
 
@@ -802,9 +801,10 @@ def convergence(recs, unit):
         # no SHIP by round 3 is a stop under the standing policy (WellMed 171, 2026-10-18); kalpa-iris
         # 1.1 ran five rounds finding holes in checkers it had added itself
         out.append(f"[CONVERGENCE] {repo} round {last} of {ROUND_CAP}: STOP — no SHIP by round {ROUND_CAP} "
-                   f"(verdict {latest['verdict'] or 'unrecorded'}); ask the user after these dispositions: "
-                   "another round (re-review of the fixes included), or `review.py accept` to stop here "
-                   "(review/SKILL.md §5.1)")
+                   f"(verdict {latest['verdict'] or 'unrecorded'}); disposition every finding, "
+                   + ("then one last review" if last == ROUND_CAP else
+                      "and end the loop: the unit is not done, and what blocks it goes in the phase report")
+                   + " (review/SKILL.md §5.1)")
     if last > ROUND_CAP:
         out.append(f"[CONVERGENCE] {repo} round {last} > {ROUND_CAP}: fix blocking findings only; defer "
                    "should-fix/note with `dispose --deferred \"<TO-DO item>\"` (review/SKILL.md §5.1)")
@@ -813,15 +813,14 @@ def convergence(recs, unit):
         for f in sorted(set.intersection(*mine[-REPEAT:])):
             seen.add(foreign(f, repo) or f)
             out.append(f"[CONVERGENCE] {f} drew findings in each of the last {REPEAT} {repo} rounds: stop "
-                       "patching — raise it to the user as a design finding (replace, narrow, or cut) before "
-                       "another fix")
+                       "patching — take it as one design finding (replace, narrow, or cut) before another fix")
     # a file outside the reviewed repo (a hand-back doc) is cited by every lane's reviews, so its
     # streak runs across repos — per-lineage counting alone never sees it (review adhoc-08)
     if len(revs) >= REPEAT:
         sets = [{x for x in (foreign(f, e["repo"]) for f in e["files"]) if x} for e in revs[-REPEAT:]]
         for f in sorted(set.intersection(*sets) - seen):
             out.append(f"[CONVERGENCE] {f} (outside the reviewed repos) drew findings in each of the unit's last "
-                       f"{REPEAT} reviews: stop patching — raise it to the user as a design finding")
+                       f"{REPEAT} reviews: stop patching — take it as one design finding")
     return out
 
 
@@ -868,8 +867,8 @@ def cascades(recs, review_id, repo, key, head):
         sha = blame.split(" ", 1)[0] if rc == 0 and blame else ""
         if sha in fixes:
             out.append(f"[CASCADE] {file} — {f['finding_id']} (line {line}) is on a line {sha[:10]} changed to fix "
-                       f"{fixes[sha]}: a fix raised a new edge case. Stop fixing; bring the user a reframe of the "
-                       "original solution (review/SKILL.md §5.1)")
+                       f"{fixes[sha]}: a fix raised a new edge case. Stop fixing and reframe the original "
+                       "solution (review/SKILL.md §5.1)")
     return out
 
 
@@ -896,7 +895,7 @@ def build(a, doc, ordered, key, n, review_id):
     """(records, findings, report) for one review: a `review` record, then its findings."""
     ts = now()
     # a fallback's `local-maxima` flag is advisory (SKILL.md §5.2): logged and disposed, never a
-    # stop or a packet — 120 of them in 178 fallback reviews (scope 10 baseline)
+    # stop or a question — 120 of them in 178 fallback reviews (scope 10 baseline)
     advisory = not a.reviewer.startswith("codex ")
     findings = [dict(f, finding_id=f"{review_id}-{i:02d}",
                      advisory=advisory and f["category"] == "local-maxima") for i, f in enumerate(ordered, 1)]
@@ -975,7 +974,7 @@ def _accept(a, log):
         return err(f"{len(open_ids)} finding(s) have no disposition", "every finding dispositioned first",
                    ", ".join(open_ids[:6]), log, "dispose them, then accept", cause="code", code=vl.EXIT_FAIL)
     if not a.by.strip():
-        return err("accept needs --by", "the person accepting", "empty", "--by", "--by \"<name>\"",
+        return err("accept needs --by", "the person accepting", "empty", "--by", "--by \"user: <name>\"",
                    code=vl.EXIT_USAGE)
     counts = {k: sum(1 for f in findings if latest[f] == k)
               for k in ("fixed", "rejected", "deferred", "accepted", "reframed")}
@@ -1158,8 +1157,7 @@ def reframe_check(a, f, recs):
             return None, err(f"`reframed --by judge`: {why}", "a reframe in the finding's lineage that removes "
                              "it and that vl.reframe_call says is the judge's to take", "none",
                              a.finding, "run the fresh judge (`reframe-prepare` / `reframe-record`, §5.2); an "
-                             "accept that overturns a decision or touches a one-way door, or a reframe taken at a stop, "
-                             "is `--by user`",
+                             "accept that overturns a decision is `--by user`",
                              cause="code", code=vl.EXIT_FAIL)
     path, key = fix_repo(f, a.fixed_in)
     if path is None:
@@ -1386,136 +1384,6 @@ def reframe_of(recs, review_id):
                 None)
 
 
-# ---------- packets (scope 10 §4.2 "What reaches Alex from review", plan 10.2 Task 2.5) ----------
-# The three cases that need Alex each write one packet (scripts/packet_emit.py → packet.py new, outbox
-# in the repo under review) and still print the inline question: with DECISION_QUEUE_URL unset the
-# outbox is all that happens. Emission failing only warns — the caller keeps going. Every packet is
-# one-way: each case exists because the loop cannot decide without Alex. Ids are stable per
-# (review, case), so re-running a step re-sends instead of duplicating.
-
-def review_repo_path(recs, unit, review_id):
-    """(path, base, head) of the checkout review `review_id` read: the `repo_path` its `review`
-    record stamped (the worktree, not its primary checkout — review 10.2-r3-02). path is None
-    when the record has none (a review logged before the stamp) or the tree is gone. Never
-    rebuilt from the repo key under the projects root: that is the primary checkout (main's
-    branch and head, not the lane's), and a repo outside ~/Projects keys by basename, which can
-    name an unrelated repo. A None fails closed where it decides (vl.door_hold: one-way) and
-    warns where it only emits (packet_for: the inline question stands)."""
-    e = next((x for x in reviews_of(recs, unit) if x["id"] == review_id), None)
-    if not e or not e["path"]:
-        return None, (e or {}).get("base"), (e or {}).get("head")
-    return (e["path"] if os.path.isdir(e["path"]) else None), e["base"], e["head"]
-
-
-def lineage_ids(recs, unit, review_id):
-    """Review IDs of `review_id`'s lineage, in order."""
-    revs, lin = rounds(recs, unit)
-    root = lin.get(review_id, (review_id, 0))[0]
-    return [e["id"] for e in revs if lin[e["id"]][0] == root]
-
-
-def packet_for(recs, unit, review_id, case, title, options, body, door="one-way", range_=None):
-    """Emit one packet; print `PACKET <id>` (inside packet_emit) and return the id, or warn and return
-    None. A review whose repo is not under the projects root cannot land a packet: warn, inline stays."""
-    path, base, head = review_repo_path(recs, unit, review_id)
-    if path is None:
-        print(f"review.py: warning: the checkout {review_id} reviewed is unknown or gone: no packet written "
-              f"({case}); ask the question inline", file=sys.stderr)
-        return None
-    lin = " → ".join(lineage_ids(recs, unit, review_id)) or review_id
-    range_ = range_ or (f"{base}..{head}" if base and head else None)
-    body = f"{body}\n\nLineage: {lin}" + (f"\nReviewed range: {range_}" if range_ else "")
-    return packet_emit.emit(path, unit, title, options, body, door=door, range_=range_,
-                            pid=packet_emit.stable_id("rv", unit, review_id, case))
-
-
-def reframe_options(review_id, extra):
-    return [f"Take the reframe (build it, then dispose the replaced findings `--reframed`){extra}",
-            "Reject it and fix the findings as they stand",
-            "Hold: Alex decides after reading the lineage"]
-
-
-def packet_overturn(recs, unit, review_id, verdict, note):
-    """Case 1: an accepted reframe that is the user's call (`note`, from user_call)."""
-    rf = reframe_of(recs, review_id) or {}
-    body = (f"The fresh judge accepted review {review_id}'s reframe, but it needs Alex ({note}).\n\n"
-            f"Proposal: {rf.get('proposal', '?')}\nDeletes: {verdict.get('deletes') or rf.get('deletes', '?')}\n"
-            f"Would replace findings: {', '.join(rf.get('removes') or []) or 'none named'}\n"
-            f"Judge reason: {verdict.get('reason', '')}\n\nRecommendation: take the reframe — the judge found it meets "
-            "the objective and deletes code; only the overturned decision or door makes it Alex's call.")
-    return packet_for(recs, unit, review_id, "overturn", f"{unit} {review_id}: reframe overturns a decision / touches a one-way door",
-                      reframe_options(review_id, ""), body)
-
-
-def packet_repeat(recs, unit, review_id):
-    """Case 3: a reframe the judge already rejected, proposed again."""
-    rf, again = reframe_of(recs, review_id) or {}, vl.repeated_reframe(recs, review_id, rounds(recs, unit)[1])
-    if not again:
-        return None
-    prior = "; ".join(f"{rid}: {why}" for rid, _, why in again)
-    body = (f"Review {review_id} proposes a reframe this lineage already had rejected.\n\n"
-            f"Proposal: {rf.get('proposal', '?')}\nEarlier rejection: {prior}\n"
-            f"Findings it would remove: {', '.join(rf.get('removes') or []) or 'none named'}\n\n"
-            "Recommendation: keep the rejection and fix the findings — unless the objective changed.")
-    return packet_for(recs, unit, review_id, "repeat", f"{unit} {review_id}: a rejected reframe is proposed again",
-                      ["Keep the rejection; fix the findings", "Reverse it: take the reframe",
-                       "Hold: Alex decides after reading the lineage"], body)
-
-
-def packet_stuck(recs, unit, review_id):
-    """Case 2: a blocking finding that survived two rounds with no qualifying reframe (scope 10
-    §4.2). `Survived`: a blocking finding of a round >= 3 review with no SHIP whose file, or whose
-    `reopens` chain, carried a blocking finding in an earlier round of the lineage; or one ending a
-    `reopens` chain of >= 3 (two failed fixes). A defect first raised in round 3 survived nothing
-    (review 10.2-r3-04) — round 3's [CONVERGENCE] STOP still asks about it inline. `Qualifying
-    reframe`: one anywhere in the lineage that vl.reframe_call says is the judge's to take. Fails open (no packet) on an unknown round (review_round's 0), because a
-    review its own log cannot place has no earlier round for a finding to have survived; it is
-    reachable only for a review missing from the log it was just appended to."""
-    _, rnd = review_round(recs, unit, review_id)
-    ids, lin = lineage_ids(recs, unit, review_id), rounds(recs, unit)[1]
-    if any(vl.reframe_call(recs, rid, lin)[0] == "judge" for rid in ids if reframe_of(recs, rid)):
-        return None   # a qualifying reframe: vl.reframe_call's, on each reframe's latest verdict (10.2-r4-03)
-    link = {r.get("finding_id"): r.get("reopens") for r in recs if r.get("record") == "finding"}
-    blocking = [r for r in recs if r.get("record") == "finding" and r.get("review_id") == review_id
-                and r.get("severity") == "blocking" and not r.get("advisory")]
-    review = next((r for r in recs if r.get("record") == "review" and r.get("review_id") == review_id), {})
-
-    def chain(fid):
-        walk = [fid]
-        while link.get(walk[-1]) and link[walk[-1]] not in walk:
-            walk.append(link[walk[-1]])
-        return walk
-    earlier = set(ids[:ids.index(review_id)]) if review_id in ids else set()
-    before = [r for r in recs if r.get("record") == "finding" and r.get("review_id") in earlier
-              and r.get("severity") == "blocking" and not r.get("advisory")]
-    files, prior = {r.get("file") for r in before}, {r.get("finding_id") for r in before}
-    capped = rnd >= ROUND_CAP and review.get("verdict") != "SHIP"
-    stuck = [r for r in blocking if len(chain(r["finding_id"])) >= 3
-             or (capped and (r.get("file") in files or prior & set(chain(r["finding_id"])[1:])))]
-    if not stuck:
-        return None
-    lines = "\n".join(f"- {r['finding_id']} `{r.get('file')}:{r.get('line')}` — {' '.join(str(r.get('text', '')).split())[:200]}"
-                      for r in stuck)
-    body = (f"Blocking finding(s) survived round {rnd} of {unit}'s review lineage and no reframe qualified:\n{lines}\n\n"
-            "Options: one more fix round; a reframe (the reviewer or you propose one); or stop here and accept.\n"
-            "Recommendation: take a reframe — repeated patching of one place means the design is wrong.")
-    return packet_for(recs, unit, review_id, "stuck", f"{unit} {review_id}: blocking finding survived {rnd} rounds",
-                      ["Stop patching; bring a reframe", "One more fix round", "Stop here and accept as reported"], body)
-
-
-def emit_review_packets(recs, unit, review_id, repeat):
-    """cmd_record's packets: case 3 (a rejected reframe proposed again) and case 2 (a blocking finding
-    that survived two rounds, no qualifying reframe). Never raises: a harness error warns and the
-    inline question stands."""
-    for fn in ((packet_repeat,) if repeat else ()) + (packet_stuck,):
-        try:
-            if fn(recs, unit, review_id):
-                print(f"[PACKET] {review_id}: {fn.__name__[7:]} case — Alex's call; the inline question stands "
-                      "when no queue is set (review/SKILL.md §5.2)")
-        except Exception as exc:  # noqa: BLE001 — harness errors never stop the review
-            print(f"review.py: warning: packet not written ({exc}); ask the question inline", file=sys.stderr)
-
-
 def cmd_reframe_prepare(a):
     log = os.path.join(a.scope, "artifacts", f"review-{a.unit}.jsonl")
     recs = vl.read_jsonl(log)
@@ -1523,12 +1391,14 @@ def cmd_reframe_prepare(a):
     if rf is None:
         return err(f"review {a.review} proposed no reframe", "a review whose answer carried `reframe`",
                    "none", log, f"grep '\"record\": \"reframe\"' {log}", code=vl.EXIT_USAGE)
-    call, _, why = vl.reframe_call(recs, a.review, rounds(recs, a.unit)[1])
+    call, kind, why = vl.reframe_call(recs, a.review, rounds(recs, a.unit)[1])
+    if kind == "repeat":
+        return err(f"{a.review}'s reframe was already rejected", "a reframe this lineage has not judged", why, log,
+                   "fix the findings", cause="code", code=vl.EXIT_FAIL)
     if call == "user":
-        # scope 10 §4.2: the user's call (a rejected reframe proposed again, an accept that needs
-        # the user, or one vl.reframe_call cannot decide) is never re-judged — refused, not prompted
+        # an accept that needs the user, or one vl.reframe_call cannot decide, is never re-judged
         return err(f"{a.review}'s reframe is the user's call, not a re-judge", "a reframe that is not the user's call",
-                   why, log, "answer the packet or the inline question; taking it is the user's call "
+                   why, log, "wait for the user's answer; taking it is their call "
                    "(`dispose --reframed ... --by user`)", cause="code", code=vl.EXIT_FAIL)
     jm = verify_judge()
     scope_md = os.path.join(a.scope, "scope.md")
@@ -1615,41 +1485,25 @@ def cmd_reframe_record(a):
             rec.update(verdict=verdict, reason=reason, deletes=doc["deletes"].strip(),
                        overturns=(doc["overturns"] or "").strip() or None, reopened_decisions=flags)
         # vl.reframe_call decides, under the lock and before anything prints, on the log as it
-        # will read with this verdict appended; an accept stamps the door decision (`user_call`)
-        # it classified in the reviewed checkout, which every later call reads
-        path, base, head = review_repo_path(recs, a.unit, a.review)
-        call, kind, why = vl.reframe_call(recs + [rec], a.review, rounds(recs, a.unit)[1],
-                                          classify_at=(path, f"{base}..{head}" if base and head else None))
-        if rec["verdict"] == "accepted":
-            rec["user_call"] = None if call == "judge" else why
+        # will read with this verdict appended
+        call, kind, why = vl.reframe_call(recs + [rec], a.review, rounds(recs, a.unit)[1])
         vl.append_verified(log, [rec])
     rf = reframe_of(recs, a.review)
     if call == "user":
-        # scope 10 §4.2: a repeat of a rejected reframe, an overturned decision or a one-way door is
-        # the user's call — not taken. The hold prints whatever happens to the packet below.
+        # an overturned decision is the user's call; the agent that reads this asks it (/plan §6.9)
         print(f"[REFRAME] {a.review} {rec['verdict']} by {a.judge}, but it is the user's call ({why}): "
-              "bring it to the user before building it — do not build until answered: the packet, or the "
-              "inline question (review/SKILL.md §5.2)")
+              "ask it as /plan §6.9 says, and do not build until answered (review/SKILL.md §5.2)")
     elif call == "judge":
         print(f"[REFRAME] {a.review} accepted by {a.judge} — deletes {rec['deletes']}: build it, then record each "
               f"finding it replaced ({', '.join(rf['removes']) or 'none named'}) with `dispose --reframed "
               "\"<what changed>\" --commit <sha> --by judge` (review/SKILL.md §5.2)")
-    elif kind == "rejected":
-        print(f"[REFRAME] {a.review} rejected: {rec['reason']}")
+    elif kind in ("rejected", "repeat"):
+        print(f"[REFRAME] {a.review} rejected: {why}")
     else:
-        print(f"[REFRAME] {a.review} not judged ({rec['reason']}): not taken — fix the findings, or bring the "
-              "reframe to the user (review/SKILL.md §5.2)")
+        print(f"[REFRAME] {a.review} not judged ({rec['reason']}): not taken — fix the findings "
+              "(review/SKILL.md §5.2)")
     for d in rec["reopened_decisions"]:
         print(f"[DECISION] {d['finding']} re-opens a recorded decision: {d['decision']}")
-    if call == "user" and (kind == "repeat" or rec["verdict"] == "accepted"):
-        # case 3 or case 1 (never stops the caller: a failed emission warns; the hold above stands)
-        try:
-            if kind == "repeat":
-                packet_repeat(vl.read_jsonl(log), a.unit, a.review)
-            else:
-                packet_overturn(vl.read_jsonl(log), a.unit, a.review, rec, why)
-        except Exception as exc:  # noqa: BLE001 — harness errors never stop the review
-            print(f"review.py: warning: packet not written ({exc}); ask the question inline", file=sys.stderr)
     return vl.EXIT_PASS
 
 

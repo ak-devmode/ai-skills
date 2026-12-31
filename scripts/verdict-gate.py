@@ -395,11 +395,10 @@ def review_presence_blocks(review_log, base, projects, scope=None, unit=None, ch
 
     def stopped(fid, review_id):
         """review/SKILL.md §5.1 stop: the finding's lineage reached ROUND_CAP rounds without SHIP
-        and the loop stopped there — an `accept` recorded after this disposition stands in for the
-        re-review (kalpa-iris 1.1: five rounds re-reviewing its own checkers). A SHIP's standing
-        accept never does: SHIP proceeds only once nothing wants re-reviewing (§5.1)."""
-        return capped(review_id) and unshipped(review_id) and any(
-            r.get("record") == "acceptance" and str(r.get("by") or "").strip() for r in recs[at[fid] + 1:])
+        and the USER stopped the loop there: their own `accept` after this disposition stands in for
+        the re-review (kalpa-iris 1.1: five rounds re-reviewing its own checkers). The session's
+        (vl.user_accepted) never does, and nor does anyone's on a SHIP."""
+        return capped(review_id) and unshipped(review_id) and any(map(vl.user_accepted, recs[at[fid] + 1:]))
 
     for f in recs:
         d = latest.get(f.get("finding_id"))
@@ -471,7 +470,7 @@ def review_presence_blocks(review_log, base, projects, scope=None, unit=None, ch
                 blocks.append((f"rereview:{f['finding_id']}", f"{why} was never reviewed",
                                f"a later /review whose range contains {d['sha'][:10]}" + (
                                    f" — or, its review lineage being at round {vl.ROUND_CAP}+ without SHIP, "
-                                   "`review.py accept` to stop the loop here"
+                                   "the user's own `review.py accept --by \"user: …\"`, never the session's"
                                    if capped(f.get("review_id")) and unshipped(f.get("review_id"))
                                    and not reframed else ""),
                                f"no review record covers it", f"{review_log} · {f['finding_id']}", "code"))
@@ -647,13 +646,13 @@ def evaluate(scope, unit, projects, checkout=None, cwd=None):
         name = "review" if own else f"review {log_unit}"
         if appr is not None and n and not cov and not accepted(log_):
             # §6.4 — a table under the current contract wants review outcomes recorded too: by the
-            # session on a SHIP (standing policy), by the user's answer at a /review §5.1 stop
+            # session on a SHIP (standing policy), or by the user
             bid = "review-acceptance" if own else f"review-acceptance:{log_unit}"
             blocks.append((bid, "review outcomes not accepted since the last "
                            "finding or disposition", "an `acceptance` record after every finding and disposition",
                            "none, or an older one", log_, "code",
                            f"on a SHIP: review.py accept --scope {scope} --unit {log_unit} --by \"<owner> (standing "
-                           f"policy)\"; at a /review §5.1 stop, on the user's answer: --by <name>"))
+                           f"policy)\"; otherwise --by \"user: <name>\" when the user said so"))
             report.append(f"BLOCK  {bid}  review outcomes not accepted")
         report.append(f"{name} {n} finding(s), {n - len(cov)} dispositioned")
         nits = accepted_nits(log_)

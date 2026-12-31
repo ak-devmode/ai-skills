@@ -5,8 +5,8 @@ Alex 69).
 Approach: everything around /ship that has one right answer lives here; /ship does the fixing.
   * `steward` renders the rules /ship must know from ship.toml. The built-in reads exactly one
     project file, `.claude/skills/steward/SKILL.md` in the checkout, so that is the form.
-  * `open` checks the PR's worktree, writes that file (kept out of git), opens a helper pane there
-    and starts Claude in auto mode. It never types /ship: Claude Code starts a watch only from a
+  * `open` checks the PR's worktree, writes that file (kept out of git), opens a lane's terminal there
+    (herdr-ui.py, in either Herdr) and starts Claude in auto mode. It never types /ship: Claude Code starts a watch only from a
     line a person types, so `open` prints the one line for Alex and stops there.
   * `wait` polls `driver-merge.py check` until its `next:` route is no longer /ship's. A watch
     does not end when the PR goes green, so the PR is the signal, never the pane's prose.
@@ -16,7 +16,7 @@ Usage:  ship-handoff.py steward --config SHIP.toml --repo NAME --pr N
         ship-handoff.py wait    --pane ID --worktree DIR --pr N --scope DIR --unit N.P [--timeout MIN]
 Output: open: `PANE <id>` then `TYPE /ship <n>`; wait: `result: merge|review|alex|gave-up|timeout — why`
 Exit:   0 pane ready / retry (merge or review) · 1 for Alex (alex, gave-up, timeout) ·
-        2 usage or unknown repo · 3 refused, nothing opened
+        2 usage or unknown repo · 3 refused: nothing opened, or the line names the terminal that is open
 """
 import argparse
 import contextlib
@@ -25,6 +25,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -45,9 +46,9 @@ class Refused(Exception):
     pass
 
 
-def sh(cmd, cwd=None, timeout=120):
+def sh(cmd, cwd=None, timeout=120, text=None):     # herdr-ui.py runs its commands through this too
     try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, cwd=cwd, input=text, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as e:
         return 127, "", str(e)
     return p.returncode, p.stdout, p.stderr
@@ -167,6 +168,12 @@ def count_handoff(wt, pr, step):
                 os.unlink(tmp)
 
 
+def scope_number(folder):
+    """`13` of `.../13-herdr-cockpit`: what the lanes of that scope are kept under. None for a folder without one (a quick fix)."""
+    m = re.match(r"\d+", os.path.basename(os.path.abspath(folder))) if folder else None
+    return m and m.group()
+
+
 def cmd_open(a, cfg):
     wt = os.path.abspath(os.path.expanduser(a.worktree))
     rc, out, err = sh(["claude", "--version"])
@@ -175,23 +182,23 @@ def cmd_open(a, cfg):
     check_worktree(cfg, a.repo, wt)
     write_steward(wt, steward(cfg, a.repo, a.pr))
     count_handoff(wt, a.pr, +1)
-    helper = os.path.join(HERE, "herdr-pane.sh")
-    rc, out, err = sh([helper, "helper", "--cwd", wt])
-    pane = out.strip()
-    if rc or not pane:
-        count_handoff(wt, a.pr, -1)  # nothing was launched. Once a line is typed, the attempt stays spent
-        raise Refused(f"no helper pane: {err.strip()[:200]}")
-    sh([helper, "name", pane, f"ship {a.repo} #{a.pr}", "--source", "promote"])  # a label; not worth failing on
-    adapter = herdr_ui()
-    ui = adapter.Tui(run=sh)  # the helper pane is a pane of the terminal version
-    try:                         # whatever else is in front would read the line below as its own input
-        ui.empty(pane)
+    adapter, ui = herdr_ui(), None
+    try:             # behind `env` it is typed like any program, so the launcher may be an account's
+        ui = adapter.use(adapter.pick_or_terminal(), run=sh)
+        pane = ui.start(
+            f"ship {a.repo} #{a.pr}", ["env", *shlex.split(a.launcher), "--permission-mode", "auto"], wt, scope=scope_number(a.scope), over=True)
     except adapter.Stop as exc:
-        count_handoff(wt, a.pr, -1)
+        if ui and not isinstance(exc, adapter.NotStarted):      # the command may have gone in: the attempt stays spent
+            raise Refused(f"Claude may be running in a terminal that is still open; look there before a retry, which is another handoff: {exc}")
+        count_handoff(wt, a.pr, -1)  # nothing was launched
         raise Refused(f"Claude was not started: {exc}")
-    rc, _, err = ui.type(pane, f"{a.launcher} --permission-mode auto")
-    if rc:
-        raise Refused(f"pane {pane} opened but Claude did not start: {err.strip()[:200]}")
+    try:             # a fresh worktree first asks whether to trust the folder: /ship typed now would answer that
+        why = ui.ready(pane)
+    except adapter.Stop as exc:
+        why = str(exc)
+    if why:          # it runs, so the attempt stays spent
+        raise Refused(f"Claude is open in {pane} but not ready for a line: {why}. Look there; once it is at its input line, type "
+                      f"/ship {a.pr} there. Another `open` is another handoff")
     print(f"PANE {pane}")
     print(f"TYPE /ship {a.pr}")
     return 0
@@ -215,10 +222,15 @@ def herdr_ui():
 
 
 def pane_state(pane):
-    """`gone`, `stopped` (the watch ended: /ship prints a `Stopped watching` line) or `live`."""
-    ui = herdr_ui().for_address(pane, run=sh)
-    if not ui.exists(pane):
-        return "gone"
+    """`gone`, `stopped` (the watch ended: /ship prints a `Stopped watching` line), `live`, or `unknown` after a look that failed or did not say."""
+    mod = herdr_ui()
+    ui = mod.for_address(pane, run=sh)
+    try:
+        got = ui.get(pane)
+    except mod.Stop as exc:
+        return "gone" if "not_found" in str(exc) else "unknown"
+    if ui.kind == "app" and got.get("state") != "live":      # the app keeps a terminal whose program has ended
+        return "stopped" if got.get("state") == "finished" else "unknown"
     _, out, _ = ui.look(pane, "--lines", "200") if ui.kind == "tui" else ui.look(pane, 200)
     return "stopped" if re.search(r"^\W*Stopped watching", out, re.M) else "live"
 
@@ -230,7 +242,7 @@ def cmd_wait(a):
         route, why = driver_check(a)
         if route == "ship":
             state = pane_state(a.pane)
-            if state != "live":
+            if state in ("gone", "stopped"):
                 route, why = "gave-up", f"/ship's watch is {state} and the PR still needs it: {why}"
         same = same + 1 if route == last else 1
         last = route
@@ -257,6 +269,7 @@ def main(argv):
             p.add_argument("--worktree", required=True)
         if name == "open":
             p.add_argument("--launcher", default="claude")
+            p.add_argument("--scope", help="the scope's folder: its number is what the pane's tab, label and record carry")
         if name == "wait":
             p.add_argument("--pane", required=True)
             p.add_argument("--scope", required=True)

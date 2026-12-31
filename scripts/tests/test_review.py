@@ -396,6 +396,9 @@ class TestReview(unittest.TestCase):
         for rnd in (1, 2, 3):
             p = self.record(reviewer="claude-lean mode lean (default)", findings=[], verdict="DO NOT SHIP")
             self.assertEqual("round 3 of 3: STOP" in p.stdout, rnd == 3, p.stdout)
+        stop = next(l for l in p.stdout.splitlines() if "round 3 of 3: STOP" in l)
+        self.assertIn("then one last review (review/SKILL.md §5.1)", stop)  # §5.1 says of what
+        self.assertNotIn("fix commits", stop)  # 13.6-cards-r3-08: there may be none
 
     def test_a_ship_at_round_three_proceeds(self):
         # §5.1 standing policy (WellMed 171, 2026-10-18): the STOP is "no SHIP by round 3"
@@ -569,10 +572,12 @@ class TestReview(unittest.TestCase):
                 self.assertEqual(self.record(findings=one).returncode, 0)
                 fix = self.commit(self.repo, "internal/other.go")
                 self.assertEqual(self.dispose(f"9.1-r{n}-01", "--fixed", fix, "--off-anchor", "moved").returncode, 0)
-                self.assertEqual([b[0] for b in blocks()], [f"rereview:9.1-r{n}-01"])
                 self.assertEqual("review.py accept" in blocks()[0][2], waived)
-                p = run(REVIEW, "accept", "--scope", self.scope, "--unit", "9.1", "--by", "Alex", env=self.env)
-                self.assertEqual(p.returncode, 0, p.stderr)
+                # the session's own acceptance never does, under any name (13.6-cards-r1-07, -r2-01)
+                for by in ("t (standing policy)", "lane cards", "user: Alex, \"stop here\""):
+                    self.assertEqual([b[0] for b in blocks()], [f"rereview:9.1-r{n}-01"])
+                    p = run(REVIEW, "accept", "--scope", self.scope, "--unit", "9.1", "--by", by, env=self.env)
+                    self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertEqual([b[0] for b in blocks()], [] if waived else [f"rereview:9.1-r{n}-01"])
 
     def test_a_ship_rounds_standing_accept_never_waives_a_rereview(self):
@@ -1515,7 +1520,7 @@ class TestReview(unittest.TestCase):
         # accepted, but it overturns a decision: the user's call before anything is built
         p = self.judged("9.1-r1", overturns="D7: one writer")
         self.assertEqual(self.verdicts()[-1]["overturns"], "D7: one writer")
-        self.assertIn("bring it to the user before building it", p.stdout)
+        self.assertIn("do not build until answered", p.stdout)
         self.assertNotIn("dispose --reframed", p.stdout)
         # no judge ran: not taken, never accepted by default
         p = run(REVIEW, "reframe-record", "--scope", self.scope, "--unit", "9.1", "--review", "9.1-r1",
@@ -1541,7 +1546,6 @@ class TestReview(unittest.TestCase):
         steps = [(None, "9.1-r1-01", "9.1-r1: unjudged (no judge verdict yet)"),
                  (dict(verdict="reject", reason="it moves the scanner"), "9.1-r1-01",
                   "9.1-r1: rejected (it moves the scanner)"),
-                 (dict(overturns="D7: one writer"), "9.1-r1-01", "overturns a recorded decision: D7: one writer"),
                  (dict(), "9.1-r1-02", "no reframe in 9.1-r1-02's review lineage removes it")]
         for verdict, fid, needle in steps:
             with self.subTest(verdict=verdict, fid=fid):
@@ -1564,17 +1568,17 @@ class TestReview(unittest.TestCase):
         self.assertEqual(ids(), [])   # 9.1-r1-03 is in the accepted reframe's `removes`
         self.assertEqual(self.judged("9.1-r1", overturns="D7").returncode, 0)   # now the latest verdict
         self.assertEqual(ids(), ["reframe:9.1-r1-01", "reframe:9.1-r1-03"])   # 9.1-r1-02 is `--by user`
+        self.assertEqual(self.judged("9.1-r1").returncode, 0)   # an accept without it takes nothing back (13.6-cards-r2-02)
+        self.assertEqual(ids(), ["reframe:9.1-r1-01", "reframe:9.1-r1-03"])
+        self.assertIn("overturns a recorded decision: D7", how("9.1-r1-01", "judge").stderr)
         # a reframe in another lineage never backs it (fail closed), nor does an unknown review
         vl = load("verify_lib.py")
         recs = self.records("finding") + self.records("reframe") + \
-            [{"record": "reframe-verdict", "review_id": "9.1-r1", "verdict": "accepted", "overturns": None,
-              "user_call": None}]
+            [{"record": "reframe-verdict", "review_id": "9.1-r1", "verdict": "accepted", "overturns": None}]
         self.assertIsNone(vl.judge_took(recs, "9.1-r1-01", {"9.1-r1": ("9.1-r1", 1)}))
-        # review 10.2-r3-01: a door-touching accept is the user's; an unclassified one fails closed
+        # an accept held for the user before scope 13 stays theirs
         door = recs[:-1] + [dict(recs[-1], user_call="touches migrations/001.sql")]
         self.assertIn("touches migrations/001.sql", vl.judge_took(door, "9.1-r1-01", {"9.1-r1": ("9.1-r1", 1)}))
-        bare = recs[:-1] + [{k: v for k, v in recs[-1].items() if k != "user_call"}]
-        self.assertIn("no door classification", vl.judge_took(bare, "9.1-r1-01", {"9.1-r1": ("9.1-r1", 1)}))
         other = [dict(r, review_id="9.1-r0") if r["record"] != "finding" else r for r in recs]
         self.assertIn("no reframe", vl.judge_took(other, "9.1-r1-01", {"9.1-r1": ("9.1-r1", 1),
                                                                       "9.1-r0": ("9.1-r0", 1)}))

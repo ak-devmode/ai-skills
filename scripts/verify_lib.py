@@ -863,22 +863,27 @@ def accepted_nits(recs):
 REFRAMED_BY = re.compile(r"^(judge|user)\b")
 
 
+def user_accepted(rec):
+    """An `acceptance` recorded as the user's own: its `by` starts with `user` (or Alex, as the logs
+    before 2026-12-29 have it) and is not the standing policy. Every other name — the session's, a
+    model's, a lane's, none — records outcomes and never stands in for a SHIP or a re-review
+    (13.6-cards-r1-07, -r2-01). As with `dispose --by user`, the log cannot prove who typed it."""
+    by = str(rec.get("by") or "").strip().lower()
+    return rec.get("record") == "acceptance" and bool(re.match(r"(user|alex)\b", by)) and "standing policy" not in by
+
+
 # ---------- is this reframe the user's call? (review/SKILL.md §5.2, scope 10 §4.2) ----------
 # ONE owner (review 10.2-r4: rounds 3 and 4 each found a consumer deciding it on its own and
 # disagreeing — the [REFRAME] line, reframe-prepare, `dispose --by judge`, the gate, case 2).
 # Every consumer asks reframe_call and keeps no logic of its own. The decision reads the log:
 #   - the latest `reframe` and the latest `reframe-verdict` per review — an older verdict is
-#     superseded, never consulted (10.2-r4-03);
-#   - a reframe repeating one this lineage's judge rejected is the user's, whatever any later
+#     superseded (10.2-r4-03), but a hold for the user it recorded stays (13.6-cards-r1-11);
+#   - a reframe repeating one this lineage's judge rejected stays rejected, whatever any later
 #     verdict says (10.2-r4-01) — recomputed from the log on every call;
-#   - an accept that overturns a recorded decision is the user's;
-#   - an accept touching a one-way door is the user's. The door needs the reviewed checkout, so
-#     it is classified once, by reframe-record (`classify_at`), with the finding anchors made
-#     relative to that checkout first (10.2-r4-02), and stamped on the verdict as `user_call`;
-#     every later call reads the stamp. A verdict with no stamp was never classified: the user's.
-# Fails closed: any exception, unknown verdict value, unresolvable anchor or missing checkout is
-# "user" — a wrong hold costs the user one glance; a wrong "judge" builds through a door, or
-# against an answer, nobody looked at.
+#   - an accept that overturns a recorded decision is the user's, also after a later accept of the
+#     same reframe that leaves the decision out (13.6-cards-r2-02);
+# Fails closed: any exception or unknown verdict value is "user" — a wrong hold costs the user one
+# glance; a wrong "judge" builds against an answer nobody looked at.
 REFRAME_CALLS = ("user", "judge", "rejected", "unjudged")
 REPEAT_SIMILARITY = 0.85
 
@@ -936,81 +941,27 @@ def repeated_reframe(recs, review_id, lineage):
             if me and difflib.SequenceMatcher(None, me, norm_text(x[1])).ratio() >= REPEAT_SIMILARITY]
 
 
-def door_classify(path, rng):
-    """scripts/door.py's classify, loaded by path (a module beside this one)."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("door", os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                                       "door.py"))
-    door = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(door)
-    return door.classify(path, rng)
-
-
-def repo_relative(file, checkout):
-    """A finding's `file` as a path relative to the reviewed `checkout` — door.py's form — or None
-    when it cannot be placed there: empty, leading out of the repo, or absolute outside both the
-    checkout and its primary checkout (the same repo, so the same relative path)."""
-    if not file or not str(file).strip():
-        return None
-    file = str(file).strip()
-    if os.path.isabs(file):
-        roots = [os.path.realpath(checkout)]
-        common = _git_lines(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir")
-        if common:
-            roots.append(os.path.realpath(os.path.dirname(common[0])))
-        rels = [os.path.relpath(os.path.realpath(file), root) for root in roots]
-        file = next((r for r in rels if r != "." and not r.startswith("..")), None)
-        if file is None:
-            return None
-    rel = os.path.normpath(file)
-    return None if rel in (".", "") or rel.startswith("..") else rel.replace(os.sep, "/")
-
-
-def door_hold(recs, review_id, checkout, rng):
-    """None when `review_id`'s reframe touches no one-way door in `checkout` over `rng`, else why
-    it does (or why that cannot be told). The paths are the files of the findings the reframe
-    removes (the code it replaces); a door.py hit on one of them counts, and so does door.py
-    failing closed (one-way with no paths)."""
-    if not checkout or not rng:
-        return "door unknown (no repo or range to classify): treated as one-way"
-    removes = (_latest(recs, "reframe").get(review_id) or {}).get("removes") or []
-    found = {r.get("finding_id"): r for r in recs if r.get("record") == "finding"}
-    files, lost = set(), []
-    for fid in removes:
-        rel = repo_relative((found.get(fid) or {}).get("file"), checkout)
-        (files.add(rel) if rel else lost.append(f"{fid} ({(found.get(fid) or {}).get('file') or 'no file'})"))
-    if lost:
-        return (f"door unknown (finding anchor not in the reviewed checkout: {', '.join(lost)}): "
-                "treated as one-way")
-    res = door_classify(checkout, rng)
-    if res["door"] == "one-way" and not res["paths"]:
-        return res["reason"]
-    hit = sorted(h["path"] for h in res["paths"] if h["path"] in files)
-    return "touches " + ", ".join(hit) if hit else None
-
-
-def reframe_call(recs, review_id, lineage, classify_at=None):
+def reframe_call(recs, review_id, lineage):
     """(call, kind, why) for `review_id`'s reframe. call is one of REFRAME_CALLS:
     `user` (the user's call — hold: do not build, do not re-judge), `judge` (accepted and the
     judge's to take — build it, `dispose --by judge`), `rejected` (not taken: the judge rejected
-    it, or no judge ran), `unjudged` (no verdict yet: send it to the fresh judge). kind says why
+    it, now or as an earlier review's proposal, or no judge ran), `unjudged` (no verdict yet: send it to the fresh judge). kind says why
     in one word (repeat, overturn, door, unknown, rejected, not-judged, unjudged, accepted) and
-    why in a line. `lineage` is {review_id: (root, round)}. `classify_at` = (checkout, range)
-    classifies the door now (reframe-record only); without it the verdict's stamp is read."""
+    why in a line. `lineage` is {review_id: (root, round)}."""
     try:
-        return _reframe_call(recs, review_id, lineage, classify_at)
+        return _reframe_call(recs, review_id, lineage)
     except Exception as exc:  # noqa: BLE001 — any failure is "cannot tell", held for the user
         return "user", "unknown", (f"could not decide ({' '.join(str(exc).split())[:160]}): "
                                    "treated as the user's call")
 
 
-def _reframe_call(recs, review_id, lineage, classify_at):
+def _reframe_call(recs, review_id, lineage):
     if review_id not in _latest(recs, "reframe"):
         return "user", "unknown", f"{review_id} has no reframe record: treated as the user's call"
     again = repeated_reframe(recs, review_id, lineage)
     if again:
-        return "user", "repeat", ("repeats one this lineage rejected — "
-                                  + "; ".join(f"{rid}: {why}" for rid, _, why in again))
+        return "rejected", "repeat", ("repeats one this lineage rejected — "
+                                      + "; ".join(f"{rid}: {why}" for rid, _, why in again))
     v = _latest(recs, "reframe-verdict").get(review_id)
     if v is None:
         return "unjudged", "unjudged", "no judge verdict yet"
@@ -1019,15 +970,13 @@ def _reframe_call(recs, review_id, lineage, classify_at):
         return "rejected", verdict, v.get("reason") or verdict
     if verdict != "accepted":
         return "user", "unknown", f"unknown verdict {verdict!r}: treated as the user's call"
-    if v.get("overturns"):
-        return "user", "overturn", f"overturns a recorded decision: {v['overturns']}"
-    if classify_at is not None:
-        why = door_hold(recs, review_id, *classify_at)
-    elif "user_call" not in v:
-        why = "no door classification on the verdict: treated as the user's call"
-    else:
-        why = v["user_call"]
-    return ("user", "door", why) if why else ("judge", "accepted", v.get("reason", ""))
+    for key, kind, why in (("overturns", "overturn", "overturns a recorded decision: "),
+                           ("user_call", "door", "")):  # user_call: recorded while paths still made one
+        held = [r[key] for r in recs if r.get("record") == "reframe-verdict"
+                and r.get("review_id") == review_id and r.get(key)]
+        if held:
+            return "user", kind, why + held[-1]
+    return "judge", "accepted", v.get("reason", "")
 
 
 def judge_took(recs, finding_id, lineage):
@@ -1053,7 +1002,7 @@ def judge_took(recs, finding_id, lineage):
 
 # a judge row the runner decided itself (verify-run.py: zero rejections to audit); the judge never sees it
 AUTO_PREFIX = "auto: "
-# verify/SKILL.md §3.9: finalized /verify runs of one unit before the fix loop stops and asks.
+# verify/SKILL.md §3.9: finalized /verify runs of one unit before the fix loop stops.
 VERIFY_RUN_CAP = 2
 
 # codex reasoning effort scales with the size of what it reads (Alex, 2026-09-29): a one-commit

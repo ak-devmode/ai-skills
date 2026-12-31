@@ -9,22 +9,16 @@ eligible only when ALL hold:
   * pr       — open, not a draft
   * base     — `main` for kalpa-docs / pmg-docs / ai-skills, `develop` for every other repo.
                Any other base is refused and never touched: a code repo's `main` is prod, and
-               prod stays behind prod-merge-gate.py
+               production is Alex's to start (/plan §6.9)
   * checks   — every check finished green or skipped/neutral AND at least one real run is
                green. An empty list, or skipped/neutral only, is vacuous: WellMed staging PRs
                get zero checks, so "nothing failed" is not "green"
-  * verdict  — the unit's latest review of this repo is SHIP, or an `acceptance` follows it
-               (review.py accept); that review saw the PR head (later commits may touch only
+  * verdict  — the unit's latest review of this repo is SHIP, or the user's own `acceptance`
+               follows it (vl.user_accepted; the session's never does); that review saw the PR head (later commits may touch only
                plans/); every non-plans/ commit in merge-base..head sits inside some review's
                base..head for this repo in the unit (10.3-r1-04: the latest review seeing the
                head says nothing about the PR's start); and verdict-gate.py --blocking reads `pass`. A reviewer other than codex (fallback /
                lean) still merges, flagged; a `none` reviewer is no review
-  * floor    — door.py classifies merge-base..head with no floor path
-  * ci       — merge-base..head touches no CI definition file (CI_DEFINITIONS: workflows,
-               actions, CODEOWNERS, …). A PR editing one of those files never auto-merges; scripts
-               the workflows invoke (`run: ./scripts/ci.sh`, `make test`) are not on the list —
-               the review range covers those edits, not this condition. CI edits are reversible, so this is a two-way "CI change" packet — Alex
-               reviews and merges by hand — not a floor path (10.3-r2-04)
   * mergeable — mergeStateStatus CLEAN / HAS_HOOKS merges. BLOCKED with reviewDecision
                REVIEW_REQUIRED and every required check satisfied (below) clears WITHOUT --admin
                where the promote GitHub App (D64, app_lib.py) is installed for the repo's owner
@@ -47,12 +41,12 @@ eligible only when ALL hold:
                run is not satisfied (Alex 83, 10.3-r3-01). The rollup lists only checks that
                ran, so a required check that never reported is invisible to `checks` (10.3-r1-03).
                Any other BLOCKED, and DIRTY, BEHIND, UNSTABLE, DRAFT, UNKNOWN after retries,
-               refuses: a two-way packet
+               refuses
 `merge` on an eligible PR runs `gh pr merge --match-head-commit <head>` (never --auto: GitHub
-auto-merge stays off), reads the PR back as MERGED with its merge commit, then posts
-`packet.py event --kind merged` with repo, PR and merge sha (task 3.2). On any failed condition
-it writes a packet instead — one-way with the matched paths for a floor hit, two-way otherwise —
-and prints why.
+auto-merge stays off), reads the PR back as MERGED with its merge commit, then writes it to the
+unit's merge log (log_merge). On any failed condition
+it prints why and who acts next, and that is all: it raises no card (`/plan` §6.9), and which
+files a PR touches decides nothing.
 
 Failure stances (fail closed: every one of these is "no merge" with the reason):
   * gh error (a transport error or 5xx is retried first; a mutation only after a read-back
@@ -63,7 +57,7 @@ Failure stances (fail closed: every one of these is "no merge" with the reason):
     lookup failing other than 404 -> no merge, never --admin (Alex 74 A)
   * App path: the head moved before or after the approval, base freshness unreadable,
     update-branch failed, a required check failed on the updated head, or the re-wait timed
-    out (CHECK_WAIT) -> not merged, a packet
+    out (CHECK_WAIT) -> not merged
   * BLOCKED and the base's protection or rulesets unreadable -> no --admin, no merge
   * BLOCKED and the base's protection is not exactly the modelled shape — a setting on, strict
     checks, an unknown key or mistyped value at any level, another ruleset rule type, or no
@@ -71,36 +65,30 @@ Failure stances (fail closed: every one of these is "no merge" with the reason):
     --admin would bypass unread)
   * BLOCKED, a required check bound to an app, and the head's check runs unreadable -> the
     binding cannot be verified -> no --admin, no merge
-  * origin remote unreadable, git error, PR commits not fetchable (door.py then fails closed;
-    the ci condition too)
+  * origin remote unreadable, git error, PR commits not fetchable (the coverage check then
+    fails closed)
   * a PR commit outside every review range of this repo in the unit, an unparseable or
     unresolvable review range
   * review log missing / malformed, no review of this repo in the unit, verdict-gate exit != 0,
     a verdict other than `pass` (advisory included), or unparseable output
-  * merge reported success but the read-back is not MERGED -> not merged, packet written
+  * merge reported success but the read-back is not MERGED -> not merged
   * gh pr merge exited non-zero -> read back anyway: MERGED with a merge commit AT the checked
-    head is merged (the gh error flagged on the event); anything else is not merged
+    head is merged (the gh error flagged on the MERGED line); anything else is not merged
   * read back MERGED at another (or an unreadable) headRefOid -> `MERGED-ELSEWHERE`: not this
-    run's merge, no `merged` event, a two-way packet for Alex, exit 1 (10.3-r2-02)
-  * packet.py fails to write the refusal packet -> still no merge; the reason is printed
-  * merged but the `merged` event did not write -> exit 4: the merge stands (it landed and was
-    read back), the ticker gap is reported rather than hidden
+    run's merge, not in the merge log, `next: review` for what landed unchecked, exit 1 (10.3-r2-02)
 
 Usage:  driver-merge.py check|merge --repo PATH --pr N --scope DIR --unit N.P
-                        [--driver --method squash|merge|rebase] [--handoff]
+                        [--driver --method squash|merge|rebase]
         --driver requires --method: no silent default (a squash drops the PR's history, and
         /promote's picks need develop's PR merge commits — 11.1-gfix item 2)
-        --handoff (merge): a refusal routed ship / wait / review writes no packet — the caller
-        (/promote §3.2) acts on it; without the flag every refusal writes one
 Output: one `[ok]`/`[FAIL]` line per condition, then `verdict: ELIGIBLE|REFUSED …`, then on a
         refusal `next: alex|ship|wait|review — why` (ROUTES; check prints `next: merge` when eligible);
-        merge adds `MERGED <owner/repo>#N <sha>` + the EVENT line, or the PACKET + `NOT MERGED`
-Exit:   0 eligible (check) / merged and event written (merge) · 1 refused / not merged ·
-        2 usage · 4 merged, event not written
+        merge adds `MERGED <owner/repo>#N <sha> · <flags>`, or `NOT MERGED`
+Exit:   0 eligible (check) / merged (merge) · 1 refused / not merged · 2 usage
+        3 merged, but not in the merge log: MERGE-UNLOGGED on stderr says what to do; never re-merge
 """
 import argparse
 import datetime
-import hashlib
 import importlib.util
 import json
 import os
@@ -121,24 +109,10 @@ MERGE_OK = {"CLEAN", "HAS_HOOKS"}
 FIELDS = ("number,state,isDraft,baseRefName,headRefName,baseRefOid,headRefOid,"
           "mergeStateStatus,reviewDecision,url,statusCheckRollup")
 UNKNOWN_RETRIES, UNKNOWN_SLEEP = 3, 2.0
-# Never auto-merged, in door.py's glob syntax (10.3-r2-04): a PR editing a CI definition file
-# here rides a self-referential green. Scripts those files invoke are not listed: the review
-# range covers them (10.3-r3-05). Root-anchored, as GitHub runs root workflows only. Reversible, so NOT on the one-way floor (that
-# would park every lane that touches CI) — a two-way packet: Alex reviews and merges by hand.
-CI_DEFINITIONS = """
-.github/workflows/
-.github/actions/
-CODEOWNERS
-.circleci/
-.gitlab-ci.yml
-Jenkinsfile
-buildspec*.yml
-buildspec*.yaml
-"""
-EXIT_OK, EXIT_REFUSED, EXIT_USAGE, EXIT_NO_EVENT = 0, 1, 2, 4
+EXIT_OK, EXIT_REFUSED, EXIT_USAGE, EXIT_UNLOGGED = 0, 1, 2, 3
 
 
-# Who acts on a refusal (Alex 69), most binding first: one floor hit outranks ten red checks.
+# Who acts on a refusal (Alex 69), most binding first.
 #   alex   — a product decision, a setup step, or anything unclassified (the default: fail closed)
 #   ship   — the built-in /ship can fix it on the PR branch: red check, behind, conflict, comments
 #   wait   — checks or GitHub's mergeability still settling; nothing to fix yet
@@ -266,8 +240,8 @@ def cond_base(name, base):
     if base == want:
         return True, f"{base} ({'docs/skills repo' if want == 'main' else 'code repo'})"
     if base == "main":
-        return False, (f"base `main` on code repo {name} is prod — refused, never touched; "
-                       "prod merges go through prod-merge-gate.py")
+        return False, (f"base `main` on code repo {name} is production — refused, never touched; "
+                       "Alex starts that merge himself (/plan §6.9)")
     return False, f"base `{base}` is not this repo's merge target `{want}`"
 
 
@@ -488,43 +462,10 @@ def cond_mergeable(state, slug=None, base=None, rollup=None, head=None, review=N
 
 def ensure_commits(repo, n, base_ref, shas):
     """Fetch the PR head and base when they are not local. A failed fetch is not fatal here:
-    door.py and the coverage check fail closed on an unresolved sha."""
+    the coverage check fails closed on an unresolved sha."""
     missing = [s for s in shas if git(repo, "cat-file", "-e", f"{s}^{{commit}}")[0]]
     if missing:
         fetch(repo, n, base_ref)
-
-
-def cond_floor(repo, base_oid, head_oid):
-    """(ok, detail, hits, range). Fails closed: no merge-base is a one-way result."""
-    rc, out, err = git(repo, "merge-base", base_oid, head_oid)
-    if rc or not out.strip():
-        return False, f"fail-closed: no merge-base for {base_oid[:12]}..{head_oid[:12]} ({first_err(err, rc)})", [], None
-    rng = f"{out.strip()}..{head_oid}"
-    res = _load("door", os.path.join(HERE, "door.py")).classify(repo, rng)
-    if res.get("door") == "two-way":
-        return True, res.get("reason", "no floor path touched"), [], rng
-    hits = res.get("paths") or []
-    shown = ", ".join(f"{h['path']} ({h['pattern']})" for h in hits[:6]) + (f" (+{len(hits) - 6})" if len(hits) > 6 else "")
-    return False, f"{res.get('reason')}" + (f": {shown}" if shown else ""), hits, rng
-
-
-def cond_ci(repo, rng):
-    """(ok, detail). merge-base..head touches no CI definition. Fails closed: no range, or a git
-    error reading the touched paths, is a CI change for this purpose (Alex merges by hand)."""
-    if not rng:
-        return False, "fail-closed: no merge-base range to read for CI definitions"
-    door = _load("door", os.path.join(HERE, "door.py"))
-    try:
-        rules = door.compile_rules(CI_DEFINITIONS)
-        base, head = door.parse_range(rng)
-        paths = door.touched(repo, door.resolve(repo, base), door.resolve(repo, head))
-    except door.Failed as e:
-        return False, f"fail-closed: CI definitions unreadable ({e})"
-    hits = [f"{p} ({t})" for _, p in paths for t, rx in rules if rx.match(p)]
-    if hits:
-        return False, (f"CI change — Alex reviews and merges by hand: {', '.join(hits[:6])}"
-                       + (f" (+{len(hits) - 6})" if len(hits) > 6 else ""))
-    return True, "no CI definition touched"
 
 
 def run_gate(scope, unit, repo, pr_head):
@@ -577,13 +518,13 @@ def cond_verdict(repo, scope, unit, pr_base, pr_head, quick=False):
     if not reviewer or reviewer.startswith("none"):
         return False, f"review {last.get('review_id')} had no reviewer ({reviewer or 'unrecorded'})", "", ""
     verdict = str(last.get("verdict") or "").strip()
-    accepted = any(r.get("record") == "acceptance" and str(r.get("by") or "").strip() for r in recs[at + 1:])
+    accepted = any(map(vl.user_accepted, recs[at + 1:]))
     if verdict == "SHIP":
         how = "SHIP"
     elif accepted:
         how = f"{verdict or 'no verdict'}, accepted"
     else:
-        return False, f"review {last.get('review_id')} is {verdict or 'unrecorded'} and not accepted", "", ""
+        return False, f"review {last.get('review_id')} is {verdict or 'unrecorded'} and not accepted by the user", "", ""
     seen = str((last.get("shas") or {}).get("head") or "")
     ok, cover = covered(repo, seen, pr_head, last.get("review_id"))
     if not ok:
@@ -675,128 +616,13 @@ def covered(repo, seen, head, rid):
     return True, f" (+ plans/-only commits past {a[:12]})"
 
 
-# ---------- packet / event ---------------------------------------------------------
-
-def emit_packet(repo, unit, label, failed, hits, rng, head, title=None, options=None, kind="merge",
-                context=None):
-    """Write the refusal packet. Its id must change whenever the case does, or packet.py `new
-    --id` re-sends the OLD card (10.3-r3-03): it carries the kind (`merge-elsewhere` is keyed on
-    the merge commit that landed, passed as `head`), the head, the door and the failed condition
-    names. Those lead the id because stable_id cuts at 64 chars and a long owner/repo label
-    would otherwise cut them off; the label goes last. A new id for a kind + head + label that
-    already has an open card marks that card stale (supersede, 10.3-r4-06); a case whose card
-    supersede already made stale (pending -> UNSTABLE -> pending) bumps a generation into the
-    id, or the re-send would revive nothing and leave no open card."""
-    one_way = bool(hits) or any(name == "floor" for name, _ in failed)
-    door = "one-way" if one_way else "two-way"
-    names, dirs = "+".join(sorted({n for n, _ in failed})), outbox_dirs(repo)
-    stable_id = _load("packet_emit", os.path.join(HERE, "packet_emit.py")).stable_id
-    for gen in range(32):  # a case that comes back after supersede made its card stale gets a new id
-        conds = hashlib.sha1((names + (f"#{gen}" if gen else "")).encode()).hexdigest()[:6]
-        pid = stable_id(kind, head[:12], door, conds, label.replace("/", "-").replace("#", "-"))
-        if packet_status(dirs, pid) != "stale":
-            break
-    # floor paths first: a one-way card rests on them, so a cut never drops them before the detail
-    body = "\n".join([f"driver-merge.py on {label}:"]
-                     + [f"- floor path: {h['path']} ({h['pattern']}, {h['change']})" for h in hits]
-                     + [f"- {n}: {d}" for n, d in failed])
-    if len(body) > 4000:
-        body = body[:4000 - len("\n… (truncated)")] + "\n… (truncated)"
-    ci = any(name == "ci" for name, _ in failed)
-    # Cards v2 (10.4 cards lane): title = the question, short context, option label + one-line why,
-    # the per-condition detail goes to evidence (collapsed on the card).
-    options = options or ([("Merge it by hand after review", "You review the floor change and merge it yourself."),
-                           ("Rework the PR off the floor", "The lane moves the change off the floor path; the driver re-runs.")]
-                          if one_way else
-                          [("Merge it by hand after review", "You review the CI change and merge it yourself."),
-                           ("Driver fixes the rest, re-runs", "Other failed conditions get fixed first; the CI change still needs you.")]
-                          if ci else
-                          [("Driver fixes it and re-runs", "The driver fixes the failed condition and re-runs driver-merge."),
-                           ("Merge it by hand", "You merge it yourself now.")])
-    # question first, label last: a clip at 100 chars cuts the label, never the question
-    title = title or (f"Merge by hand? It touches a floor path: {label}" if one_way
-                      else f"Merge by hand? It edits CI: {label}" if ci
-                      else f"Fix and re-run, or merge by hand? Not merged: {label}")
-    context = context or (f"driver-merge did not merge {label}. Failed: " + ", ".join(n for n, _ in failed) + ".")
-    clip = lambda s, n: s if len(s) <= n else s[:n - 1] + "…"
-    cmd = [sys.executable, PACKET, "new", "--door", door, "--type", "generic", "--title",
-           clip(title, 100), "--unit", unit, "--recommended", "1",
-           "--context", clip(context, 400), "--evidence", body, "--id", pid, "--driver"]
-    for lbl, why in options:
-        cmd += ["--option", f"{lbl}::{why}"]
-    if one_way and rng:
-        cmd += ["--range", rng]
-    rc, out, err = sh(cmd, cwd=repo, timeout=60)
-    first = next((x for x in out.splitlines() if x.startswith("PACKET ")), "")
-    if rc or not first:
-        print(f"driver-merge: warning: refusal packet not written ({first_err(err, rc)})", file=sys.stderr)
-        return None
-    print(out.rstrip())
-    pid = first.split()[1]
-    supersede(repo, kind, head, label, pid)
-    return pid
-
-
-def outbox_dirs(repo):
-    """Where packet.py writes for `repo`: $PACKET_OUTBOX, else <toplevel>/.decision-queue/outbox."""
-    rc, top, _ = sh(["git", "-C", repo, "rev-parse", "--show-toplevel"], timeout=30)
-    return [d for d in (os.environ.get("PACKET_OUTBOX"),
-                        os.path.join(top.strip(), ".decision-queue", "outbox") if rc == 0 else None) if d]
-
-
-def packet_status(dirs, pid):
-    """The outbox status of `pid` — None when absent, 'unreadable' when its state cannot be read."""
-    for d in dirs:
-        if os.path.exists(os.path.join(d, f"{pid}.json")):
-            try:
-                with open(os.path.join(d, f"{pid}.state.json"), encoding="utf-8") as fh:
-                    return json.load(fh).get("status")
-            except (OSError, ValueError, AttributeError):
-                return "unreadable"
-    return None
-
-
-def supersede(repo, kind, head, label, pid):
-    """Mark stale every OPEN outbox packet for the same kind + head + label under another id
-    (10.3-r4-06): a new failure set on the same head mints a new card, and the earlier one is
-    superseded, not a second open card for one PR. Matched on the id's `pk-<kind>-<head12>-`
-    prefix and the evidence's first line `driver-merge.py on <label>:` (the title is clipped at
-    100 chars and the id at 64, so neither holds the whole label).
-    Fail-open on purpose, warned on stderr: marking stale discards a pending decision, so an
-    unreadable outbox, packet or a failed `stale` leaves the earlier card open — an extra card
-    is the safe failure, a wrongly closed one is not."""
-    d = next((x for x in outbox_dirs(repo) if os.path.exists(os.path.join(x, f"{pid}.json"))), None)
-    if d is None:
-        print(f"driver-merge: warning: outbox of {pid} not found; earlier cards not superseded", file=sys.stderr)
-        return
-    prefix = f"pk-{kind}-{head[:12]}-"
-    for f in sorted(os.listdir(d)):
-        old = f[:-len(".json")]
-        if not (f.startswith(prefix) and f.endswith(".json")) or f.endswith(".state.json") or old == pid:
-            continue
-        try:
-            with open(os.path.join(d, f), encoding="utf-8") as fh:
-                doc = json.load(fh)
-            with open(os.path.join(d, f"{old}.state.json"), encoding="utf-8") as fh:
-                status = json.load(fh).get("status")
-        except (OSError, ValueError, AttributeError) as e:
-            print(f"driver-merge: warning: {old} unreadable ({e}); not superseded", file=sys.stderr)
-            continue
-        # evidence's first line is the only marker: no title is ever `driver-merge.py on <label>:`
-        first = str(doc.get("evidence") or "").split("\n", 1)[0]
-        if status != "open" or first != f"driver-merge.py on {label}:":
-            continue
-        src, out, err = sh([sys.executable, PACKET, "stale", old, "--force", "--reason", f"superseded by {pid}",
-                            "--outbox", d, "--driver"], cwd=repo, timeout=60)
-        print(out.rstrip() if src == 0 else
-              f"driver-merge: warning: {old} not marked stale ({first_err(err, src)})", file=sys.stdout if src == 0 else sys.stderr)
-
+# ---------- merge log -----------------------------------------------------
 
 def log_merge(scope, unit, rec):
     """Append the merge to merges-<unit>.jsonl beside the scope's other evidence, for phase-report.py
     (scope 10.5). It names a repo, so a scope folder that is not private gets only merges of its own
     repo; another repo's needs the scope's declared home (contract §7.4). The merge already landed: a
-    failed or refused write is a warning, never a refusal of the merge. The line may be added by hand
+    failed or refused write returns False (exit 3), never a refusal of the merge. The line may be added by hand
     only where this would have written it, so a refused place is never named for that."""
     try:
         path = vl.evidence_file(scope, f"merges-{unit}.jsonl")
@@ -809,24 +635,15 @@ def log_merge(scope, unit, rec):
         print(f"driver-merge: MERGE-UNLOGGED {rec['slug']}#{rec['pr']} {rec['sha']} — merged, but not written: "
               f"{why}\nDeclare or repair the scope's private evidence home (verify-contracts.md §7.4). Never "
               "re-merge, and never add this merge to a public folder", file=sys.stderr)
-        return
+        return False
     try:
         vl.append_verified(path, [rec])  # written, then read back (ARCHITECTURE §3.9)
+        return True
     except (OSError, vl.ContractError) as e:
         print(f"driver-merge: MERGE-UNLOGGED {rec['slug']}#{rec['pr']} {rec['sha']} — merged, but {path} "
               f"did not read back ({str(e).splitlines()[0]}); add this line to it by hand, never re-merge: "
               f"{json.dumps(rec)}", file=sys.stderr)
-
-
-def post_event(repo, body):
-    rc, out, err = sh([sys.executable, PACKET, "event", "--kind", "merged", "--body", body, "--driver"],
-                      cwd=repo, timeout=60)
-    if rc or not out.startswith("EVENT "):
-        print(f"driver-merge: merged, but the `merged` event was not written ({first_err(err, rc)})",
-              file=sys.stderr)
         return False
-    print(out.rstrip())
-    return True
 
 
 # ---------- main --------------------------------------------------------------------
@@ -846,15 +663,12 @@ def evaluate(a):
     ensure_commits(a.repo, a.pr, base, (base_oid, head_oid))
     vok, vdetail, degraded, marker = cond_verdict(a.repo, a.scope, a.unit, base_oid, head_oid, a.quick_fix)
     rows.append(("verdict", vok, vdetail))
-    fok, fdetail, hits, rng = cond_floor(a.repo, base_oid, head_oid)
-    rows.append(("floor", fok, fdetail))
-    rows.append(("ci",) + cond_ci(a.repo, rng))
     mok, mdetail, mode = cond_mergeable(doc.get("mergeStateStatus"), slug, base, doc.get("statusCheckRollup"),
                                          head_oid, doc.get("reviewDecision"), a.pr)
     rows.append(("mergeable", mok, mdetail))
     facts = {"slug": slug, "label": f"{slug}#{a.pr}", "base": base, "head": head_oid, "admin": mode == "admin",
              "app": mode == "app", "pr": a.pr, "updated": "",
-             "degraded": degraded, "marker": marker, "hits": hits, "range": rng}
+             "degraded": degraded, "marker": marker}
     return rows, facts
 
 
@@ -993,7 +807,7 @@ def merge(a, facts):
     step) — that is the merged path with the gh error flagged (10.3-r1-06). It is THIS merge only
     when the read-back headRefOid is the head every condition checked: a failed gh can also mean
     the head moved and someone else merged it there (10.3-r2-02). MERGED at another or an
-    unreadable head is `elsewhere` (no `merged` event); unreadable or not MERGED with a merge
+    unreadable head is `elsewhere` (not logged); unreadable or not MERGED with a merge
     commit is not merged, whatever gh said."""
     if facts["app"]:
         ok, why = app_clear(a, facts)
@@ -1036,8 +850,6 @@ def arg_parser():
     ap.add_argument("--driver", action="store_true")
     ap.add_argument("--quick-fix", action="store_true",
                     help="a PR with no scope: review still required, the verify gate is skipped")
-    ap.add_argument("--handoff", action="store_true",
-                    help="merge: write a packet only when the route is `alex`; the caller acts on ship/wait/review")
     ap.add_argument("--method", choices=["squash", "merge", "rebase"])  # no default (11.1-gfix item 2)
     return ap
 
@@ -1064,8 +876,6 @@ def main(argv):
         print("verdict: REFUSED (fail-closed)")
         print(f"next: alex — could not evaluate: {e}")
         if a.cmd == "merge":
-            emit_packet(a.repo, a.unit, f"{os.path.basename(a.repo)}#{a.pr}", [("evaluate", str(e))],
-                        [], None, "unread")
             print("NOT MERGED")
         return EXIT_REFUSED
     print(f"driver-merge {a.cmd}: {facts['label']} -> {facts['base']} @ {facts['head'][:12]}")
@@ -1083,29 +893,21 @@ def main(argv):
     if not failed:
         sha, why, gh_flag, elsewhere = merge(a, facts)
         if elsewhere:
-            print(f"MERGED-ELSEWHERE {facts['label']} {elsewhere} — {why}; no `merged` event")
-            emit_packet(a.repo, a.unit, facts["label"], [("merge", why)], [], None, elsewhere,
-                        title=f"Keep a merge past the checked head? {facts['label']}",
-                        context=f"{facts['label']} was merged at {elsewhere}, past the head the gate checked: {why}",
-                        options=[("Review the unchecked commits", "You read what merged past the checked head and keep it."),
-                                 ("Revert and re-run the unit", "The merge is reverted and the unit goes through the gate again.")],
-                        kind="merge-elsewhere")
+            print(f"MERGED-ELSEWHERE {facts['label']} {elsewhere} — {why}; not logged")
+            print(f"next: review — {facts['label']} landed at {elsewhere} with commits this run did not check")
             return EXIT_REFUSED
         if sha:
             flags += [gh_flag] if gh_flag else []
             flags += [f"branch updated to {facts['updated'][:12]}"] if facts["updated"] else []
-            print(f"MERGED {facts['label']} {sha}" + (f" · {gh_flag}" if gh_flag else ""))
-            body = f"repo={facts['slug']} pr={a.pr} base={facts['base']} sha={sha}" + "".join(f" · {f}" for f in flags)
-            log_merge(a.scope, a.unit, {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            print(f"MERGED {facts['label']} {sha}" + "".join(f" · {f}" for f in flags))
+            logged = log_merge(a.scope, a.unit, {"ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
                                         "slug": facts["slug"], "pr": a.pr, "base": facts["base"], "sha": sha,
                                         "flags": flags})
-            return EXIT_OK if post_event(a.repo, body) else EXIT_NO_EVENT
+            return EXIT_OK if logged else EXIT_UNLOGGED
         failed = [("merge", why)]
         print(f"  [FAIL] merge: {why}")
     route, reason = next_step(failed)
     print(f"next: {route} — {reason}")
-    if route == "alex" or not a.handoff:
-        emit_packet(a.repo, a.unit, facts["label"], failed, facts["hits"], facts["range"], facts["head"])
     print("NOT MERGED — " + "; ".join(f"{n}: {d}" for n, d in failed))
     return EXIT_REFUSED
 

@@ -37,7 +37,7 @@
 
 | # | Skill | Apply? | When | Notes |
 |---|-------|--------|------|-------|
-| 16 | /promote | ? | After the scope's PRs merge to develop | Exactly the scope's PRs develop → staging → main (Alex types the main leg). N/A with no deployable PR, or only single-branch repos. Chatwoot: whole tip, no deploy proof (D27) |
+| 16 | /promote | ? | After the scope's PRs merge to develop: ask Alex, never start it | Exactly the scope's PRs develop → staging → main (Alex types the main leg). N/A with no deployable PR, or only single-branch repos. Chatwoot: whole tip, no deploy proof (D27) |
 | 17 | /document-release | ? | Post-ship | Sync docs with changes |
 | 18 | /retro | ? | End of sprint | Retrospective |
 

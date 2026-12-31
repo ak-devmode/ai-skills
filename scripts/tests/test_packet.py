@@ -1,7 +1,7 @@
-"""packet.py (10.1 task 1.2).
+"""packet.py, the reader and closer of the old questions (10.1 task 1.2; scope 13.2: `new` refuses).
 
 Approach: each test runs packet.py as a subprocess inside a throwaway git repo, with
-HERDR_* identity pinned by env, against either no queue, a dead port, or a local
+HERDR_* identity pinned by env and an old item written by `old_item`, against either no queue, a dead port, or a local
 http.server stub on 127.0.0.1 that records POSTs and can be told to fail. Covers the
 offline `Blocked` path, idempotent retry, driver-only POST, lane-tag refusals, and
 touch/stale/close state transitions.
@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from _helpers import dispatch_env, run, script, load as load_script
 
-SESSION_VARS = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "CODEX_SESSION_ID")
+SESSION_VARS = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID")
 LANE = {"PACKET_MACHINE": "mba", "PACKET_WORKSPACE": "ws1", "PACKET_AGENT": "laneA"}
 
 
@@ -40,6 +40,8 @@ class Stub:
 
     def __init__(self):
         self.posts, self.fail, self.redirect, self.delay, ids = [], False, False, 0, {}
+        self.inside, self.go = threading.Event(), threading.Event()      # a POST is here; it may be answered
+        self.go.set()
         self.force, self.then = None, lambda: None    # then: what happens elsewhere once an item is stored
         outer = self
 
@@ -49,6 +51,8 @@ class Stub:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.inside.set()
+                outer.go.wait(30)
                 time.sleep(outer.delay)
                 if outer.redirect:
                     self.send_response(302)
@@ -79,7 +83,34 @@ class Stub:
         self.srv.shutdown(); self.srv.server_close()
 
 
-DEMO = {"DQ_UI_DEMO_TENANT": "demo-tenant"}
+PACKET = load_script("packet.py")
+
+
+def old_item(repo, env, door="two-way", box=None, pid=None):
+    """An open question as packet.py wrote it before the switch to cards, made by the session `env` describes in `repo`."""
+    home = os.getcwd()
+    with unittest.mock.patch.dict(os.environ, env, clear=True):
+        os.chdir(repo)
+        try:
+            machine, workspace, agent = PACKET.lane_identity()
+            doc = {"schema_version": 2, "id": pid or PACKET.new_id("pk"), "created_at": PACKET.now(), "machine": machine,
+                   "workspace": workspace, "agent": agent, "repo": os.path.basename(PACKET.toplevel()),
+                   "branch": PACKET.git("rev-parse", "--abbrev-ref", "HEAD"), "head_sha": PACKET.git("rev-parse", "HEAD"),
+                   "unit": "10/1.2", "door": door, "type": "generic", "title": "Pick one", "context": "why", "payload": {},
+                   "options": [{"id": "1", "label": "alpha", "why": "first", "recommended": True},
+                               {"id": "2", "label": "beta", "why": "second", "recommended": False}], "blocks": "", "continues_on": ""}
+        finally:
+            os.chdir(home)
+    doc["reply"] = f"[lane {machine}/{workspace}/{agent} {doc['id']}] Option 1: alpha."
+    if door == "two-way":
+        doc["reversal_cost"] = {"commits_stacked": 0, "as_of": doc["created_at"]}
+    box = box or os.path.join(repo, ".decision-queue", "outbox")
+    os.makedirs(box, exist_ok=True)
+    if os.path.basename(os.path.dirname(box)) == ".decision-queue":
+        put(os.path.join(os.path.dirname(box), ".gitignore"), "*\n")
+    put(os.path.join(box, doc["id"] + ".json"), json.dumps(doc))
+    put(os.path.join(box, doc["id"] + ".state.json"), '{"status": "open"}')
+    return doc
 
 
 class PacketBase(unittest.TestCase):
@@ -108,11 +139,11 @@ class PacketBase(unittest.TestCase):
         return run("packet.py", *args, cwd=self.repo, env=e)
 
     def new(self, *extra, env=None, door="two-way"):
-        p = self.pk("new", "--door", door, "--title", "Pick one", "--unit", "10/1.2",
-                    "--option", "alpha::first", "--option", "beta::second", "--context", "why", *extra, env=env)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        pid = next(l.split()[1] for l in p.stdout.splitlines() if l.startswith("PACKET "))
-        return pid, p.stdout
+        """(id, output) of an old item; with --driver the output is what sending it says."""
+        env = {**self.env, **(env or {})}
+        doc = old_item(self.repo, env, door, env.get("PACKET_OUTBOX"))
+        p = self.pk("flush", *extra, env=env) if extra else None
+        return doc["id"], p.stdout + p.stderr if p else ""
 
     def outbox(self):
         return os.path.join(self.repo, ".decision-queue", "outbox")
@@ -125,193 +156,19 @@ class PacketBase(unittest.TestCase):
 
 
 class TestNew(PacketBase):
-    def test_writes_outbox_prints_packet_and_self_ignores(self):
-        pid, out = self.new()
-        self.assertTrue(os.path.exists(os.path.join(self.outbox(), f"{pid}.json")))
-        self.assertIn("(recommended)", out)
-        self.assertIn(f"[lane mba/ws1/laneA {pid}]", out)
+    def test_new_is_refused_and_names_card_py(self):  # 13.2-switch: nothing raises a packet any more
+        for args in (["--door", "two-way", "--title", "t", "--unit", "u", "--option", "a::x", "--context", "b"],
+                     ["--door", "one-way", "--type", "ui", "--payload-file", "p", "--driver"], ["--id", "pk-0123abcd"], []):
+            with self.subTest(args=args):
+                p = self.pk("new", *args)
+                self.assertEqual((p.returncode, p.stdout), (1, ""), p.stderr)
+                self.assertRegex(p.stderr, r"\A[^\n]*card\.py raise[^\n]*\n\Z")
+                self.assertFalse(os.path.exists(os.path.join(self.repo, ".decision-queue")))
+
+    def test_the_outbox_never_dirties_the_worktree(self):
+        self.assertEqual(self.pk("event", "--kind", "done", "--body", "x").returncode, 0)
         st = subprocess.run(["git", "-C", self.repo, "status", "--porcelain"], capture_output=True, text=True)
-        self.assertEqual(st.stdout.strip(), "")  # outbox never dirties the worktree
-
-    def test_ui_packet_from_payload_file_and_non_png_refused(self):
-        fx = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "packets", "valid", "ui-two-way.json")
-        payload = load(fx)["payload"]
-        pf = os.path.join(self.repo, "ui-payload.json")
-        put(pf, json.dumps(payload))
-        args = ("new", "--door", "two-way", "--type", "ui", "--title", "t", "--unit", "u",
-                "--option", "a::x", "--option", "b::y", "--context", "c", "--payload-file", pf)
-        p = self.pk(*args, env=DEMO)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        payload["new"]["image"] = "data:image/jpeg;base64,AAAA"
-        put(pf, json.dumps(payload))
-        p = self.pk(*args, env=DEMO)
-        self.assertEqual(p.returncode, 1, p.stdout)  # refused: not a PNG data URI, nothing queued
-        self.assertIn("/payload/new/image", p.stderr + p.stdout)
-
-    def _ui(self, mutate=None, env=DEMO):
-        fx = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "packets", "valid", "ui-two-way.json")
-        payload = load(fx)["payload"]
-        if mutate:
-            mutate(payload)
-        pf = os.path.join(self.repo, "ui-payload.json")
-        put(pf, json.dumps(payload))
-        return self.pk("new", "--door", "two-way", "--type", "ui", "--title", "t", "--unit", "u",
-                       "--option", "a::x", "--option", "b::y", "--context", "c", "--payload-file", pf, env=env)
-
-    def test_ui_image_content_checks(self):  # 10.4-r3-05
-        import base64
-        def setimg(raw=None, b64=None):
-            def f(p):
-                p["old"]["image"] = "data:image/png;base64," + (b64 if b64 is not None else base64.b64encode(raw).decode())
-            return f
-        cases = [("bad base64", setimg(b64="AAA*AAAA"), "invalid base64"),
-                 ("svg bytes labelled png", setimg(raw=b"<svg xmlns='x'></svg>"), "not a PNG"),
-                 ("oversize", setimg(raw=b"\x89PNG\r\n\x1a\n" + b"0" * 1_500_001), "cap")]
-        for name, mut, want in cases:
-            with self.subTest(name):
-                p = self._ui(mut)
-                self.assertEqual(p.returncode, 1, p.stdout)
-                self.assertIn(want, p.stderr)
-                self.assertFalse(os.path.exists(self.outbox()))
-
-    def test_ui_demo_tenant_guard(self):  # driver call: fail closed on real-patient tenants
-        p = self._ui(env={"DQ_UI_DEMO_TENANT": ""})
-        self.assertEqual(p.returncode, 1, p.stdout)
-        self.assertIn("DQ_UI_DEMO_TENANT is not set", p.stderr)
-        p = self._ui(env={"DQ_UI_DEMO_TENANT": "some-other-tenant"})
-        self.assertEqual(p.returncode, 1, p.stdout)
-        self.assertIn("does not equal", p.stderr)
-        self.assertFalse(os.path.exists(self.outbox()))
-
-    def test_invalid_packet_refused_and_nothing_written(self):
-        p = self.pk("new", "--door", "two-way", "--title", "t", "--unit", "u", "--option", "a::x",
-                    "--recommended", "5", "--context", "b")
-        self.assertEqual(p.returncode, 1)
-        self.assertFalse(os.path.exists(self.outbox()))
-
-    # --- schema v2 (10.4 cards lane): the card is capped, the refusal says what to cut ---
-    def v2(self, *extra, title="Who pays?", context="A visit can owe nothing.", options=("a::x", "b::y")):
-        args = ["new", "--door", "two-way", "--title", title, "--unit", "u", "--context", context]
-        for o in options:
-            args += ["--option", o]
-        return self.pk(*args, *extra)
-
-    def test_v2_writes_context_evidence_why_and_no_body(self):
-        p = self.v2("--evidence", "`a.go:12`", options=("Signal from backbone::one path", "Read bill::ties schemas"))
-        self.assertEqual(p.returncode, 0, p.stderr)
-        pid = p.stdout.split()[1]
-        doc = load(os.path.join(self.outbox(), f"{pid}.json"))
-        self.assertEqual((doc["schema_version"], doc["context"], doc["evidence"], doc["payload"]),
-                         (2, "A visit can owe nothing.", "`a.go:12`", {}))
-        self.assertEqual(doc["options"][0], {"id": "1", "label": "Signal from backbone", "why": "one path",
-                                             "recommended": True})
-        self.assertIn("     one path", p.stdout)  # the why prints under its option
-
-    def test_v2_caps_refused_with_the_cut_message(self):
-        cases = [("title", dict(title="q" * 101), "cut title to 100 chars (now 101)"),
-                 ("context", dict(context="c" * 401), "cut context to 400 chars (now 401)"),
-                 ("label", dict(options=("l" * 61 + "::w",)), "cut option 1 label to 60 chars (now 61)"),
-                 ("why", dict(options=("a::x", "b::" + "w" * 141)), "cut option 2 why to 140 chars (now 141)")]
-        for name, kw, want in cases:
-            with self.subTest(name):
-                p = self.v2(**kw)
-                self.assertEqual(p.returncode, 1, p.stdout)
-                self.assertIn(want, p.stderr)
-                self.assertFalse(os.path.exists(self.outbox()))
-        p = self.v2("--evidence", "e" * 4001)
-        self.assertIn("cut evidence to 4000 chars (now 4001)", p.stderr)
-        p = self.v2(title="q" * 100, context="c" * 400, options=("l" * 60 + "::" + "w" * 140,))
-        self.assertEqual(p.returncode, 0, p.stderr)  # at the cap is fine
-
-    def test_v2_refusals_name_the_fix(self):
-        cases = [("body", ("--body", "long prose"), {}, "v2 has no body"),
-                 ("no why", (), dict(options=("a",)), "option 1 needs a why"),
-                 ("recommended text", (), dict(options=("a (Recommended)::x",)), 'drop "(recommended)"'),
-                 ("two-line title", (), dict(title="a\nb"), "title must be one line"),
-                 ("no context", (), dict(context=""), "--context is required")]
-        for name, extra, kw, want in cases:
-            with self.subTest(name):
-                p = self.v2(*extra, **kw)
-                self.assertEqual(p.returncode, 1, p.stdout)
-                self.assertIn(want, p.stderr)
-        self.assertFalse(os.path.exists(self.outbox()))
-
-    def test_terminal_card_prints_context_and_evidence(self):
-        # 10.4-r14-04: with no queue the terminal is the card; it dropped context and evidence
-        p = self.v2("--evidence", "payment.go:212\nADR-007", context="A visit can owe nothing.")
-        self.assertEqual(p.returncode, 0, p.stderr)
-        pid = p.stdout.split()[1]
-        reprint = self.v2("--id", pid, context="ignored on a reprint")
-        self.assertEqual(reprint.returncode, 0, reprint.stderr)
-        info = self.pk("new", "--door", "info", "--title", "FYI: merged", "--unit", "u",
-                       "--context", "Phase 4 landed; nothing to decide.")
-        self.assertEqual(info.returncode, 0, info.stderr)
-        for name, out, want in (("new", p.stdout, ("A visit can owe nothing.", "payment.go:212", "ADR-007")),
-                                ("--id reprint", reprint.stdout, ("A visit can owe nothing.", "payment.go:212")),
-                                ("info, no options", info.stdout, ("Phase 4 landed; nothing to decide.",))):
-            for s in want:
-                with self.subTest(name, s=s):
-                    self.assertIn(s, out)
-
-    def test_recommended_marker_refused_in_any_case_on_any_option(self):
-        # 10.4-r14-05: the flag is the only marker; a mixed-case one on either option is refused
-        for marker in ("(RECOMMENDED)", "(ReCoMmEnDeD)", "(recommended)"):
-            for which, opts in (("recommended", (f"a {marker}::x", "b::y")), ("other", ("a::x", f"b {marker}::y"))):
-                with self.subTest(marker=marker, option=which):
-                    p = self.v2(options=opts)
-                    self.assertEqual(p.returncode, 1, p.stdout)
-                    self.assertIn('drop "(recommended)"', p.stderr)
-        self.assertFalse(os.path.exists(self.outbox()))
-
-    def test_v1_marker_on_non_selected_option_is_refused_not_hidden(self):
-        # 10.4-r16-03: a marker on an option --recommended does not select is a conflict; refuse it
-        p = self.pk("new", "--schema-version", "1", "--door", "two-way", "--title", "t", "--unit", "u",
-                    "--option", "alpha", "--option", "beta (RECOMMENDED)", "--body", "b")
-        self.assertEqual(p.returncode, 1, p.stdout)
-        self.assertIn('drop "(recommended)" from option 2', p.stderr)
-        self.assertFalse(os.path.exists(self.outbox()))
-        # the marker on the selected option is still accepted and shown once
-        ok = self.pk("new", "--schema-version", "1", "--door", "two-way", "--title", "t", "--unit", "u",
-                     "--option", "alpha (recommended)", "--option", "beta", "--body", "b")
-        self.assertEqual(ok.returncode, 0, ok.stderr)
-        self.assertEqual(ok.stdout.lower().count("(recommended)"), 1, ok.stdout)
-
-    def test_v1_still_written_on_request_and_refuses_v2_fields(self):
-        base = ("new", "--schema-version", "1", "--door", "two-way", "--title", "t", "--unit", "u",
-                "--option", "alpha (recommended)", "--option", "beta", "--body", "b")
-        p = self.pk(*base)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        doc = load(os.path.join(self.outbox(), f"{p.stdout.split()[1]}.json"))
-        self.assertEqual((doc["schema_version"], doc["payload"]), (1, {"body": "b"}))
-        self.assertEqual(p.stdout.count("(recommended)"), 1, p.stdout)  # a v1 label saying it is not doubled
-        p = self.pk(*base, "--context", "c")
-        self.assertEqual(p.returncode, 1)
-        self.assertIn("v1 has no --context/--evidence", p.stderr)
-
-    def test_v2_caps_match_the_schema(self):
-        import re as _re
-        schema = load(os.path.join(os.path.dirname(script("packet.py")), "..", "schemas", "packet.schema.json"))
-        v2 = next(b["then"] for b in schema["allOf"]
-                  if b["if"]["properties"].get("schema_version", {}).get("const") == 2 and "required" in b["then"])
-        opt = schema["$defs"]["option_v2"]["properties"]
-        pats = {"title": v2["properties"]["title"], "context": v2["properties"]["context"],
-                "evidence": v2["properties"]["evidence"], "label": opt["label"], "why": opt["why"]}
-        packet = load_script("packet.py")
-        for field, sch in pats.items():
-            self.assertEqual(int(_re.search(r"\{1,(\d+)\}", sch["pattern"]).group(1)), packet.V2_CAPS[field], field)
-
-    def test_one_way_info_needs_options_rule(self):
-        p = self.pk("new", "--door", "one-way", "--title", "t", "--unit", "u", "--context", "b")
-        self.assertEqual(p.returncode, 2)
-
-    def test_range_promotes_door(self):
-        os.makedirs(os.path.join(self.repo, "db", "migrations"))
-        put(os.path.join(self.repo, "db", "migrations", "1.sql"), "x")
-        self.g("add", "-A"); self.g("commit", "-q", "-m", "mig")
-        pid, out = self.new("--range", "HEAD~1..HEAD")
-        doc = load(os.path.join(self.outbox(), f"{pid}.json"))
-        self.assertEqual(doc["door"], "one-way")
-        self.assertIn("promoted", out)
+        self.assertEqual((st.stdout.strip(), len(os.listdir(self.outbox()))), ("", 1))
 
 
 class TestQueue(PacketBase):
@@ -319,7 +176,6 @@ class TestQueue(PacketBase):
         # nothing listens on this port: connection refused
         pid, out = self.new("--driver", env={"DECISION_QUEUE_URL": "http://127.0.0.1:9"})
         self.assertIn("Blocked", out)
-        self.assertIn(f"PACKET {pid}", out)
         self.assertFalse(self.sent(pid))
 
     def test_server_error_is_blocked_not_fatal(self):
@@ -333,9 +189,8 @@ class TestQueue(PacketBase):
         env = {"DECISION_QUEUE_URL": s.url}
         pid, out = self.new(env=env)
         self.assertEqual(s.posts, [])
-        self.assertIn("driver POSTs", out)
-        _, out = self.new("--driver", env=env)
-        self.assertEqual([p for p, _ in s.posts], ["/packets"])
+        self.pk("flush", "--driver", env=env)
+        self.assertEqual([(p, b["id"]) for p, b in s.posts], [("/packets", pid)])
 
     def test_only_a_registered_pane_is_the_driver(self):  # Alex 86: every unregistered pane is a lane
         unreg = "no driver registration on this host"
@@ -380,8 +235,9 @@ class TestQueue(PacketBase):
         self.assertTrue(self.sent(pid))
         out = self.pk("flush", "--driver", env=env).stdout
         self.assertIn("FLUSHED 0 packets", out)
-        # retrying `new --id` for the same id re-sends but the queue still holds one row
-        out = self.new("--driver", "--id", pid, env=env)[1]
+        # a lost sent marker re-sends, and the queue still holds one row
+        os.remove(os.path.join(self.outbox(), f"{pid}.sent"))
+        out = self.pk("flush", "--driver", env=env).stdout
         self.assertEqual(len(s.posts), 1)
         # the 200 duplicate from the second POST counts as sent: no Blocked note, still marked sent
         self.assertNotIn("Blocked", out)
@@ -397,8 +253,7 @@ class TestQueue(PacketBase):
         path = os.path.join(self.outbox(), f"{pid}.json")
         doc = load(path); doc["title"] = "changed"; put(path, json.dumps(doc))
         os.remove(os.path.join(self.outbox(), f"{pid}.sent"))
-        p = self.pk("new", "--driver", "--id", pid, "--door", "two-way", "--title", "Other",
-                    "--unit", "10/1.2", "--option", "a::x", "--option", "b::y", "--context", "x", env=env)
+        p = self.pk("flush", "--driver", env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("Conflict:", p.stdout)
         self.assertFalse(self.sent(pid))
@@ -470,8 +325,8 @@ class TestQueue(PacketBase):
         pid, _ = self.new("--driver", env=env)
         self.assertTrue(self._marker(f"{pid}.rejected"))
         s.force = None
-        p = self.pk("new", "--id", pid, "--driver", "--door", "two-way", "--title", "Pick one",
-                    "--unit", "10/1.2", "--option", "alpha::first", "--option", "beta::second", "--context", "why", env=env)
+        os.remove(os.path.join(self.outbox(), f"{pid}.rejected"))  # the cause is fixed
+        p = self.pk("flush", "--driver", env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(self.sent(pid))
         self.assertFalse(self._marker(f"{pid}.rejected"))
@@ -498,8 +353,8 @@ class TestQueue(PacketBase):
             "    return _u(self, *a, **k)\n"
             "pathlib.Path.unlink = unlink\n")
         bad = dict(env, PYTHONPATH=inj)
-        p = self.pk("new", "--id", pid, "--driver", "--door", "two-way", "--title", "Pick one",
-                    "--unit", "10/1.2", "--option", "alpha::first", "--option", "beta::second", "--context", "why", env=bad)
+        os.remove(os.path.join(self.outbox(), f"{pid}.rejected"))  # the cause is fixed
+        p = self.pk("flush", "--driver", env=bad)
         self.assertEqual(p.returncode, 0, p.stderr)  # harness error never stops the caller
         self.assertIn("refusal markers not cleared", p.stderr)
         self.assertTrue(self.sent(pid))
@@ -656,10 +511,7 @@ class TestCheckReply(PacketBase):
     def test_identity_outside_herdr_uses_machine_cwd_session(self):
         env = {k: v for k, v in self.env.items() if not k.startswith("PACKET_")}
         env.update(PACKET_MACHINE="mba", CLAUDE_SESSION_ID="sess1234abcd")
-        p = run("packet.py", "new", "--door", "two-way", "--title", "t", "--unit", "u",
-                "--option", "a::x", "--context", "b", cwd=self.repo, env=env)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertRegex(p.stdout, r"\[lane mba/cwd-[^/]+-[0-9a-f]{6}/session-sess1234abcd pk")
+        self.assertRegex(old_item(self.repo, env)["reply"], r"\[lane mba/cwd-[^/]+-[0-9a-f]{6}/session-sess1234abcd pk")
 
 
 class TestStateTransitions(PacketBase):
@@ -729,21 +581,15 @@ class TestSendPath(PacketBase):
     """10.1-r1-02 (send must not clobber concurrent state), -05 (bounded, no redirect), -06 (robust)."""
 
     def test_close_during_post_is_not_overwritten(self):
-        s = Stub(); self.addCleanup(s.stop); s.delay = 1.5
-        env = dict(self.env, DECISION_QUEUE_URL=s.url)
-        proc = subprocess.Popen(
-            ["python3", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "packet.py"),
-             "new", "--driver", "--door", "two-way", "--title", "t", "--unit", "u",
-             "--option", "a::x", "--context", "b"],
-            cwd=self.repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        s = Stub(); self.addCleanup(s.stop); s.go.clear()
+        env = dict(self.env, DECISION_QUEUE_URL=s.url, PACKET_POST_TIMEOUT="30")
+        pid, _ = self.new()
+        proc = subprocess.Popen(["python3", script("packet.py"), "flush", "--driver"],
+                                cwd=self.repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(proc.kill)
-        deadline = time.time() + 5
-        while time.time() < deadline and not (
-                os.path.isdir(self.outbox()) and any(f.endswith(".state.json") for f in os.listdir(self.outbox()))):
-            time.sleep(0.05)
-        pid = next(f for f in os.listdir(self.outbox()) if f.endswith(".state.json"))[: -len(".state.json")]
-        time.sleep(0.3)  # the driver is now inside the POST
+        self.assertTrue(s.inside.wait(30))
         self.assertEqual(self.pk("close", pid).returncode, 0)
+        s.go.set()
         proc.communicate(timeout=10)
         self.assertEqual(load(os.path.join(self.outbox(), f"{pid}.state.json"))["status"], "closed")
         self.assertTrue(self.sent(pid))
@@ -784,34 +630,12 @@ class TestSendPath(PacketBase):
         self.assertIn("FLUSHED 1 packets", p.stdout)
 
     def test_unreadable_files_are_exit_one_not_a_traceback(self):
-        # 10.4-r14-06: each path must reach its own file read — v1 for --body-file (v2 refuses a body
-        # before reading it), v2 for --evidence-file — and say that file is unreadable
-        missing = os.path.join(self.repo, "missing.txt")
-        for name, args, want in (
-                ("v1 --body-file", ("--schema-version", "1", "--option", "a", "--body-file", missing),
-                 "body file unreadable"),
-                ("v2 --evidence-file", ("--option", "a::x", "--context", "c", "--evidence-file", missing),
-                 "evidence file unreadable")):
-            with self.subTest(name):
-                p = self.pk("new", "--door", "two-way", "--title", "t", "--unit", "u", *args)
-                self.assertEqual(p.returncode, 1, p.stdout)
-                self.assertIn(f"packet.py: {want}", p.stderr)
-                self.assertNotIn("Traceback", p.stderr)
-        self.assertFalse(os.path.exists(self.outbox()))
         p = self.pk("check-reply", "--file", os.path.join(self.repo, "missing.txt"))
         self.assertEqual(p.returncode, 1)
         self.assertNotIn("Traceback", p.stderr)
 
 
 class TestInfoAndOneWayHead(PacketBase):
-    def test_info_packet_with_range_stays_info(self):  # 10.1-r1-03
-        self.commit("second")  # HEAD~1 must resolve, else the range fails closed
-        p = self.pk("new", "--door", "info", "--title", "FYI", "--unit", "u", "--option", "ack::ok", "--context", "b",
-                    "--range", "HEAD~1..HEAD")
-        self.assertEqual(p.returncode, 0, p.stderr)
-        pid = next(l.split()[1] for l in p.stdout.splitlines() if l.startswith("PACKET "))
-        self.assertEqual(load(os.path.join(self.outbox(), f"{pid}.json"))["door"], "info")
-
     def test_one_way_reply_refused_after_head_moves(self):  # 10.1-r1-07
         pid, _ = self.new(door="one-way")
         self.assertEqual(self.pk("check-reply", "--reply", self.tag(pid)).returncode, 0)
@@ -902,14 +726,6 @@ class TestInfoAndOneWayHead(PacketBase):
         self.assertEqual(p.returncode, 1)
         self.assertIn("stale", p.stderr)
 
-    def test_bad_post_timeout_does_not_break_the_caller(self):  # 10.1-r3-03
-        pid, out = self.new(env={"PACKET_POST_TIMEOUT": "abc"})
-        self.assertNotIn("Traceback", out)
-
-    def test_new_state_has_no_dead_sent_field(self):  # 10.1-r3-01
-        pid, _ = self.new()
-        self.assertNotIn("sent", load(os.path.join(self.outbox(), f"{pid}.state.json")))
-
     def test_two_way_reply_still_accepted_after_head_moves(self):
         pid, _ = self.new()
         self.commit("moved")
@@ -940,30 +756,25 @@ class TestSessionIdentity(PacketBase):  # 10.1-r1-01
         env.update(extra)
         return env
 
-    def newp(self, env, cwd=None):
-        return run("packet.py", "new", "--door", "two-way", "--title", "t", "--unit", "u",
-                   "--option", "a::x", "--context", "b", cwd=cwd or self.repo, env=env)
-
     def test_claude_code_session_id_is_read(self):
-        p = self.newp(self.env_no_lane(CLAUDE_CODE_SESSION_ID="abcd1234efgh"))
-        self.assertIn("/session-abcd1234efgh ", p.stdout)
+        doc = old_item(self.repo, self.env_no_lane(CLAUDE_CODE_SESSION_ID="abcd1234efgh"))
+        self.assertEqual(doc["agent"], "session-abcd1234efgh")
+
+    def test_codex_own_thread_id_is_a_session(self):  # 13.2-switch-r1-07: dispatch-log.py registers a driver by it
+        doc = old_item(self.repo, self.env_no_lane(CODEX_THREAD_ID="abcd1234efgh"))
+        self.assertEqual(doc["agent"], "session-abcd1234efgh")
 
     def test_subdirectory_resolves_to_the_same_lane(self):
         env = self.env_no_lane(CLAUDE_CODE_SESSION_ID="abcd1234efgh")
-        p = self.newp(env)
-        pid = next(l.split()[1] for l in p.stdout.splitlines() if l.startswith("PACKET "))
-        tag = next(l for l in p.stdout.splitlines() if "reply:" in l).split("reply: ")[1]
+        doc = old_item(self.repo, env)
         sub = os.path.join(self.repo, "deep", "dir"); os.makedirs(sub)
-        p = run("packet.py", "check-reply", "--reply", tag, cwd=sub, env=env)
+        p = run("packet.py", "check-reply", "--reply", doc["reply"], cwd=sub, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn(pid, p.stdout)
+        self.assertIn(doc["id"], p.stdout)
 
-    def test_no_session_id_warns_and_check_reply_needs_an_explicit_lane(self):
+    def test_no_session_id_and_check_reply_needs_an_explicit_lane(self):
         env = self.env_no_lane()
-        p = self.newp(env)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertIn("warning", p.stderr)
-        tag = next(l for l in p.stdout.splitlines() if "reply:" in l).split("reply: ")[1]
+        tag = old_item(self.repo, env)["reply"]
         p = run("packet.py", "check-reply", "--reply", tag, cwd=self.repo, env=env)
         self.assertEqual(p.returncode, 1)
         self.assertIn("--lane", p.stderr)

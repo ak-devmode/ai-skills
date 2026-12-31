@@ -7,11 +7,12 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
-from _helpers import far_machine, load, run
+from _helpers import far_machine, load, run, script
 
 
 class Server:
@@ -21,6 +22,7 @@ class Server:
         self.ids = itertools.count(1)
         self.tabs, self.panes, self.ran, self.moved, self.gone, self.screen = [], {}, [], {}, set(), ""
         self.machines, self.sshed, self.during = [{"id": "m1", "label": "homelab2026", "target": "homelab2026"}], [], {}
+        self.app = 0, '{"terminals": []}', ""                   # what hc answers
         self.tab("w1", "main")
 
     def tab(self, ws, label):
@@ -31,7 +33,7 @@ class Server:
     def pane(self, tab, rect):
         p = f"w1:p{next(self.ids)}"
         self.panes[p] = {"pane_id": p, "tab_id": tab, "workspace_id": tab.split(":")[0], "rect": rect,
-                         "agent_status": "unknown", "cwd": "/old", "busy": False, "terminal_id": f"term_{p}", "meta": {}}
+                         "agent_status": "unknown", "agent_session": {"value": "s"}, "revision": 1, "cwd": "/old", "foreground_cwd": "/old", "busy": False, "terminal_id": f"term_{p}", "meta": {}}
         return p
 
     def split(self, pane, direction, ratio):
@@ -68,6 +70,8 @@ class Server:
             for p in self.panes.values():
                 p.update(busy=False, agent=None)
             return 0, "", ""
+        if cmd[0] == "hc":
+            return self.app
         if cmd[0] != "herdr":
             return 1, "", "unexpected " + cmd[0]
         a = cmd[3:] if cmd[1] == "--machine" else cmd[1:]
@@ -124,6 +128,14 @@ class TestSlot(unittest.TestCase):
         self.addCleanup(env.stop)
         self.s, self.m = Server(), load("herdr-slot.py")
         self.m.sh = self.s.sh
+        real = self.m.herdr_ui
+
+        def ui():
+            """How a pane is emptied, once it may be: test_close_check.py has whether it may."""
+            mod = real()
+            mod.Ui.unfinished = lambda *a, **k: []
+            return mod
+        self.m.herdr_ui = ui
         host = mock.patch.object(self.m.socket, "gethostname", return_value="ak-mba2025.local")
         host.start()
         self.addCleanup(host.stop)
@@ -187,6 +199,14 @@ class TestSlot(unittest.TestCase):
         self.assertEqual(self.claim(status="working")[0], 4)
         self.assertEqual(self.go("helper")[0], 0)
         self.assertEqual(self.claim("--over", status="working")[0], 0)
+
+    def test_status_says_the_count_or_that_it_is_not_known(self):
+        for got, rc, says in (((3, ""), 0, "3 working on "), ((3, "hc: timed out"), 1, "is not known (hc: timed out)")):
+            with mock.patch.object(self.m, "working", lambda *a: got):
+                code, out, err = self.go("status")
+            self.assertEqual(code, rc, out + err)
+            self.assertIn(says, "\n" + out + err)
+            self.assertEqual("\n3 working on" in "\n" + out, not rc, out)
 
     def test_idle_agents_do_not_count(self):
         self.assertTrue(all(self.claim()[0] == 0 for _ in range(12)))
@@ -438,6 +458,20 @@ class TestGate(unittest.TestCase):
                     "git commit -m 'no herdr pane split'", "grep -rn \"herdr pane split\" .", "cat > f <<'E'\nherdr pane split\nE",
                     "~/Projects/ai-skills/scripts/herdr-pane.sh grid x", "herdr pane run w1:p1 'ls'"):
             self.assertIsNone(d(cmd), cmd)
+        for cmd in ("herdr pane close w1:p2", "herdr --machine homelab2026 workspace close w3", "cd /x && hc kill t9", "hc rm --json t9", "x=$(hc --json kill t9)",
+                    "herdr-app do space.close --id sp1", "herdr-app do pane.close --pane pn1", "~/Projects/ai-skills/scripts/herdr-ui.py terminal pane close w1:p2",
+                    "herdr-ui.py --ui tui terminal --machine box pane close w1:p2", "herdr tab close w1:t3", "herdr pane close w1:p2; ls --help",
+                    "herdr --session side pane close w1:p2", "herdr --session=side --machine box tab close w1:t3",
+                    "herdr pane close --help; hc kill t9"):
+            self.assertIn("herdr-ui.py close", d(cmd) or "", cmd)
+        for cmd in ("herdr-ui.py close t9", "herdr-slot.py free w1:p2", "herdr pane close --help", "hc get t9", "docker rm -fv x", "echo 'hc kill t9'", "herdr-app do pane.rename --pane x"):
+            self.assertIsNone(d(cmd), cmd)
+
+    def test_what_cannot_be_read_may_split_but_not_close(self):
+        for text, refused in (('{"tool_input": {"command": "herdr pane close w1:p2"', True), ('{"tool_input": {"command": "herdr pane split"', False),
+                              ('{"tool_input": "hc kill t9"}', True), ("", False)):
+            p = subprocess.run([sys.executable, script("herdr-grid-gate.py")], input=text, capture_output=True, text=True)
+            self.assertEqual((p.returncode, '"deny"' in p.stdout), (0, refused), text)
 
 
 if __name__ == "__main__":

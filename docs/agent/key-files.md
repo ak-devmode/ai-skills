@@ -21,7 +21,7 @@ review/SKILL.md                 — pre-landing review: lean by default (one Son
 review/rules/                   — domain.md (Kalpa/PMG groups) + lenses.md (§7: scaffolding never blocks), read by every executor
 review/prompts/                 — review.md (codex/full) + review-lean.md (the lean bundle's head)
 review/scripts/review.py        — review prompt / findings log (stable IDs) / dispositions
-verify/SKILL.md                 — independent verification: runner + judge (lean Sonnet, or codex in full mode) + gate; fix loop capped at 2 runs
+verify/SKILL.md                 — independent verification: runner + judge (lean Sonnet, or codex in full mode) + gate; fix loop capped (its §3.9)
 verify/scripts/judge.py         — judge prompt render (--lean bundle) / answer record (+ retry prompt) / report (every executor)
 verify/scripts/demo.py          — `/verify --demo`; also the eval (`VERIFY_EVAL=1` runs it from the suite)
 verify/tests/fixtures/notes/    — the planted-defect fixture (6 defects, clean control, repaired copies)
@@ -43,8 +43,11 @@ scripts/stamp-executed-by.sh    — /plan §3.1 `Executed by` stamp from git con
 scripts/phase-clock.py          — expected / worked / waiting / paused time per phase (`times.jsonl` in the scope folder)
 scripts/phase-report.py         — the report a phase ends with (`--phase N`: an earlier phase of a several-phase plan file)
 scripts/plan-ready.py           — /plan §5.3 may this plan run? the author's push is the go signal
+scripts/next-work.py            — /plan §6.10 what a driver can take next past a parked phase (records only)
+scripts/scope-end.py            — /scope §5.4 refuses a scope that names no target end
 scripts/repo-graph-check.py     — /plan §5.6.1 Repo Graph freshness gate (exit-coded)
 scripts/ledger-init.sh          — /plan §5.13 closeout-prep.md bootstrap / phase header
+scripts/prod_yes.py            — ship.py's production question as a card: a press or a typed line, for exactly the list (rules: the queue's contract, section 13)
 scripts/card.py                — decision cards for Alex: raise, read, decide, take over a scope, end a phase; the outbox
 scripts/answer-collector.py    — login item (scripts/login/): tells this machine's agents that Alex answered
 scripts/card-hook.py           — reminds an agent of its cards at its start and every turn (Claude and Codex)
@@ -53,6 +56,7 @@ scripts/placement.py            — /concurrency §5.1 facts: headroom per machi
 scripts/herdr-pane.sh           — herdr pane identity (rename + metadata) + grid builder
 scripts/herdr-ui.py             — the one way scripts reach Herdr: the app or the terminal version
 scripts/herdr-slot.py           — claim / free / status for the panes of the 3x2 lanes grid
+scripts/close_check.py          — whether a terminal may be closed: what would be lost (herdr-ui.py close, close-self)
 scripts/heavy.py                — run a big test or build on another machine, queued (/plan §6.3.1)
 scripts/heavy_vm.py             — its AWS machine on demand: heavy-vm.yaml (stack), heavy-vm-setup.sh (tools), heavy-vm-gate.py (the yes)
 scripts/snapshot_lib.py         — a repo's exact files on another machine; shared by heavy.py and port-driver.py

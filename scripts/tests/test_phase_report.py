@@ -57,6 +57,34 @@ class PhaseReport(unittest.TestCase):
         """What shows before anything is unfolded."""
         return out.split("<details>", 1)[0]
 
+    def test_next_is_the_phase_that_can_run_once_this_one_is_done(self):
+        """9.2 waits for 9.3; 9.3 needs only the phase being reported. next-work.py would take 9.3."""
+        put(os.path.join(self.scope, "9.1-thing-PLAN.md"), "# P\n")
+        put(os.path.join(self.scope, "9.2-thing-PLAN.md"), "# P\n**Depends on:** 9.3\n")
+        put(os.path.join(self.scope, "9.3-thing-PLAN.md"), "# P\n**Depends on:** 9.1\n")
+        put(os.path.join(self.scope, "progress.md"),
+            "<!-- plans-index:begin -->\n| 9.1 | Ready | `9-thing/` | One | T |\n| 9.2 | Ready | `9-thing/` | Two | T |\n"
+            "| 9.3 | Ready | `9-thing/` | Three | T |\n<!-- plans-index:end -->\n")
+        self.assertIn("**Next:** 9.3 — Three", self.top(self.report()))
+
+    def test_next_says_what_waits_and_a_damaged_record_never_stops_the_report(self):
+        put(os.path.join(self.scope, "9.1-thing-PLAN.md"), "# P\n")
+        put(os.path.join(self.scope, "9.2-thing-PLAN.md"), "# P\n**Depends on:** none\n")
+        put(os.path.join(self.scope, "progress.md"),
+            "<!-- plans-index:begin -->\n| 9.1 | Ready | `9-thing/` | One | T |\n"
+            "| 9.2 | ⏸ Waiting — after the ✅ on the first | `9-thing/` | Two | T |\n<!-- plans-index:end -->\n")
+        self.assertIn("**Next:** nothing can start yet: 9.2 WAITING.", self.top(self.report()))
+        for bad in ("{\n", '{"unit": "9.2", "event": "wait", "at": "2026-01-01T00:00:00Z"}\n'):
+            put(os.path.join(self.scope, "times.jsonl"), bad)
+            self.assertIn("**Next:** ", self.top(self.report()), bad)
+
+    def test_an_index_that_is_no_text_never_stops_the_report(self):  # 13-skills-r1-15
+        put(os.path.join(self.scope, "9.1-thing-PLAN.md"), "# P\n")
+        index = os.path.join(os.path.dirname(self.scope), "PLANS-INDEX.md")
+        with open(index, "wb") as fh:
+            fh.write(b"| 9.1 | \xff\xfe |\n")
+        self.assertIn("**Next:** not known, a record could not be read", self.top(self.report()))
+
     def test_opens_with_outcome_then_gaps_then_next_and_folds_the_rest(self):  # scope 13.0
         put(os.path.join(self.scope, "9.1-thing-PLAN.md"),
             "# P\n\n### 🔲 CHECKPOINT: early\n**Gate**: E irreversible\n\n## Phase 2: x\n\n"
@@ -105,6 +133,19 @@ class PhaseReport(unittest.TestCase):
             self.assertEqual((code, out), (2, ""), err)
             self.assertFalse(os.path.exists(os.path.join(self.art, f"phase-report-9.1-p{n}.md")))
 
+    def test_changed_screens_data_and_contracts_are_listed(self):  # 13.6-cards-r1-08
+        plan = os.path.join(self.scope, "thing-PLAN.md")
+        put(plan, "# P\n\n## Phase 1: A\n\n### 🔲 CHECKPOINT: a\n\n## Phase 2: B\n\n### 🔲 CHECKPOINT: b\n")
+        cmd = ("phase-report.py", "--scope", self.scope, "--unit", "9.1", "--projects", self.projects, "--plan", plan)
+        named = ("--changed", "screen: the queue | list", "--changed", "data: visits.note rewritten")
+        for phase in ((), ("--phase", "1")):
+            with self.subTest(phase=phase):
+                top = self.top(run(*cmd, *phase, *named).stdout)
+                self.assertIn("- screen: the queue \\| list\n- data: visits.note rewritten\n", top)
+                self.assertIn("- none named by the driver", self.top(run(*cmd, *phase).stdout))
+        p = run(*cmd, "--changed", "a new screen")
+        self.assertEqual((p.returncode, p.stdout), (2, ""))
+
     def test_no_plan_file_is_a_usage_error(self):
         for args, why in ((["--phase", "1"], "needs --plan"), (["--plan", "/nowhere-PLAN.md"], "no plan file")):
             p = run("phase-report.py", "--scope", self.scope, "--unit", "9.1", "--projects", self.projects, *args)
@@ -120,8 +161,41 @@ class PhaseReport(unittest.TestCase):
         self.assertIn("**Next:** no phase after this one. This phase ends at gate A (human).", top)
         self.assertNotIn("closed out", top)
 
-    def test_last_phase_says_the_scope_is_finished(self):
-        self.assertIn("nothing left in this scope", self.top(self.report()))
+    def test_last_phase_says_no_phase_is_left_and_judges_no_end(self):  # 13-skills-r1-11
+        mod = load("phase-report.py")
+        for verdict in ("pass", "not-judged", "predates-gate"):
+            with self.subTest(verdict=verdict):
+                mod.read_gate = lambda *_, v=verdict: {"verdict": v, "blocks": []}
+                self.assertIn("**Next:** no phase left in this scope.",
+                              self.top(mod.render(self.scope, "9.1", self.projects)))
+
+    def test_open_problems_never_read_as_ready_to_close(self):  # 13.6-cards-r3-07
+        mod = load("phase-report.py")
+        block = {"id": "rereview:9.1-r3-01", "what": "fix not reviewed"}
+        for gate in ({"verdict": "advisory", "blocks": [block]}, {"verdict": "blocked", "blocks": [block]},
+                     {"verdict": "error", "error": "no answer"}, {"verdict": "?"}):
+            with self.subTest(gate=gate["verdict"]):
+                mod.read_gate = lambda *_, g=gate: g
+                top = self.top(mod.render(self.scope, "9.1", self.projects))
+                self.assertNotIn("closed out", top)
+                self.assertIn("**Next:** no plan left in this scope, but the problems above are open.", top)
+
+    def test_a_blocked_unit_names_what_blocks_it_and_nothing_after_it(self):  # 13.6-cards-r3-07
+        plan = os.path.join(self.scope, "9.1-thing-PLAN.md")
+        put(plan, "# P\n\n## Phase 1: A\n\n### 🔲 CHECKPOINT: a\n\n## Phase 2: B\n\n### 🔲 CHECKPOINT: b\n"
+                  "**Gate**: A human\n")
+        cmd = ("phase-report.py", "--scope", self.scope, "--unit", "9.1", "--projects", self.projects, "--plan", plan)
+        for later in (False, True):
+            if later:
+                put(os.path.join(self.scope, "9.2-thing-PLAN.md"), "# P2\n")
+            for phase in ((), ("--phase", "1")):
+                with self.subTest(later=later, phase=phase):
+                    p = run(*cmd, *phase, "--blocked", "review 9.1-r4 | no SHIP")
+                    self.assertEqual(p.returncode, 0, p.stderr)
+                    self.assertEqual([l for l in self.top(p.stdout).splitlines() if l.startswith("**Next:**")],
+                                     ["**Next:** 9.1 stays open: review 9.1-r4 \\| no SHIP. Its line of work stops here."])
+        p = run(*cmd, "--blocked", " ")
+        self.assertEqual((p.returncode, p.stdout), (2, ""))
 
     def test_lane_review_logs_are_counted(self):  # main's lane logs, contract §6.6
         put(os.path.join(self.art, "review-9.1-lab.jsonl"), jl(

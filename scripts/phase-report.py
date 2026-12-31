@@ -28,6 +28,7 @@ back, or its evidence home is refused.
 import argparse
 import collections
 import datetime
+import importlib.util
 import json
 import os
 import re
@@ -315,24 +316,40 @@ def earlier_phase(plan, n):
             + stop_gate(text[this.end():after.start()]) + ".")
 
 
-def next_line(scope, unit, plan=None):
-    """The next plan of this scope not marked Done, and the gate this phase ends at if it waits
-    for a person, a deploy or a one-way step (/plan §6.8 step 5)."""
-    rows, own, plans = index_rows(scope), plan, []
-    for name in os.listdir(scope):
-        m = re.match(r"(\d+)\.(\d+)-.*PLAN\.md$", name)
-        if m:
-            plans.append(((int(m[1]), int(m[2])), f"{m[1]}.{m[2]}", name))
-            own = own or (os.path.join(scope, name) if plans[-1][1] == unit else None)
-    pending = [u for _, u, _ in sorted(plans)
-               if u != unit and not re.search(r"✅|\bdone\b", rows.get(u, ("",))[0], re.I)]
+def next_line(scope, unit, plan=None, blocked=None, gate_open=False):
+    """The plan of this scope to take next, and the gate this phase ends at if it waits
+    for a person, a deploy or a one-way step (/plan §6.8 step 5). `blocked`: the driver's reason the
+    unit stays open, so nothing comes next. `gate_open`: the gate has open problems, which the driver
+    may go past (advisory), but the scope is not called ready to close (13.6-cards-r3-07)."""
+    if blocked:
+        return f"**Next:** {unit} stays open: {cell(blocked)}. Its line of work stops here."
+    own = plan or next((os.path.join(scope, n) for n in sorted(os.listdir(scope)) if re.match(re.escape(unit) + r"-.*PLAN\.md$", n)), None)
+    spec = importlib.util.spec_from_file_location("next_work", os.path.join(HERE, "next-work.py"))
+    nw = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(nw)
+    after = ""
+    try:  # next-work.py's answer, with this unit counted as done
+        rows, found = index_rows(scope), nw.phases(scope)
+        left = {u: p["state"] for u, p in found.items() if u != unit and p["state"] not in ("DONE", "ENDED")}
+        can = [u for u, s in left.items() if s in ("RUN", "BLOCKED", "AHEAD")
+               and all(n == unit or found[n]["state"] == "DONE" for n in found[u]["needs"])]
+        can += [u for u, s in left.items() if s == "UNKNOWN"]
+        if can:
+            after = f"{can[0]} — {cell(rows[can[0]][1]) if can[0] in rows else 'no index row'}"
+        elif left:
+            after = "nothing can start yet: " + ", ".join(f"{u} {s}" for u, s in left.items())
+    except Exception as e:  # whatever a damaged record raises, the report is still written
+        after = f"not known, a record could not be read ({cell(str(e) or type(e).__name__)})"
     gate = ""
     if own:
-        with open(own, encoding="utf-8") as fh:
-            gate = stop_gate(fh.read())
-    last = "no phase after this one" if gate else "nothing left in this scope; it can be closed out"
-    return "**Next:** " + (f"{pending[0]} — {cell(rows[pending[0]][1]) if pending[0] in rows else 'no index row'}"
-                           if pending else last) + gate + "."
+        try:
+            with open(own, encoding="utf-8") as fh:
+                gate = stop_gate(fh.read())
+        except (OSError, ValueError) as e:
+            gate = f". Whether this phase ends at a gate is not known: its plan could not be read ({cell(str(e))})"
+    last = ("no phase after this one" if gate else "no plan left in this scope, but the problems above are open"
+            if gate_open else "no phase left in this scope")
+    return "**Next:** " + (after or last) + gate + "."
 
 
 def folded(title, *sections):
@@ -342,8 +359,18 @@ def folded(title, *sections):
     return out + ["</details>", ""]
 
 
-def render(scope, unit, projects, plan=None, phase=None):
+CHANGED = re.compile(r"(screen|data|contract):\s*\S")
+
+
+def changed_section(changed):
+    """What the user would want to know changed: a list to read, never a card (/plan §6.9)."""
+    return ["**Changed screens, data and contracts:**", "",
+            *([f"- {cell(c)}" for c in changed] or ["- none named by the driver"]), ""]
+
+
+def render(scope, unit, projects, plan=None, phase=None, changed=(), blocked=None):
     gate = read_gate(scope, unit, projects)
+    gate_open = bool(gate.get("blocks")) or gate["verdict"] not in ("pass", "advisory", "not-judged", "predates-gate")
     verify, path, problem = verify_text(scope, unit, projects)
     logs = review_logs(scope, unit)
     try:  # where driver-merge.py's log_merge writes it
@@ -353,16 +380,18 @@ def render(scope, unit, projects, plan=None, phase=None):
         merges, merge_problem = None, f"Merge log not read: {cell(str(e).splitlines()[0])}"
     rows = rows_section(scope, unit)
     head = [f"# Phase report — {unit}", "", outcome(unit, gate, logs, merges), "", "**Not covered:**", "",
-            *gaps(gate, logs, verify, problem, rows, merge_problem), "", next_line(scope, unit, plan), ""]
+            *gaps(gate, logs, verify, problem, rows, merge_problem), "",
+            *changed_section(changed), next_line(scope, unit, plan, blocked, gate_open), ""]
     if phase is not None:
         label, after = earlier_phase(plan, phase)
+        after = next_line(scope, unit, plan, blocked) if blocked else after
         head = [f"# Phase report — {unit}, {label}", "",
                 f"**Outcome:** {unit} {label} has ended; nothing in it is reviewed or verified yet.", "",
                 "**Not covered:**", "",
                 f"- Review and verify: both run once for {unit}, at the end of its last phase",
                 *[f"- {name}: {why}" for name, _, why in logs if why and not why.startswith("No ")],
                 *([f"- {merge_problem}"] if merge_problem and not merge_problem.startswith("No ") else []),
-                "", after, ""]
+                "", *changed_section(changed), after, ""]
     lines = [*head,
              *folded("1. Checks", rows, gate_section(gate), verify_section(verify, path, problem)),
              *folded("2. Review", review_section(logs)),
@@ -379,6 +408,8 @@ def main(argv=None):
     ap.add_argument("--plan")
     ap.add_argument("--phase", type=int)
     ap.add_argument("--projects", default=vl.PROJECTS)
+    ap.add_argument("--changed", action="append", default=[], metavar="screen|data|contract: WHAT")
+    ap.add_argument("--blocked", metavar="WHY", help="what keeps the unit open; its line of work stops here")
     ap.add_argument("--no-write", action="store_true")
     a = ap.parse_args(argv)
     scope = os.path.abspath(os.path.expanduser(a.scope))
@@ -388,8 +419,15 @@ def main(argv=None):
     if a.phase is not None and not a.plan or a.plan and not os.path.isfile(a.plan):
         print(f"phase-report: {f'no plan file {a.plan}' if a.plan else '--phase needs --plan <plan file>'}", file=sys.stderr)
         return 2
+    bad = [c for c in a.changed if not CHANGED.match(c)]
+    if bad:
+        print(f"phase-report: --changed wants `screen: …`, `data: …` or `contract: …`, got {bad[0]!r}", file=sys.stderr)
+        return 2
+    if a.blocked is not None and not a.blocked.strip():
+        print("phase-report: --blocked wants what blocks the unit, got nothing", file=sys.stderr)
+        return 2
     try:
-        text = render(scope, a.unit, a.projects, a.plan, a.phase)
+        text = render(scope, a.unit, a.projects, a.plan, a.phase, a.changed, a.blocked)
     except ValueError as e:  # earlier_phase's; a ContractError is handled where it is raised
         print(f"phase-report: {e}", file=sys.stderr)
         return 2

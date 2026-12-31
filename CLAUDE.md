@@ -191,7 +191,7 @@ for `/review` and `/verify`; unset means `lean`; set it in `~/.claude/settings.j
 landed_lib's on-disk answer cache), `VERIFY_LOCK_DIR` (the verify writers' lock files, default `~/.cache/verify/locks`), `VERIFY_CODEX_BIN` (codex binary; tests use fakes),
 `VERIFY_CODEX_MODEL` (codex model family or exact slug, default `sol` — resolved
 from codex's model cache so it tracks new versions), `CODEX_HOME` (codex's own home,
-default `~/.codex`), `VERIFY_EVAL` (`1` runs the live-judge eval tier in `scripts/tests`). Scope 10's packet tools add `DECISION_QUEUE_URL` (the queue; unset = outbox only), `DQ_UI_DEMO_TENANT` (the one tenant a UI packet may show; unset = UI packets refused), `PACKET_MACHINE` / `PACKET_WORKSPACE` / `PACKET_AGENT` (lane identity outside herdr) and `PACKET_POST_TIMEOUT` (tests).
+default `~/.codex`), `VERIFY_EVAL` (`1` runs the live-judge eval tier in `scripts/tests`). `DECISION_QUEUE_URL` is the queue of `card.py` (unset = the address in `~/.config/decision-queue/url`; neither = no queue, ask in the terminal), `SHIP_PROD_CARD` (`1` lets `ship.py` also ask for the production yes on a card; unset, the default, means typed only), and `DQ_UI_DEMO_TENANT` the demo tenant an image must declare for `card.py raise` to take it (unset = no images). `HERDR_APP_HOME` is set by a Herdr app that keeps its files elsewhere (default `~/.config/herdr-app`; `herdr-ui.py` looks there for the plan map). `packet.py`, for the questions from before the cards, reads `PACKET_MACHINE` / `PACKET_WORKSPACE` / `PACKET_AGENT` (lane identity outside herdr) and `PACKET_POST_TIMEOUT` (tests).
 
 ---
 

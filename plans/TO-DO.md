@@ -579,6 +579,16 @@ Touches: ai-skills, dev-workbench · scripts/snapshot_lib.py, scripts/heavy.py, 
 - [ ] Tell the team to `git pull` ai-skills: `/verify` now checks committed work only, so commit before running it. Owner: Alex. (Closeout, 2026-12-29.)
 - [ ] wellmed-backbone: `TestSetPatientPhotos_AuditsEveryWriteCall` can fail by chance. It orders audit rows by an ID that is random within a millisecond. Order by something stable, or compare without order. Owner: WellMed. (Seen in scope 12's trial runs; closeout, 2026-12-29.)
 
+## Lanes in the Herdr app (Plan 13.1)
+Source: dev-workbench plans/13-herdr-cockpit/artifacts/review-13.1-app-lanes-r4.md
+Touches: scripts/herdr-ui.py · scripts/tests/test_herdr_ui.py
+Alex, 2026-12-30: accepted, does not happen in normal use. Take one up only when it is seen.
+
+- [ ] [review 13.1-app-lanes-r4-01] `close` without `--force` ends `node /x/claude.js`, a script that only has Claude's name, in a terminal where Claude ran before and left the status "done". Fix: ask for `--force` when the program in front cannot be tied to the agent that gave the status.
+- [ ] [review 13.1-app-lanes-r4-02] The limit on working lanes is looked up by the app's name for a machine. A machine the app knows by another name than its own has no limit. Fix: look up the limit and the claims by the machine's own name.
+- [ ] [review 13.1-app-lanes-r4-08] `close` says nothing when it cannot put a notice in the closed lane's place. The hole stays until the next start repairs the tab. Fix: name the lane and the reason.
+- [ ] [review 13.1-app-lanes-r4-09] When `slots.json` cannot be written (disk full), a new lane's terminal waits at its gate, runs nothing and is not named. Fix: write the claim inside the part of `gated` that cleans up.
+
 ## ai-skills/12-heavy-work-queue
 
 - [ ] verify failed: p2-scope-deliverables (12.2) — one missing warning; the `left_behind()` item under "Heavy work queue (Plan 12.2)" is the fix
@@ -589,3 +599,83 @@ Touches: ai-skills, dev-workbench · scripts/snapshot_lib.py, scripts/heavy.py, 
 - [ ] verify failed: slots-measured (12.2) — evidence only, as heavy-week-1
 - [ ] verify failed: p3-scope-deliverables (12.3) — accepted by Alex 2026-12-28: a machine frozen within seconds of a job ending loses that result; reopen only if it happens
 
+
+## Card rule — four review findings accepted for now (Alex, 2026-12-30)
+Source: scope 13.6, review 13.6-cards-r3
+Touches: scripts/verify_lib.py · scripts/verdict-gate.py · scripts/driver-merge.py · verify/SKILL.md · review/SKILL.md
+- [ ] **13.6-cards-r3-01: a session can type the user's yes.** `user_accepted` trusts the name given to `review.py accept --by`, so an agent that writes `user: …` or `Alex` waives a re-review or a verdict that is not SHIP, and the log cannot show who typed it. Smallest fix: `accept` only records outcomes; the waiver needs a recorded reply from the user.
+- [ ] **13.6-cards-r3-02: a hold for the user is lost in the next round.** When a reframe was held because it overturns a recorded decision, and the same reframe comes back in the next review round, a verdict there without `overturns` makes it the judge's to take. Smallest fix: in `_reframe_call`, carry an earlier hold forward with the comparison `repeated_reframe` already uses for rejections.
+- [ ] **13.6-cards-r3-03: a verify retry can check the revision before the fix.** A failed row's printed retry holds the old `--range`; run after the fix was reviewed, it checks the old commit, and the gate can accept that result. Smallest fix: `verify/SKILL.md` §3.9 says to rebuild the range from the newly reviewed head and to compare the pin the runner reports with it.
+- [ ] **13.6-cards-r3-06: an unattended review pane may ask where nobody looks.** `review/SKILL.md` §5.2 says to ask inline when `DECISION_QUEUE_URL` is unset, but lane panes leave it unset on purpose because the driver posts their cards, so the question can appear twice, once in a pane nobody attends. Smallest fix: choose by who is in the session: `--inline` with the user present, otherwise only the packet.
+
+---
+
+## Closing finished lanes: what the check does not see
+
+Source: review of the closing check (`scripts/close_check.py`, `herdr-ui.py close` and `close-self`), 2026-12-30.
+Touches: `scripts/dispatch-log.py`, `scripts/packet.py`, `scripts/herdr-ui.py`, `concurrency/SKILL.md`.
+
+- [ ] [review 13.3-close-r1-03] The terminal version records no driver with a lane, so a driver of `13` counts as the driver of a
+      lane of `docs/13`. Record the driver's address in the lane's dispatch record and compare that. (The app does: label `driver`.)
+- [ ] [review 13.3-close-r1-06] A packet written with `--outbox` or `PACKET_OUTBOX` to a folder outside the lane's own is not found.
+      Have `packet.py` record where it wrote.
+- [ ] [review 13.3-close-r1-13] In the terminal version a dispatch log that is missing on another machine reads as "no lanes there"
+      when a driver closes itself. Tell a missing log from an empty one in `dispatch-log.py lanes`.
+- [ ] [review 13.3-close-r2-04] In the terminal version a short turn that begins and ends before the first idle look goes unseen when a
+      driver closes itself: its `revision` is no count of turns. Needs one from Herdr.
+- [ ] [review 13.3-close-r2-05] The report check compares the scope's number only, and any committed file of that folder passes.
+- [ ] [review 13.3-close-r2-07] The done signal is looked for under the scope's name and number, not under a run named otherwise
+      (`/concurrency` `<run>`); `/promote` §3.2.1 closes a helper that writes neither file and needs `--force`.
+- [x] [review 13.3-close-r2-08] Where no queue is used, every lane stayed open without `none` in `~/.config/decision-queue/url`.
+      Done: no address is no queue, and nothing has to be set up.
+- [ ] A machine whose queue address is only in one program's settings, and that never sent a card or took a scope over, looks to another program
+      like one without a queue, so an open card there does not keep its lane. Put the address in `~/.config/decision-queue/url` too.
+      The same for a lane whose cards went to another queue before `card.py` kept `queues/` (13.4-start-r2-04): only lanes from before that.
+- [ ] [review 13.3-close-r2-12] In the terminal version an agent that reports idle while another program is in front counts as idle.
+- [ ] One record would settle most of these: the dispatch record of a lane holds its driver's session, repository, scope, run,
+      hand-back and outbox, and closing reads only that.
+- [x] [review 13.3-close-r1-17] `/concurrency` §8 describes another moment for closing a lane than `herdr` §5. Point it there.
+- [ ] [review 13.2-switch-r2-07] A phase's end is recorded between the gate's dry run and Done. If Done then fails, the two-way
+      cards of that phase have expired although it is still open. Fix: Done first, and the clock takes later waits.
+- [ ] `test_verdict_gate_limits` reads a child's peak memory, which on Linux counts its parent's: it can fail under a large parent.
+- [ ] The card contract §7.7 still says the driver hands Alex's words on to a lane; the lane gets a task instead (13.2-switch round 2).
+- [ ] [review 13-skills-r2-02] A lane started under a scope's bare number (`13`) is not seen as the lane of a driver who took it over as
+      `<repo>/13` where two repositories have a 13. It refuses, so the lane stays open. The dispatch record above settles it.
+- [ ] [review 13-skills-r2-04] A lane whose record holds two queue addresses can never be closed by the driver, only by hand. It refuses.
+- [ ] [review 13-skills-r2-03] `close --force` looks at the helper's folder first and ends its program after. What the program writes in
+      between is in the folder, uncommitted and unsaid. End the program first, then look, then close.
+- [ ] [review 13-skills-r2-13] Replacing the map of a driver that ended leaves two maps when the old terminal does not close.
+
+## The production yes of ship.py — found by the last review of scope 13's Task 3.8
+
+Source: plans/13-herdr-cockpit in dev-workbench, artifacts/review-13.3-yes-r3.md and -r4.md
+Touches: scripts/ship.py · scripts/prod_yes.py · scripts/card.py · scripts/card-hook.py · scripts/tests/test_ship.py
+
+These hit the **typed** yes as it was before scope 13 too, card or no card. The first four were reproduced on that code, the other two read in it:
+
+- [ ] **13.3-yes-r3-03: a commit somebody pushes onto the run's open `ship/<run>/main` PR goes to production unlisted.** The new head is
+      judged for CI and merged; the list's hash does not see it. The likeliest of the four: resolving a conflict by hand on that branch is
+      normal work. Smallest fix: right before the merge into the last level, compare the branch's commits with the planned picks (the
+      `cherry picked from` lines, merges of the level aside) and STOP naming any other.
+- [ ] **13.3-yes-r3-04: two runs waiting at one terminal share its input.** One typed `yes` went to the first run, 8 of 8 times, though
+      the second had asked last. Unlikely: it takes two `ship.py run … --to main` in the foreground of one terminal, by a pipe or a script.
+      Smallest fix: a non-blocking `flock` on the terminal device for as long as the prompt stands; the second run STOPs.
+- [ ] **13.3-yes-r3-01: a level added above `main` in `ship.toml` after a "no" lets `resume` merge into `main` without asking.**
+      `main` is then a level like any other. Rare: a ladder change between a "no" and a resume. The run now records its ladder and refuses
+      a changed one; still open for a run planned before that. Smallest fix: `resume` refuses a run to production without a recorded `ladder`.
+- [ ] **13.3-yes-r3-02: a new run that draws the id of an older one reads that run's journal, and its yes.** Very rare: the same second,
+      the same four hex digits and the same list. Smallest fix: create the run folder with `exist_ok=False` and draw again if it exists.
+- [ ] **13.3-yes-r4-03: the prompt and the hash name a repo as `ship.toml` does, not by its GitHub name.** Two configs that map one name to
+      different repositories ask the same question. Very rare: it takes such a second config, and the same PR number and scope in both.
+      (A `resume` after a repo's `slug` changed now refuses.) Smallest fix: print the slug in the prompt and put it in the hash.
+- [ ] **The `[after.<level>]` script can change between the yes and its run, and the yes does not see it** (found while building the switch).
+      Low: `ship.toml` edited in the 5 to 40 minutes of a run. With the card way on it is in the hash. Smallest fix: do that always.
+
+These need the card, which is off unless `SHIP_PROD_CARD=1`. Close them, and the open ones in the card contract's 13.8, before turning it on:
+
+- [ ] 13.3-yes-r3-05: a "Not now" that arrives in the last reply after Ctrl-C or end of input is not journaled or said. Nothing is released.
+- [ ] 13.3-yes-r3-06, r4-01: the queue's address is read anew for each request; if it changes while a run waits, a "Not now" on the old
+      queue is not seen and a typed yes counts. Bind the address when the card is raised.
+- [ ] 13.3-yes-r3-07, r3-08: a production card's writes share the outbox with all others: one run can send or hold back another's, and an
+      undelivered one blocks an unrelated lane's Stop hook. The review's reframe: each production card its own stream, bound to its queue.
+- [ ] 13.3-yes-r3-09: the prompt can wait for a disk write of the card's thread before it counts a typed line.

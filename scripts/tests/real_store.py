@@ -20,7 +20,7 @@ from fake_store import FakeStore, No, Queue
 QUEUE = os.environ.get("CARD_STORE_QUEUE")
 SERVE = r"""
 import os, shutil, subprocess, sys, tempfile, threading
-from decision_queue import app, db
+from decision_queue import app, cards, db
 from tests.conftest import PGBIN
 top = tempfile.mkdtemp(prefix="dq-pg-")
 run = lambda name, *a: subprocess.run([os.path.join(PGBIN, name), "-D", top + "/data", *a], check=True, stdout=subprocess.DEVNULL)
@@ -32,7 +32,15 @@ try:
     server = app.serve(dsn, 0)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     print(server.server_address[1], flush=True)
-    for _ in sys.stdin:                                     # a line: empty tables; the end: stop
+    for line in sys.stdin:                                  # "later": 31 seconds pass; another line: empty tables; the end: stop
+        if line == "later\n":
+            with cards._runs_lock:                           # what it heard, it heard that much earlier
+                cards._since -= 31
+                for told in (cards._heard, cards._waits_at):
+                    told.update({c: at - 31 for c, at in told.items()})
+            print("later", flush=True)
+            continue
+        cards.restarted()
         with db.connect(dsn) as c:
             c.execute("TRUNCATE packets, events, views, cards, card_events, rulings")
         print("empty", flush=True)
@@ -58,10 +66,14 @@ class Process:
             if not port:
                 raise RuntimeError("the real store did not start: CARD_STORE_LOG=<file> keeps what it says")
             cls.url = f"http://127.0.0.1:{port}"
-        cls.p.stdin.write("\n")
-        cls.p.stdin.flush()
-        assert cls.p.stdout.readline() == "empty\n", "the real store stopped"
+        cls.tell("", "empty")
         return cls.url
+
+    @classmethod
+    def tell(cls, line, done):
+        cls.p.stdin.write(line + "\n")
+        cls.p.stdin.flush()
+        assert cls.p.stdout.readline() == done + "\n", "the real store stopped"
 
     @classmethod
     def stop(cls):
@@ -113,6 +125,9 @@ class RealStore(Queue):
     def rulings(self):
         return {r["id"]: r for r in self.got("/api/rulings")["rulings"]}
 
+    def state(self, cid):
+        return self.got("/api/cards/" + cid)["state"]
+
     def scope(self, name):
         return self.got("/api/scopes/" + name)
 
@@ -126,6 +141,12 @@ class RealStore(Queue):
         body = {"said_id": self.cards[cid]["said"]["id"]} if said else {"words": words} if words else {"option": option}
         got = self.pressed(f"/api/cards/{cid}/answer", **body, **({"keep": True} if keep else {}))
         return "ru-" + got["answer"]["id"][3:] if keep else None
+
+    def press(self, cid, option, promotion=None, place="inbox"):
+        return self.pressed(f"/api/cards/{cid}/answer", frm=place, **{option: promotion or self.cards[cid]["promotion"]})["answer"]
+
+    def later(self):
+        Process.tell("later", "later")
 
     def undo(self, rid):
         self.pressed(f"/api/rulings/{rid}/undo")

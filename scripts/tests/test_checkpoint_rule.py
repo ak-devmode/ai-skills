@@ -28,7 +28,7 @@ class CheckpointRule(unittest.TestCase):
 
     def ending(self):
         text = flat("plan/SKILL.md")
-        return text[text.index(" 6.8 "):text.index(" 6.9 Decisions go out")]
+        return text[text.index(" 6.8 "):text.index(" 6.9 When Alex gets a card")]
 
     def test_no_guide_says_a_gate_is_ignored(self):
         for rel in GUIDES:
